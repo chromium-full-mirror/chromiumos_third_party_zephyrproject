@@ -294,7 +294,7 @@ void sys_clock_set_timeout(uint32_t ticks)
 
 		next_cycs = (last_ticks + last_elapsed + ticks) * HW_CNT_PER_SYS_TICK;
 		now = ~ite_ext_cntox_get(FREE_RUN_TIMER);
-		if (unlikely(next_cycs <= now)) {
+		if (unlikely((int32_t)(next_cycs - now) <= 0)) {
 			hw_cnt = 1;
 		} else {
 			dcycles = next_cycs - now;
