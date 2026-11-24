@@ -181,6 +181,35 @@ static void evt_timer_enable(void)
 					   IT8XXX2_EXT_ETXRST);
 }
 
+static inline uint32_t ite_ext_cntox_get(enum ext_timer_idx ext_timer)
+{
+	/*
+	 * External timers clocked by the 32.768 kHz domain update their
+	 * observation registers asynchronously to the CPU clock and can
+	 * briefly latch a transient value on a multi-bit borrow edge.
+	 *
+	 * Lock interrupts so all reads complete in well under one 32.768 kHz
+	 * tick period (~30.5 us), guaranteeing at most one clock edge can
+	 * occur across the sequence:
+	 * - If cnt1 == cnt2, no edge occurred during or between the two reads,
+	 *   so cnt1 is stable.
+	 * - If cnt1 != cnt2, the single edge occurred during or between cnt1
+	 *   and cnt2; the borrow has settled and the next edge is ~30 us away,
+	 *   so a third read is guaranteed to sample the stable new count.
+	 */
+	unsigned int key = irq_lock();
+	uint32_t cnt1 = IT8XXX2_EXT_CNTOX(ext_timer);
+	uint32_t cnt2 = IT8XXX2_EXT_CNTOX(ext_timer);
+
+	if (cnt1 != cnt2) {
+		cnt1 = IT8XXX2_EXT_CNTOX(ext_timer);
+	}
+
+	irq_unlock(key);
+
+	return cnt1;
+}
+
 static void evt_timer_isr(const void *unused)
 {
 	ARG_UNUSED(unused);
@@ -195,7 +224,7 @@ static void evt_timer_isr(const void *unused)
 		 * Get free run observer count from last time announced and
 		 * transform unit to system tick
 		 */
-		uint32_t dticks = (~(IT8XXX2_EXT_CNTOX(FREE_RUN_TIMER)) -
+		uint32_t dticks = (~ite_ext_cntox_get(FREE_RUN_TIMER) -
 				   last_announced_hw_cnt) / HW_CNT_PER_SYS_TICK;
 		last_announced_hw_cnt += (dticks * HW_CNT_PER_SYS_TICK);
 		last_ticks += dticks;
@@ -264,7 +293,7 @@ void sys_clock_set_timeout(uint32_t ticks)
 		ticks = CLAMP(ticks, 1, EVEN_TIMER_MAX_CNT_SYS_TICK);
 
 		next_cycs = (last_ticks + last_elapsed + ticks) * HW_CNT_PER_SYS_TICK;
-		now = ~(IT8XXX2_EXT_CNTOX(FREE_RUN_TIMER));
+		now = ~ite_ext_cntox_get(FREE_RUN_TIMER);
 		if (unlikely(next_cycs <= now)) {
 			hw_cnt = 1;
 		} else {
@@ -300,7 +329,7 @@ uint32_t sys_clock_elapsed(void)
 	 * Get free run observer count from last time announced and transform
 	 * unit to system tick
 	 */
-	uint32_t dticks = (~(IT8XXX2_EXT_CNTOX(FREE_RUN_TIMER)) -
+	uint32_t dticks = (~ite_ext_cntox_get(FREE_RUN_TIMER) -
 				last_announced_hw_cnt) / HW_CNT_PER_SYS_TICK;
 	last_elapsed = dticks;
 
@@ -320,7 +349,7 @@ uint32_t sys_clock_cycle_get_32(void)
 	 *       combined mode, the observer count value is the same as NOT
 	 *       count operation.
 	 */
-	uint32_t dticks = ~(IT8XXX2_EXT_CNTOX(FREE_RUN_TIMER));
+	uint32_t dticks = ~ite_ext_cntox_get(FREE_RUN_TIMER);
 
 	return dticks;
 }
@@ -398,8 +427,8 @@ static int timer_init(enum ext_timer_idx ext_timer,
 
 bool ite_ec_timer_block_idle(void)
 {
-	return (IT8XXX2_EXT_CNTOX(EVENT_TIMER) < IDLE_BLOCK_TIMER_TICKS) ||
-	       (IT8XXX2_EXT_CNTOX(FREE_RUN_TIMER) < IDLE_BLOCK_TIMER_TICKS);
+	return (ite_ext_cntox_get(EVENT_TIMER) < IDLE_BLOCK_TIMER_TICKS) ||
+	       (ite_ext_cntox_get(FREE_RUN_TIMER) < IDLE_BLOCK_TIMER_TICKS);
 }
 
 static int sys_clock_driver_init(void)
