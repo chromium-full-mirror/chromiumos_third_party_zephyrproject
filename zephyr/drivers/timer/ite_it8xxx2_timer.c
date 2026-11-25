@@ -80,6 +80,11 @@ const int32_t z_sys_timer_irq_for_test = DT_IRQ_BY_IDX(DT_NODELABEL(timer), 5, i
  */
 #define IDLE_BLOCK_TIMER_TICKS DIV_ROUND_UP(150 * CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC, 1000000)
 
+#define FREE_RUN_TIMER_SYNC_DELAY_US	60U
+#define IT8XXX2_WN65K_DELAY_US		15U
+#define FREE_RUN_TIMER_SYNC_WAIT_COUNT \
+	DIV_ROUND_UP(FREE_RUN_TIMER_SYNC_DELAY_US, IT8XXX2_WN65K_DELAY_US)
+
 static struct k_spinlock lock;
 /* Last HW count that we called sys_clock_announce() */
 static volatile uint32_t last_announced_hw_cnt;
@@ -433,6 +438,7 @@ bool ite_ec_timer_block_idle(void)
 
 static int sys_clock_driver_init(void)
 {
+	struct gctrl_it8xxx2_regs *const gctrl_regs = GCTRL_IT8XXX2_REGS_BASE;
 	int ret;
 
 
@@ -447,6 +453,11 @@ static int sys_clock_driver_init(void)
 	if (ret < 0) {
 		LOG_ERR("Init free run timer failed");
 		return ret;
+	}
+
+	/* Allow the free-running timer observation register to update. */
+	for (uint32_t count = 0; count < FREE_RUN_TIMER_SYNC_WAIT_COUNT; count++) {
+		gctrl_regs->GCTRL_WNCKR = IT8XXX2_GCTRL_WN65K;
 	}
 
 	/* Set 24-bit timer3 for timeout event */
