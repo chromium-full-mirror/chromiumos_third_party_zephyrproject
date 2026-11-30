@@ -33,6 +33,8 @@ tests:
       - s32z2xxdc2@D/s32z270/rtu1
       - s32k5xxcvb/s32k566/m7
       - s32k5xxcvb/s32k566/r52
+      - ensemble_e8_dk/ae822fa0e5597ls0/rtss_he
+      - ensemble_e8_dk/ae822fa0e5597ls0/rtss_hp
     integration_platforms:
       - nrf52840dk/nrf52840
   sample.filesystem.littlefs.blk:
@@ -82,9 +84,10 @@ tests:
     extra_args:
       - EXTRA_CONF_FILE=stm32_blk.conf
       - CONF_FILE=prj_blk.conf
-  sample.filesystem.littlefs.frdm_rw612_nand:
+  sample.filesystem.littlefs.nand:
     build_only: true
-    platform_allow: frdm_rw612
+    platform_allow:
+      - frdm_rw612
+      - frdm_mcxn947/mcxn947/cpu0
     extra_args:
-      - EXTRA_CONF_FILE=boards/frdm_rw612_nand.conf
-      - DTC_OVERLAY_FILE=boards/frdm_rw612_nand.overlay
+      - FILE_SUFFIX=nand

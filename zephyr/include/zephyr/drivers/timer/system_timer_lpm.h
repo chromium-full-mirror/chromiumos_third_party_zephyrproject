@@ -16,6 +16,7 @@
 #ifndef ZEPHYR_INCLUDE_DRIVERS_TIMER_SYSTEM_TIMER_LPM_H_
 #define ZEPHYR_INCLUDE_DRIVERS_TIMER_SYSTEM_TIMER_LPM_H_
 
+#include <zephyr/devicetree.h>
 #include <zephyr/types.h>
 
 #ifdef __cplusplus
@@ -29,13 +30,21 @@ extern "C" {
  * @kconfig_dep{CONFIG_SYSTEM_TIMER_LPM_COMPANION_COUNTER,CONFIG_SYSTEM_TIMER_LPM_COMPANION_HOOKS}
  *
  * This interface is used when a system timer low-power companion is configured.
- * It is not available when CONFIG_SYSTEM_TIMER_LPM_COMPANION_NONE=y.
+ * It is not available when @kconfig{CONFIG_SYSTEM_TIMER_LPM_COMPANION_NONE} is enabled.
  *
  * If CONFIG_SYSTEM_TIMER_LPM_COMPANION_HOOKS is selected, SoC/platform-specific code
  * provides the implementation of all hooks; otherwise, the implementation is provided
  * by the system timer subsystem.
  * @{
  */
+
+/**
+ * @brief Devicetree node identifier of the system timer low-power companion
+ *
+ * Selects the node referenced by the zephyr,system-timer-companion chosen property.
+ * Use DT_NODE_EXISTS() to check whether the selected node exists.
+ */
+#define SYSTEM_TIMER_COMPANION_NODE DT_CHOSEN(zephyr_system_timer_companion)
 
 /**
  * @brief Low-power companion initialization hook

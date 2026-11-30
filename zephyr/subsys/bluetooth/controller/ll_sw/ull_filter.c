@@ -25,9 +25,9 @@
 #include "pdu.h"
 
 #include "lll.h"
-#include "lll/lll_adv_types.h"
+#include "lll_adv_types.h"
 #include "lll_adv.h"
-#include "lll/lll_adv_pdu.h"
+#include "lll_adv_pdu.h"
 #include "lll_scan.h"
 #include "lll/lll_df_types.h"
 #include "lll_conn.h"
@@ -985,9 +985,41 @@ bool ull_filter_lll_rl_addr_resolve(uint8_t id_addr_type,
 		return false;
 	}
 
-	if ((id_addr_type != 0U) && ((id_addr[5] & 0xc0) == 0x40)) {
-		return bt_rpa_irk_matches(rl[rl_idx].local_irk,
-					  (bt_addr_t *)id_addr);
+	if (id_addr_type != 0U) {
+		return bt_addr_matches_irk((const bt_addr_t *)id_addr, rl[rl_idx].local_irk);
+	}
+
+	return false;
+}
+
+bool ull_filter_lll_local_irk_resolve(uint8_t addr_type, const uint8_t *addr)
+{
+	/* Unable to resolve if AR is disabled or the address is no RPA */
+	if ((rl_enable == 0U) || (addr_type == 0U) || ((addr[5] & 0xc0) != 0x40)) {
+		return false;
+	}
+
+	for (uint8_t i = 0U; i < ARRAY_SIZE(rl); i++) {
+		bool tried = false;
+
+		if ((rl[i].taken == 0U) || (rl[i].lirk == 0U)) {
+			continue;
+		}
+
+		/* The entries of a local identity share its IRK, which is tried
+		 * once
+		 */
+		for (uint8_t j = 0U; j < i; j++) {
+			if ((rl[j].taken != 0U) && (rl[j].lirk != 0U) &&
+			    (memcmp(rl[j].local_irk, rl[i].local_irk, IRK_SIZE) == 0)) {
+				tried = true;
+				break;
+			}
+		}
+
+		if (!tried && bt_addr_matches_irk((const bt_addr_t *)addr, rl[i].local_irk)) {
+			return true;
+		}
 	}
 
 	return false;
@@ -1529,7 +1561,7 @@ static void target_resolve(struct k_work *work)
 		if (i != FILTER_IDX_NONE) {
 			/* Found a known unknown - do nothing */
 			j = FILTER_IDX_NONE;
-		} else if (bt_rpa_irk_matches(rl[idx].local_irk, search_rpa)) {
+		} else if (bt_addr_matches_irk(search_rpa, rl[idx].local_irk)) {
 			/* Could resolve, store RPA */
 			(void)memcpy(rl[idx].target_rpa.val, search_rpa->val,
 				     sizeof(bt_addr_t));
@@ -1567,7 +1599,7 @@ static uint8_t prpa_cache_try_resolve(bt_addr_t *rpa)
 		if (rl[i].taken && rl[i].pirk) {
 			pi = rl[i].pirk_idx;
 			sys_memcpy_swap(lpirk, peer_irks[pi], IRK_SIZE);
-			if (bt_rpa_irk_matches(lpirk, rpa)) {
+			if (bt_addr_matches_irk(rpa, lpirk)) {
 				return i;
 			}
 		}

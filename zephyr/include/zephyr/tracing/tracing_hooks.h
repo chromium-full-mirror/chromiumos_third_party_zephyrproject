@@ -470,6 +470,22 @@
 #define sys_port_trace_k_work_cancel_sync_exit(work, sync, ret)
 #endif
 
+/**
+ * @brief Trace work item handler entry
+ * @param work Work structure
+ */
+#ifndef sys_port_trace_k_work_handler_enter
+#define sys_port_trace_k_work_handler_enter(work)
+#endif
+
+/**
+ * @brief Trace work item handler exit
+ * @param work Work structure
+ */
+#ifndef sys_port_trace_k_work_handler_exit
+#define sys_port_trace_k_work_handler_exit(work)
+#endif
+
 /** @} */ /* end of subsys_tracing_apis_work */
 
 /**
@@ -3395,10 +3411,10 @@
 
 /**
  * @brief Trace RTIO Submission Queue Event Cancel API
- * @param sqe Submission Queue Event
+ * @param handle Handle of the submission being cancelled
  */
 #ifndef sys_port_trace_rtio_sqe_cancel
-#define sys_port_trace_rtio_sqe_cancel(sqe)
+#define sys_port_trace_rtio_sqe_cancel(handle)
 #endif
 
 /**

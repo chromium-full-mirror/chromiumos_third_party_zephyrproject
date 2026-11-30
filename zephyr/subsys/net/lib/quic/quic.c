@@ -329,9 +329,9 @@ enum quic_stream_states {
 
 ZTESTABLE_STATIC int quic_put_varint(uint8_t *buf, size_t buf_len, uint64_t val);
 static struct quic_context *quic_find_context(struct quic_endpoint *ep);
-static struct quic_stream *quic_find_stream(struct quic_context *ctx,
-					    struct quic_endpoint *ep,
-					    uint64_t stream_id);
+ZTESTABLE_STATIC struct quic_stream *quic_find_stream(struct quic_context *ctx,
+						      struct quic_endpoint *ep,
+						      uint64_t stream_id);
 static struct quic_stream *quic_create_stream_from_peer(struct quic_context *ctx,
 							struct quic_endpoint *ep,
 							uint64_t stream_id);
@@ -342,6 +342,7 @@ ZTESTABLE_STATIC int quic_stream_receive_data(struct quic_stream *stream,
 					      bool is_fin);
 static struct quic_stream *quic_find_stream_by_id(struct quic_endpoint *ep,
 						  uint64_t stream_id);
+static struct quic_endpoint *quic_stream_endpoint_get(struct quic_stream *stream);
 static void quic_tls_cleanup(struct quic_tls_context *tls);
 static struct quic_tls_context *tls_init(struct quic_endpoint *ep);
 static int quic_handshake_complete(struct quic_endpoint *ep);
@@ -353,6 +354,9 @@ static int quic_endpoint_send_transport_close(struct quic_endpoint *ep,
 					      uint64_t error_code,
 					      uint64_t frame_type,
 					      const char *reason);
+static int quic_endpoint_send_application_close(struct quic_endpoint *ep,
+						uint64_t error_code,
+						const char *reason);
 static void quic_recovery_release_work_handler(struct k_work *work);
 ZTESTABLE_STATIC void quic_recovery_begin_shutdown(struct quic_endpoint *ep);
 static int derive_application_secrets(struct quic_tls_context *ctx);
@@ -387,10 +391,11 @@ static int quic_send_packet_with_pn(struct quic_endpoint *ep,
 				    const uint8_t *payload,
 				    size_t payload_len,
 				    uint64_t *sent_pn_out);
-static int quic_send_packet(struct quic_endpoint *ep,
-			    enum quic_secret_level level,
-			    const uint8_t *payload,
-			    size_t payload_len);
+ZTESTABLE_STATIC int quic_send_packet(struct quic_endpoint *ep,
+				      enum quic_secret_level level,
+				      const uint8_t *payload,
+				      size_t payload_len);
+static int quic_send_streams_blocked(struct quic_endpoint *ep, bool bidi, uint64_t limit);
 static int quic_send_stop_sending(struct quic_endpoint *ep,
 				  uint64_t stream_id,
 				  uint64_t error_code);
@@ -970,6 +975,21 @@ static int pollfd_try_add(net_sa_family_t family, int sock)
 }
 
 /*
+ * Report a failed key import. Running out of PSA key slots is a
+ * configuration problem that is otherwise hard to tell from the log, so
+ * name it.
+ */
+static void quic_log_key_import_failure(const char *what, psa_status_t status)
+{
+	if (status == PSA_ERROR_INSUFFICIENT_MEMORY) {
+		NET_ERR("Failed to import %s key: no free PSA key slot, "
+			"see CONFIG_MBEDTLS_PSA_KEY_SLOT_COUNT", what);
+	} else {
+		NET_ERR("Failed to import %s key: %d", what, status);
+	}
+}
+
+/*
  * Cleanup helper to call when destroying context or switching keys.
  * Destroys all PSA keys and clears sensitive data.
  */
@@ -1005,6 +1025,17 @@ ZTESTABLE_STATIC void quic_crypto_context_destroy(struct quic_crypto_context *ct
 	}
 
 	ctx->initialized = false;
+}
+
+/*
+ * Discard the keys of one encryption level for the rest of the connection
+ * (RFC 9001 ch. 4.9). Unlike a plain destroy this is remembered, so the
+ * level is not set up again and late packets for it are dropped.
+ */
+static void quic_crypto_context_discard(struct quic_crypto_context *ctx)
+{
+	quic_crypto_context_destroy(ctx);
+	ctx->discarded = true;
 }
 
 /*
@@ -1590,8 +1621,7 @@ static int quic_hkdf_expand_label_ex(psa_algorithm_t hash_alg,
 
 	status = psa_import_key(&attributes, secret, secret_len, &key_id);
 	if (status != PSA_SUCCESS) {
-		NET_DBG("psa_import_key failed: status=%d, hash_alg=0x%x, secret_len=%zu",
-			status, hash_alg, secret_len);
+		quic_log_key_import_failure("HKDF", status);
 		return -EIO;
 	}
 
@@ -1761,6 +1791,7 @@ static bool quic_hp_setup(struct quic_hp_cipher *hp_cipher, int hash_algo,
 	crypto_zero(hp_key, sizeof(hp_key));
 
 	if (status != PSA_SUCCESS) {
+		quic_log_key_import_failure("HP", status);
 		return false;
 	}
 
@@ -1847,6 +1878,7 @@ static bool quic_pp_setup(struct quic_pp_cipher *pp_cipher, int hash_algo,
 	crypto_zero(pp_key, sizeof(pp_key));
 
 	if (status != PSA_SUCCESS) {
+		quic_log_key_import_failure("PP", status);
 		memset(pp_cipher->iv, 0, sizeof(pp_cipher->iv));
 		return false;
 	}
@@ -1958,7 +1990,7 @@ static bool quic_hp_setup_ex(struct quic_hp_cipher *hp_cipher,
 	crypto_zero(hp_key, sizeof(hp_key));
 
 	if (status != PSA_SUCCESS) {
-		NET_ERR("Failed to import HP key:  %d", status);
+		quic_log_key_import_failure("HP", status);
 		return false;
 	}
 
@@ -2050,7 +2082,7 @@ static bool quic_pp_setup_ex(struct quic_pp_cipher *pp_cipher,
 	crypto_zero(pp_key, sizeof(pp_key));
 
 	if (status != PSA_SUCCESS) {
-		NET_ERR("Failed to import PP key:  %d", status);
+		quic_log_key_import_failure("PP", status);
 		memset(pp_cipher->iv, 0, sizeof(pp_cipher->iv));
 		return false;
 	}
@@ -3038,6 +3070,38 @@ static int quic_context_ref(struct quic_context *ctx)
 	return ref + 1;
 }
 
+/*
+ * Take a reference only if the context is still alive. Its reference count
+ * drops to zero before its teardown takes contexts_lock, so finding it on the
+ * context list does not make it alive. Returns true when a reference was
+ * taken.
+ */
+#if defined(CONFIG_QUIC_LOG_LEVEL_DBG)
+static bool quic_context_ref_unless_zero_debug(struct quic_context *ctx, const char *caller,
+					       int line)
+#define quic_context_ref_unless_zero(ctx)                                      \
+	quic_context_ref_unless_zero_debug(ctx, __func__, __LINE__)
+#else
+static bool quic_context_ref_unless_zero(struct quic_context *ctx)
+#endif
+{
+	atomic_val_t ref;
+
+	do {
+		ref = atomic_get(&ctx->refcount);
+		if (ref == 0) {
+			return false;
+		}
+	} while (!atomic_cas(&ctx->refcount, ref, ref + 1));
+
+#if defined(CONFIG_QUIC_LOG_LEVEL_DBG)
+	NET_DBG("[CO:%p/%d] Context ref %ld (%s():%d)", ctx, quic_get_by_conn(ctx),
+		ref + 1, caller, line);
+#endif
+
+	return true;
+}
+
 #if defined(CONFIG_QUIC_LOG_LEVEL_DBG)
 static int quic_context_unref_debug(struct quic_context *ctx, const char *caller, int line)
 #define quic_context_unref(ctx) quic_context_unref_debug(ctx, __func__, __LINE__)
@@ -3093,8 +3157,19 @@ static int quic_context_unref(struct quic_context *ctx)
 	SYS_SLIST_FOR_EACH_CONTAINER_SAFE(&ctx->endpoints, ep, tmp, node) {
 		quic_stats_merge_endpoint(ctx, ep);
 		sys_slist_find_and_remove(&ctx->endpoints, &ep->node);
-		quic_endpoint_send_connection_close(ep, 0, NULL);
-		released[released_count++] = ep;
+		if (atomic_test_bit(&ctx->flags, QUIC_CONTEXT_APP_CLOSE)) {
+			quic_endpoint_send_application_close(ep, ctx->app_close_code, NULL);
+		} else {
+			quic_endpoint_send_connection_close(ep, 0, NULL);
+		}
+
+		/* The list reference is dropped once, by whoever takes it
+		 * first
+		 */
+		if (!ep->list_ref_dropped) {
+			ep->list_ref_dropped = true;
+			released[released_count++] = ep;
+		}
 
 		if (ctx->listen == ep) {
 			ctx->listen = NULL;
@@ -3102,7 +3177,11 @@ static int quic_context_unref(struct quic_context *ctx)
 	}
 
 	if (ctx->listen != NULL) {
-		released[released_count++] = ctx->listen;
+		if (!ctx->listen->list_ref_dropped) {
+			ctx->listen->list_ref_dropped = true;
+			released[released_count++] = ctx->listen;
+		}
+
 		ctx->listen = NULL;
 	}
 
@@ -3181,6 +3260,8 @@ static int quic_stream_unref_debug(struct quic_stream *stream, const char *calle
 static int quic_stream_unref(struct quic_stream *stream)
 #endif
 {
+	struct quic_context *conn;
+	struct quic_endpoint *ep;
 	atomic_val_t ref;
 
 	do {
@@ -3216,46 +3297,62 @@ static int quic_stream_unref(struct quic_stream *stream)
 	 * Peer-initiated streams on a server endpoint have bit 0 == 0 (client bit).
 	 * Peer-initiated streams on a client endpoint have bit 0 == 1 (server bit).
 	 * Bidi streams have bit 1 == 0; uni streams have bit 1 == 1.
+	 *
+	 * The connection can be torn down by another thread while this runs,
+	 * which clears stream->ep, so one endpoint is taken with a reference
+	 * and used throughout.
 	 */
-	if (stream->ep != NULL && stream->id != QUIC_STREAM_ID_UNASSIGNED) {
-		bool is_server = stream->ep->is_server;
+	ep = stream->id != QUIC_STREAM_ID_UNASSIGNED ? quic_stream_endpoint_get(stream) : NULL;
+	if (ep != NULL) {
+		bool is_server = ep->is_server;
 		bool peer_init = ((stream->id & 1u) == 0u) == is_server;
 		bool is_bidi = (stream->id & 2u) == 0u;
 
 		if (peer_init) {
-			if (is_bidi && stream->ep->rx_sl.open_bidi > 0) {
-				stream->ep->rx_sl.open_bidi--;
+			if (is_bidi && ep->rx_sl.open_bidi > 0) {
+				ep->rx_sl.open_bidi--;
 
 				/*
 				 * Slide the cumulative limit up by 1: the freed slot
 				 * is now available for a future stream.  Notify the
 				 * peer so it can unblock if it was waiting.
 				 */
-				stream->ep->rx_sl.max_bidi++;
-				(void)quic_send_max_streams(stream->ep, true);
+				ep->rx_sl.max_bidi++;
+				(void)quic_send_max_streams(ep, true);
 
 				NET_DBG("[EP:%p/%d] Stream %" PRIu64 " closed, "
 					"open_bidi=%" PRIu64 " max_bidi=%" PRIu64,
-					stream->ep, quic_get_by_ep(stream->ep),
+					ep, quic_get_by_ep(ep),
 					stream->id,
-					stream->ep->rx_sl.open_bidi,
-					stream->ep->rx_sl.max_bidi);
+					ep->rx_sl.open_bidi,
+					ep->rx_sl.max_bidi);
 
-			} else if (!is_bidi && stream->ep->rx_sl.open_uni > 0) {
-				stream->ep->rx_sl.open_uni--;
-				stream->ep->rx_sl.max_uni++;
-				(void)quic_send_max_streams(stream->ep, false);
+			} else if (!is_bidi && ep->rx_sl.open_uni > 0) {
+				ep->rx_sl.open_uni--;
+				ep->rx_sl.max_uni++;
+				(void)quic_send_max_streams(ep, false);
 			}
 		}
+
+		quic_endpoint_unref(ep);
 	}
 
-	if (stream->conn != NULL) {
-		k_mutex_lock(&streams_lock, K_FOREVER);
-		sys_slist_find_and_remove(&stream->conn->streams, &stream->node);
-		k_mutex_unlock(&streams_lock);
+	/* The accept hand-over moves a stream to another context under
+	 * streams_lock, so the context whose reference the stream holds is
+	 * read and the stream detached from it under the same lock.
+	 */
+	k_mutex_lock(&streams_lock, K_FOREVER);
 
-		quic_context_unref(stream->conn);
+	conn = stream->conn;
+	if (conn != NULL) {
+		sys_slist_find_and_remove(&conn->streams, &stream->node);
 		stream->conn = NULL;
+	}
+
+	k_mutex_unlock(&streams_lock);
+
+	if (conn != NULL) {
+		quic_context_unref(conn);
 	}
 
 	if (stream->sock >= 0) {
@@ -3279,6 +3376,48 @@ static int quic_stream_unref(struct quic_stream *stream)
 	}
 
 	return 0;
+}
+
+/* The streams whose last reference was dropped where they cannot be released */
+static K_FIFO_DEFINE(quic_stream_release_q);
+
+static void quic_stream_release_work_handler(struct k_work *work)
+{
+	struct quic_stream *stream;
+
+	ARG_UNUSED(work);
+
+	stream = k_fifo_get(&quic_stream_release_q, K_NO_WAIT);
+	while (stream != NULL) {
+		(void)quic_stream_unref(stream);
+		stream = k_fifo_get(&quic_stream_release_q, K_NO_WAIT);
+	}
+}
+
+ZTESTABLE_STATIC K_WORK_DEFINE(quic_stream_release_work, quic_stream_release_work_handler);
+
+/*
+ * Drop a reference while holding ep->recovery.lock. The release of a stream
+ * can send MAX_STREAMS, which takes ep->send_lock, and a sender holds that
+ * lock while it records the packet under ep->recovery.lock. The last
+ * reference is therefore dropped from the QUIC recovery work queue, which
+ * has the stack of the QUIC service thread. A stream with
+ * one reference is on no accept queue, as the queue holds a reference of its
+ * own, so its fifo word is free.
+ */
+ZTESTABLE_STATIC void quic_stream_unref_deferred(struct quic_stream *stream)
+{
+	atomic_val_t ref;
+
+	do {
+		ref = atomic_get(&stream->refcount);
+		if (ref == 1) {
+			k_fifo_put(&quic_stream_release_q, stream);
+			(void)k_work_submit_to_queue(&quic_recovery_work_q,
+						     &quic_stream_release_work);
+			return;
+		}
+	} while (!atomic_cas(&stream->refcount, ref, ref - 1));
 }
 
 static bool quic_endpoint_is_used(struct quic_endpoint *ep)
@@ -3330,7 +3469,7 @@ static bool quic_endpoint_ref_unless_zero(struct quic_endpoint *ep)
 }
 
 /* Notify all streams associated with this endpoint that the connection is closed */
-static void quic_endpoint_notify_streams_closed(struct quic_endpoint *ep)
+ZTESTABLE_STATIC void quic_endpoint_notify_streams_closed(struct quic_endpoint *ep)
 {
 	int i;
 
@@ -3346,15 +3485,22 @@ static void quic_endpoint_notify_streams_closed(struct quic_endpoint *ep)
 	for (i = 0; i < ARRAY_SIZE(contexts); i++) {
 		struct quic_context *ctx = &contexts[i];
 		struct quic_stream *stream, *tmp;
+		bool affected;
 
 		if (!quic_context_is_used(ctx)) {
 			continue;
 		}
 
-		ctx->error_code = -ECONNRESET;
+		/* Only the connection the endpoint belongs to, or that has
+		 * streams on it, is closed. Other connections, including a
+		 * new one that reuses the context of a closed one, are not.
+		 */
+		affected = sys_slist_find(&ctx->endpoints, &ep->node, NULL);
 
 		SYS_SLIST_FOR_EACH_CONTAINER_SAFE(&ctx->streams, stream, tmp, node) {
 			if (stream->ep == ep) {
+				affected = true;
+
 				NET_DBG("[EP:%p/%d] Notifying stream %" PRIu64
 					" of connection close",
 					ep, quic_get_by_ep(ep), stream->id);
@@ -3371,6 +3517,17 @@ static void quic_endpoint_notify_streams_closed(struct quic_endpoint *ep)
 				ep->is_closing_notified = true;
 			}
 		}
+
+		/* A listening socket is closed only by its own endpoint, not by
+		 * a connection that goes away before it is accepted. The
+		 * streams of that connection were released above all the same.
+		 */
+		if (!affected || (ctx->is_listening && ctx->listen != ep)) {
+			continue;
+		}
+
+		ctx->error_code = ECONNRESET;
+		ctx->closed = true;
 
 		/* This will release any accepts waiting on this stream */
 		k_sem_give(&ctx->incoming.stream_sem);
@@ -3706,6 +3863,13 @@ static struct quic_endpoint *find_local_endpoint(const struct net_sockaddr *loca
 			continue;
 		}
 
+		/* The connections of a listener share its address, only the
+		 * listener itself is looked for
+		 */
+		if (!endpoints[i]->is_server || endpoints[i]->parent != NULL) {
+			continue;
+		}
+
 		if (IS_ENABLED(CONFIG_NET_IPV4) && local_addr->sa_family == NET_AF_INET) {
 			struct net_sockaddr_in *laddr_in =
 				net_sin(net_sad(&endpoints[i]->local_addr));
@@ -3718,8 +3882,13 @@ static struct quic_endpoint *find_local_endpoint(const struct net_sockaddr *loca
 					      &net_sin(local_addr)->sin_addr) &&
 			    (net_sin(local_addr)->sin_port == 0 ||
 			     laddr_in->sin_port == net_sin(local_addr)->sin_port)) {
-				ep = endpoints[i];
-				quic_endpoint_ref(ep);
+				/* No reference is taken on a listener that
+				 * is being freed
+				 */
+				if (quic_endpoint_ref_unless_zero(endpoints[i])) {
+					ep = endpoints[i];
+				}
+
 				break;
 			}
 		}
@@ -3737,8 +3906,13 @@ check_next:
 					      &net_sin6(local_addr)->sin6_addr) &&
 			    (net_sin6(local_addr)->sin6_port == 0 ||
 			     laddr_in->sin6_port == net_sin6(local_addr)->sin6_port)) {
-				ep = endpoints[i];
-				quic_endpoint_ref(ep);
+				/* No reference is taken on a listener that
+				 * is being freed
+				 */
+				if (quic_endpoint_ref_unless_zero(endpoints[i])) {
+					ep = endpoints[i];
+				}
+
 				break;
 			}
 		}
@@ -3808,6 +3982,14 @@ static void quic_check_idle_timeouts(struct k_work *work)
 			continue;
 		}
 
+		/* The references left on an endpoint whose list reference is
+		 * gone belong to whoever is using it, and they drop them
+		 * themselves
+		 */
+		if (ep->list_ref_dropped) {
+			continue;
+		}
+
 		/* Skip handshake timeout for listening endpoints (server parent).
 		 * Listening endpoints don't perform handshakes, they just wait for
 		 * incoming connections. Only child endpoints (with parent != NULL)
@@ -3830,6 +4012,7 @@ static void quic_check_idle_timeouts(struct k_work *work)
 								    QUIC_ERROR_PROTOCOL_VIOLATION,
 								    "Handshake timeout");
 
+				ep->list_ref_dropped = true;
 				expired[expired_count++] = ep;
 				continue;
 			}
@@ -3863,6 +4046,7 @@ static void quic_check_idle_timeouts(struct k_work *work)
 				 ep, quic_get_by_ep(ep), idle_time);
 
 			/* Per RFC 9000: No CONNECTION_CLOSE is sent for idle timeout */
+			ep->list_ref_dropped = true;
 			expired[expired_count++] = ep;
 			continue;
 		}
@@ -3877,6 +4061,10 @@ static void quic_check_idle_timeouts(struct k_work *work)
 	k_mutex_unlock(&endpoints_lock);
 	k_mutex_unlock(&contexts_lock);
 
+	/* Drop the reference held for the endpoint list. The endpoint stays
+	 * on the list: the teardown of its context unlinks it, or the last
+	 * unref does if it comes first.
+	 */
 	for (int i = 0; i < expired_count; i++) {
 		quic_endpoint_unref(expired[i]);
 	}
@@ -4029,6 +4217,24 @@ static void quic_recovery_discard_pn_space(struct quic_endpoint *ep, int pn_spac
 	 */
 	quic_reset_pto_timer_locked(ep);
 	k_mutex_unlock(&ep->recovery.lock);
+}
+
+/*
+ * Discard the keys of the Initial or the Handshake level for the rest of
+ * the connection (RFC 9001 ch. 4.9), together with the loss recovery state
+ * of the packets sent with them. Those packets can no longer be
+ * acknowledged, so they must not stay counted as in flight or keep the probe
+ * timer armed (RFC 9002 ch. 6.4).
+ */
+ZTESTABLE_STATIC void quic_endpoint_discard_keys(struct quic_endpoint *ep,
+						 enum quic_secret_level level)
+{
+	__ASSERT_NO_MSG(level == QUIC_SECRET_LEVEL_INITIAL ||
+			level == QUIC_SECRET_LEVEL_HANDSHAKE);
+
+	quic_crypto_context_discard(level == QUIC_SECRET_LEVEL_INITIAL ?
+				    &ep->crypto.initial : &ep->crypto.handshake);
+	quic_recovery_discard_pn_space(ep, level_to_pn_space(level));
 }
 
 ZTESTABLE_STATIC void quic_recovery_init(struct quic_endpoint *ep)
@@ -4407,7 +4613,14 @@ static void quic_stream_advance_tx_acked(struct quic_endpoint *ep,
 {
 	struct quic_stream *stream = quic_find_stream_by_id(ep, stream_id);
 
+	if (stream == NULL) {
+		return;
+	}
+
 	quic_stream_advance_tx_acked_for_stream(stream, acked_start, acked_end);
+
+	/* Called under ep->recovery.lock */
+	quic_stream_unref_deferred(stream);
 }
 
 /*
@@ -4604,6 +4817,7 @@ static void quic_retransmit_stream_frame(struct quic_endpoint *ep,
 	if (lost->stream_data_len > sizeof(quic_retransmit_payload)) {
 		NET_WARN("[EP:%p/%d] Lost frame too large to retransmit (%u)",
 			 ep, quic_get_by_ep(ep), lost->stream_data_len);
+		quic_stream_unref(stream);
 		return;
 	}
 
@@ -4616,6 +4830,7 @@ static void quic_retransmit_stream_frame(struct quic_endpoint *ep,
 	if (lost->stream_offset < tx->base_offset) {
 		k_mutex_unlock(&stream->tx_lock);
 		k_mutex_unlock(&quic_retransmit_lock);
+		quic_stream_unref(stream);
 		return; /* already ACKed */
 	}
 
@@ -4623,6 +4838,7 @@ static void quic_retransmit_stream_frame(struct quic_endpoint *ep,
 	if (buf_off + lost->stream_data_len > tx->len) {
 		k_mutex_unlock(&stream->tx_lock);
 		k_mutex_unlock(&quic_retransmit_lock);
+		quic_stream_unref(stream);
 		NET_WARN("[EP:%p/%d] Lost frame not in TX buffer",
 			 ep, quic_get_by_ep(ep));
 		return;
@@ -4632,6 +4848,9 @@ static void quic_retransmit_stream_frame(struct quic_endpoint *ep,
 	memcpy(quic_retransmit_payload, &tx->data[buf_off], payload_len);
 
 	k_mutex_unlock(&stream->tx_lock);
+
+	/* The rest only needs the copy of the payload */
+	quic_stream_unref(stream);
 
 	/* Build STREAM frame header into the small stack buffer */
 	frame_type = QUIC_FRAME_TYPE_STREAM_BASE | 0x04 | 0x02;
@@ -5154,7 +5373,8 @@ static void quic_pto_work_handler(struct k_work *work)
 
 	k_mutex_lock(&ep->recovery.lock, K_FOREVER);
 
-	if (ep->recovery.closing) {
+	/* RFC 9000 ch. 10.2.2: no probe is sent to a peer that closed */
+	if (ep->recovery.closing || ep->draining) {
 		k_mutex_unlock(&ep->recovery.lock);
 		return;
 	}
@@ -5375,6 +5595,8 @@ static void quic_endpoint_init(struct quic_endpoint *ep)
 	ep->rx_sl.max_uni = CONFIG_QUIC_INITIAL_MAX_STREAMS_UNI;
 	ep->rx_sl.open_bidi = 0;
 	ep->rx_sl.open_uni = 0;
+	ep->tx_sl.blocked_sent_bidi = UINT64_MAX;
+	ep->tx_sl.blocked_sent_uni = UINT64_MAX;
 	ep->peer_params.max_udp_payload_size = UINT16_MAX;
 	ep->peer_params.parsed = false;
 
@@ -5621,6 +5843,8 @@ static struct quic_endpoint *quic_endpoint_create(struct quic_endpoint *ep,
 			ep->peer_params.initial_max_streams_bidi;
 		new_ep->peer_params.initial_max_streams_uni =
 			ep->peer_params.initial_max_streams_uni;
+		new_ep->peer_params.max_streams_bidi = ep->peer_params.initial_max_streams_bidi;
+		new_ep->peer_params.max_streams_uni = ep->peer_params.initial_max_streams_uni;
 		new_ep->peer_params.max_idle_timeout = ep->peer_params.max_idle_timeout;
 		new_ep->peer_params.max_udp_payload_size =
 			ep->peer_params.max_udp_payload_size;
@@ -5823,6 +6047,53 @@ fail:
 	return ret;
 }
 
+#if defined(CONFIG_NET_TEST)
+/* Let tests drop a reference to a context that no socket stands for */
+void quic_test_context_unref(struct quic_context *ctx)
+{
+	(void)quic_context_unref(ctx);
+}
+
+/* Let tests drop the last reference of a stream */
+void quic_test_stream_unref(struct quic_stream *stream)
+{
+	(void)quic_stream_unref(stream);
+}
+
+/* Let tests hold off the accept hand-over and stream release */
+void quic_test_streams_lock(bool lock)
+{
+	if (lock) {
+		k_mutex_lock(&streams_lock, K_FOREVER);
+	} else {
+		k_mutex_unlock(&streams_lock);
+	}
+}
+#endif /* CONFIG_NET_TEST */
+
+#if defined(CONFIG_NET_TEST)
+/* Let tests take an endpoint from the pool, as a connection would */
+struct quic_endpoint *quic_test_endpoint_alloc(void)
+{
+	return endpoint_alloc_from_slab(&endpoints_slab, K_NO_WAIT);
+}
+
+/* Let tests drop a reference, which frees the endpoint with the last one */
+void quic_test_endpoint_unref(struct quic_endpoint *ep)
+{
+	(void)quic_endpoint_unref(ep);
+}
+
+/* Let tests run the idle and handshake timeout check and wait for it */
+void quic_test_check_idle_timeouts(void)
+{
+	struct k_work_sync sync;
+
+	k_work_reschedule(&idle_timeout_work, K_NO_WAIT);
+	(void)k_work_flush_delayable(&idle_timeout_work, &sync);
+}
+#endif /* CONFIG_NET_TEST */
+
 static struct quic_context *quic_context_init(struct quic_context *ctx)
 {
 	k_fifo_init(&ctx->pending.accept_q);
@@ -5846,7 +6117,12 @@ static struct quic_context *quic_context_init(struct quic_context *ctx)
 	 * closes fd 0.
 	 */
 	ctx->sock = -1;
+	ctx->accept_closed = false;
 	ctx->error_code = 0;
+	ctx->closed = false;
+	atomic_clear(&ctx->flags);
+	memset(&ctx->peer_close, 0, sizeof(ctx->peer_close));
+	ctx->app_close_code = 0;
 
 #if defined(CONFIG_NET_STATISTICS_QUIC)
 	memset(&ctx->stats, 0, sizeof(ctx->stats));
@@ -5922,13 +6198,22 @@ static struct quic_stream *quic_stream_init(struct quic_stream *stream)
 	stream->read_closed = false;
 	stream->stop_sending_error_code = QUIC_ERROR_NO_ERROR;
 	stream->tx_reset = false;
+	stream->tx_final_size = 0;
 
 	return stream;
 }
 
-static struct quic_stream *quic_get_stream(struct quic_context *conn)
+ZTESTABLE_STATIC struct quic_stream *quic_get_stream(struct quic_context *conn)
 {
 	struct quic_stream *stream = NULL;
+
+	/* The stream holds a reference to its context. A context whose
+	 * count already reached zero is being released, and a stream added
+	 * to it would keep pointing at it after its slot is reused.
+	 */
+	if (!quic_context_ref_unless_zero(conn)) {
+		return NULL;
+	}
 
 	k_mutex_lock(&streams_lock, K_FOREVER);
 
@@ -5944,11 +6229,14 @@ static struct quic_stream *quic_get_stream(struct quic_context *conn)
 		sys_slist_prepend(&conn->streams, &stream->node);
 
 		stream->conn = conn;
-		quic_context_ref(conn);
 		break;
 	}
 
 	k_mutex_unlock(&streams_lock);
+
+	if (stream == NULL) {
+		quic_context_unref(conn);
+	}
 
 	return stream;
 }
@@ -6321,14 +6609,15 @@ static int quic_client_endpoint_init_cids(struct quic_endpoint *ep,
 	return 0;
 }
 
-static bool quic_endpoint_on_active_context(const struct quic_endpoint *ep)
+static bool quic_endpoint_on_context_list(const struct quic_endpoint *ep)
 {
+	/* Every context counts, also one whose reference count reached zero:
+	 * it is being released and its teardown, which runs once it gets
+	 * contexts_lock, unlinks the endpoint and drops the list reference
+	 * itself. An unused context has no endpoints.
+	 */
 	for (int i = 0; i < ARRAY_SIZE(contexts); i++) {
 		struct quic_endpoint *endp, *tmp;
-
-		if (!quic_context_is_used(&contexts[i])) {
-			continue;
-		}
 
 		SYS_SLIST_FOR_EACH_CONTAINER_SAFE(&contexts[i].endpoints, endp, tmp, node) {
 			if (endp == ep) {
@@ -6345,7 +6634,7 @@ static bool quic_endpoint_on_active_context(const struct quic_endpoint *ep)
  * without unlinking the endpoint (e.g. setsockopt failed before the endpoint
  * was attached to the context list).
  */
-static void quic_release_orphan_client_endpoints(const struct net_sockaddr *remote_addr)
+ZTESTABLE_STATIC void quic_release_orphan_client_endpoints(const struct net_sockaddr *remote_addr)
 {
 	struct quic_endpoint *orphans[CONFIG_QUIC_MAX_ENDPOINTS] = { 0 };
 	int orphan_count = 0;
@@ -6357,8 +6646,13 @@ static void quic_release_orphan_client_endpoints(const struct net_sockaddr *remo
 		struct quic_endpoint *ep = endpoints[i];
 		struct quic_endpoint *matched;
 
+		/* An endpoint that a context has let go of is not an orphan,
+		 * even when it is on no context: the references it still has
+		 * belong to whoever is using it, for example the receive path
+		 * in the middle of a packet, and they drop them themselves.
+		 */
 		if (ep == NULL || atomic_get(&ep->refcount) == 0 || ep->is_server ||
-		    ep->sock < 0) {
+		    ep->sock < 0 || ep->list_ref_dropped) {
 			continue;
 		}
 
@@ -6367,20 +6661,23 @@ static void quic_release_orphan_client_endpoints(const struct net_sockaddr *remo
 			continue;
 		}
 
-		if (quic_endpoint_on_active_context(ep)) {
+		if (quic_endpoint_on_context_list(ep)) {
 			continue;
 		}
 
+		ep->list_ref_dropped = true;
 		orphans[orphan_count++] = ep;
 	}
 
 	k_mutex_unlock(&endpoints_lock);
 	k_mutex_unlock(&contexts_lock);
 
+	/* Drop the reference that was meant for the endpoint list, and only
+	 * that one. Dropping every reference would free the endpoint under
+	 * anyone still using it.
+	 */
 	for (int i = 0; i < orphan_count; i++) {
-		while (atomic_get(&orphans[i]->refcount) > 0) {
-			quic_endpoint_unref(orphans[i]);
-		}
+		quic_endpoint_unref(orphans[i]);
 	}
 }
 
@@ -6514,6 +6811,7 @@ ZTESTABLE_STATIC int quic_mark_rejected_early_data(struct quic_endpoint *ep)
 		stream = quic_find_stream_by_id(ep, info->stream_id);
 		if (stream != NULL) {
 			stream->replay_fin_pending = true;
+			quic_stream_unref_deferred(stream);
 		}
 	}
 
@@ -6603,18 +6901,24 @@ static int derive_application_secrets(struct quic_tls_context *ctx)
 				"Server app traffic secret:");
 	}
 
-	/* Notify QUIC layer of new secrets */
+	/* Notify QUIC layer of new secrets. Without the keys the connection
+	 * cannot be used, so a failure here must end the handshake.
+	 */
 	if (ctx->secret_cb != NULL) {
 		if (ctx->ep->is_server) {
-			ctx->secret_cb(ctx->user_data, QUIC_SECRET_LEVEL_APPLICATION,
-				       ctx->ks.client_ap_traffic_secret,
-				       ctx->ks.server_ap_traffic_secret,
-				       ctx->ks.hash_len);
+			ret = ctx->secret_cb(ctx->user_data, QUIC_SECRET_LEVEL_APPLICATION,
+					     ctx->ks.client_ap_traffic_secret,
+					     ctx->ks.server_ap_traffic_secret,
+					     ctx->ks.hash_len);
 		} else {
-			ctx->secret_cb(ctx->user_data, QUIC_SECRET_LEVEL_APPLICATION,
-				       ctx->ks.server_ap_traffic_secret,
-				       ctx->ks.client_ap_traffic_secret,
-				       ctx->ks.hash_len);
+			ret = ctx->secret_cb(ctx->user_data, QUIC_SECRET_LEVEL_APPLICATION,
+					     ctx->ks.server_ap_traffic_secret,
+					     ctx->ks.client_ap_traffic_secret,
+					     ctx->ks.hash_len);
+		}
+
+		if (ret != 0) {
+			return ret;
 		}
 	}
 
@@ -6661,6 +6965,73 @@ static int quic_send_new_token(struct quic_endpoint *ep)
 	return quic_send_packet(ep, QUIC_SECRET_LEVEL_APPLICATION, frame, pos);
 }
 
+/* Build a CONNECTION_CLOSE frame (RFC 9000 ch. 19.19), returns its length */
+ZTESTABLE_STATIC int quic_build_connection_close(uint8_t *frame, size_t frame_len,
+						 uint8_t type, uint64_t error_code,
+						 uint64_t frame_type, const char *reason)
+{
+	size_t pos = 0;
+	size_t reason_len = reason != NULL ? strlen(reason) : 0;
+	int n;
+
+	if (frame_len < 1) {
+		return -EINVAL;
+	}
+
+	frame[pos++] = type;
+
+	/* Error Code */
+	n = quic_put_varint(&frame[pos], frame_len - pos, error_code);
+	if (n <= 0) {
+		return n < 0 ? n : -EINVAL;
+	}
+	pos += n;
+
+	/* Frame Type that triggered a transport error (0 = unknown/not
+	 * applicable), not part of an application close.
+	 */
+	if (type == QUIC_FRAME_TYPE_CONNECTION_CLOSE_TRANSPORT) {
+		n = quic_put_varint(&frame[pos], frame_len - pos, frame_type);
+		if (n <= 0) {
+			return n < 0 ? n : -EINVAL;
+		}
+		pos += n;
+	}
+
+	/* Reason Phrase Length */
+	n = quic_put_varint(&frame[pos], frame_len - pos, reason_len);
+	if (n <= 0) {
+		return n < 0 ? n : -EINVAL;
+	}
+	pos += n;
+
+	/* Reason Phrase */
+	if (reason_len > 0 && pos + reason_len <= frame_len) {
+		memcpy(&frame[pos], reason, reason_len);
+		pos += reason_len;
+	}
+
+	return pos;
+}
+
+/* RFC 9000 ch. 10.2.3: an application close is not sent in Initial or
+ * Handshake packets, where it would reveal application state. Before the
+ * application keys are in use it becomes a transport close with
+ * APPLICATION_ERROR and no reason phrase.
+ */
+ZTESTABLE_STATIC void quic_close_frame_at_level(enum quic_secret_level level, uint8_t *type,
+						uint64_t *error_code, uint64_t *frame_type,
+						const char **reason)
+{
+	if (*type == QUIC_FRAME_TYPE_CONNECTION_CLOSE_APPLICATION &&
+	    level != QUIC_SECRET_LEVEL_APPLICATION) {
+		*type = QUIC_FRAME_TYPE_CONNECTION_CLOSE_TRANSPORT;
+		*error_code = QUIC_ERROR_APPLICATION_ERROR;
+		*frame_type = 0;
+		*reason = NULL;
+	}
+}
+
 /**
  * Send CONNECTION_CLOSE frame to peer
  *
@@ -6673,49 +7044,23 @@ static int quic_send_new_token(struct quic_endpoint *ep)
  *
  * For TLS alerts, use error code 0x100 + TLS_alert_code (RFC 9001 Section 4.8)
  */
-static int quic_endpoint_send_transport_close(struct quic_endpoint *ep,
-					      uint64_t error_code,
-					      uint64_t frame_type,
-					      const char *reason)
+static int quic_endpoint_send_close(struct quic_endpoint *ep,
+				    uint8_t type,
+				    uint64_t error_code,
+				    uint64_t frame_type,
+				    const char *reason)
 {
 	uint8_t frame[128];
-	size_t pos = 0;
-	size_t reason_len = reason != NULL ? strlen(reason) : 0;
 	enum quic_secret_level level;
-	int n;
+	int len;
 
-	/* Use transport error CONNECTION_CLOSE (0x1c) */
-	frame[pos++] = QUIC_FRAME_TYPE_CONNECTION_CLOSE_TRANSPORT;
-
-	/* Error Code */
-	n = quic_put_varint(&frame[pos], sizeof(frame) - pos, error_code);
-	if (n <= 0) {
-		return n < 0 ? n : -EINVAL;
+	/* RFC 9000 ch. 10.2.2: a connection the peer closed is draining, and
+	 * a close of ours is not sent to it any more.
+	 */
+	if (ep->draining) {
+		quic_recovery_begin_shutdown(ep);
+		return 0;
 	}
-	pos += n;
-
-	/* Frame Type that triggered the error (0 = unknown/not applicable) */
-	n = quic_put_varint(&frame[pos], sizeof(frame) - pos, frame_type);
-	if (n <= 0) {
-		return n < 0 ? n : -EINVAL;
-	}
-	pos += n;
-
-	/* Reason Phrase Length */
-	n = quic_put_varint(&frame[pos], sizeof(frame) - pos, reason_len);
-	if (n <= 0) {
-		return n < 0 ? n : -EINVAL;
-	}
-	pos += n;
-
-	/* Reason Phrase */
-	if (reason_len > 0 && pos + reason_len <= sizeof(frame)) {
-		memcpy(&frame[pos], reason, reason_len);
-		pos += reason_len;
-	}
-
-	NET_DBG("[EP:%p/%d] Sending CONNECTION_CLOSE: error=0x%" PRIx64 ", reason=%s",
-		ep, quic_get_by_ep(ep), error_code, reason != NULL ? reason : "(none)");
 
 	/* Send at the highest available encryption level */
 	if (ep->crypto.application.initialized) {
@@ -6730,12 +7075,40 @@ static int quic_endpoint_send_transport_close(struct quic_endpoint *ep,
 		return 0;
 	}
 
+	quic_close_frame_at_level(level, &type, &error_code, &frame_type, &reason);
+
+	len = quic_build_connection_close(frame, sizeof(frame), type, error_code, frame_type,
+					  reason);
+	if (len < 0) {
+		return len;
+	}
+
+	NET_DBG("[EP:%p/%d] Sending CONNECTION_CLOSE (0x%02x): error=0x%" PRIx64 ", reason=%s",
+		ep, quic_get_by_ep(ep), type, error_code, reason != NULL ? reason : "(none)");
+
 	/* Cancel any PTO work to avoid unnecessary retransmissions after
 	 * connection close.
 	 */
 	quic_recovery_begin_shutdown(ep);
 
-	return quic_send_packet(ep, level, frame, pos);
+	return quic_send_packet(ep, level, frame, len);
+}
+
+static int quic_endpoint_send_transport_close(struct quic_endpoint *ep,
+					      uint64_t error_code,
+					      uint64_t frame_type,
+					      const char *reason)
+{
+	return quic_endpoint_send_close(ep, QUIC_FRAME_TYPE_CONNECTION_CLOSE_TRANSPORT,
+					error_code, frame_type, reason);
+}
+
+static int quic_endpoint_send_application_close(struct quic_endpoint *ep,
+						uint64_t error_code,
+						const char *reason)
+{
+	return quic_endpoint_send_close(ep, QUIC_FRAME_TYPE_CONNECTION_CLOSE_APPLICATION,
+					error_code, 0, reason);
 }
 
 static int quic_endpoint_send_connection_close(struct quic_endpoint *ep,
@@ -6891,10 +7264,12 @@ ZTESTABLE_STATIC int parse_peer_transport_params(struct quic_endpoint *ep)
 			break;
 		case QUIC_INITIAL_MAX_STREAMS_BIDI:
 			ep->peer_params.initial_max_streams_bidi = value;
+			ep->peer_params.max_streams_bidi = value;
 			NET_DBG("  initial_max_streams_bidi: %" PRIu64, value);
 			break;
 		case QUIC_INITIAL_MAX_STREAMS_UNI:
 			ep->peer_params.initial_max_streams_uni = value;
+			ep->peer_params.max_streams_uni = value;
 			NET_DBG("  initial_max_streams_uni: %" PRIu64, value);
 			break;
 		case QUIC_MAX_IDLE_TIMEOUT:
@@ -6948,21 +7323,33 @@ ZTESTABLE_STATIC int parse_peer_transport_params(struct quic_endpoint *ep)
  * Creates a new quic_context for the connection, migrates the endpoint
  * into it, and enqueues it in the listening context's pending.accept_q.
  */
-static void quic_connection_accept_enqueue(struct quic_endpoint *child_ep)
+ZTESTABLE_STATIC void quic_connection_accept_enqueue(struct quic_endpoint *child_ep)
 {
 	struct quic_context *listen_ctx;
 	struct quic_context *child_ctx;
 	struct quic_stream *stream, *tmp;
 	struct quic_stream *queued_streams[ARRAY_SIZE(streams)];
 	size_t queued_stream_count = 0U;
+	size_t migrated = 0U;
 
 	/* Only server child endpoints should be enqueued */
 	if (!child_ep->is_server || child_ep->parent == NULL) {
 		return;
 	}
 
-	/* Find the listening context via the parent (listening) endpoint */
+	/* Find the listening context via the parent (listening) endpoint, and
+	 * hold it until the connection has been handed over: closing the
+	 * listening socket at the same time could release it otherwise.
+	 */
+	k_mutex_lock(&contexts_lock, K_FOREVER);
+
 	listen_ctx = quic_find_context(child_ep->parent);
+	if (listen_ctx != NULL && !quic_context_ref_unless_zero(listen_ctx)) {
+		listen_ctx = NULL;
+	}
+
+	k_mutex_unlock(&contexts_lock);
+
 	if (listen_ctx == NULL) {
 		NET_ERR("[EP:%p/%d] Cannot find listening context for parent ep %d [%p]",
 			child_ep, quic_get_by_ep(child_ep),
@@ -6975,12 +7362,44 @@ static void quic_connection_accept_enqueue(struct quic_endpoint *child_ep)
 	if (child_ctx == NULL) {
 		NET_ERR("[EP:%p/%d] Cannot allocate context for accepted connection",
 			child_ep, quic_get_by_ep(child_ep));
+		quic_context_unref(listen_ctx);
 		return;
 	}
 
-	/* Migrate the child endpoint from the listening context to the new one */
+	child_ctx->listen = NULL;
+	memset(child_ctx->stream_id_counter, 0, sizeof(child_ctx->stream_id_counter));
+	child_ctx->id = connection_ids++;
+	child_ctx->is_listening = false;
+
+	/* Migrate the child endpoint from the listening context to the new one.
+	 * streams_lock is taken as well: a stream whose last reference is
+	 * dropped meanwhile reads its context and leaves it under that lock,
+	 * so it either leaves the listening context first and is not moved,
+	 * or is moved first and then leaves the connection context.
+	 */
 	k_mutex_lock(&contexts_lock, K_FOREVER);
 	k_mutex_lock(&endpoints_lock, K_FOREVER);
+	k_mutex_lock(&streams_lock, K_FOREVER);
+
+	/* A listening socket that is closed accepts nothing any more. The
+	 * endpoint stays on the listening context and is closed with it.
+	 * The close sets accept_closed and takes the connections still
+	 * waiting for accept under contexts_lock, and the connection is
+	 * queued under the same lock below, so a connection is either not
+	 * handed over or taken by the close.
+	 */
+	if (listen_ctx->accept_closed) {
+		k_mutex_unlock(&streams_lock);
+		k_mutex_unlock(&endpoints_lock);
+		k_mutex_unlock(&contexts_lock);
+
+		NET_DBG("[EP:%p/%d] Listening socket closed, connection not accepted",
+			child_ep, quic_get_by_ep(child_ep));
+
+		quic_context_unref(child_ctx);
+		quic_context_unref(listen_ctx);
+		return;
+	}
 
 	sys_slist_find_and_remove(&listen_ctx->endpoints, &child_ep->node);
 	sys_slist_prepend(&child_ctx->endpoints, &child_ep->node);
@@ -7010,6 +7429,10 @@ static void quic_connection_accept_enqueue(struct quic_endpoint *child_ep)
 		sys_slist_find_and_remove(&listen_ctx->streams, &stream->node);
 		sys_slist_prepend(&child_ctx->streams, &stream->node);
 
+		/* The stream holds a reference to its context */
+		quic_context_ref(child_ctx);
+		migrated++;
+
 		stream->conn = child_ctx;
 		stream->ep = child_ep;
 	}
@@ -7033,6 +7456,9 @@ static void quic_connection_accept_enqueue(struct quic_endpoint *child_ep)
 				sys_slist_find_and_remove(&listen_ctx->streams, &stream->node);
 				sys_slist_prepend(&child_ctx->streams, &stream->node);
 
+				quic_context_ref(child_ctx);
+				migrated++;
+
 				stream->conn = child_ctx;
 				stream->ep = child_ep;
 			}
@@ -7045,14 +7471,6 @@ static void quic_connection_accept_enqueue(struct quic_endpoint *child_ep)
 		}
 	}
 
-	k_mutex_unlock(&endpoints_lock);
-	k_mutex_unlock(&contexts_lock);
-
-	/* Inherit the listening endpoint reference so stream getsockopt works */
-	child_ctx->listen = NULL;
-	child_ctx->stream_id_counter = 0ULL;
-	child_ctx->id = connection_ids++;
-	child_ctx->is_listening = false;
 	quic_stats_merge_endpoint(child_ctx, child_ep);
 #if defined(CONFIG_NET_STATISTICS_QUIC)
 	quic_stats_set_context_metadata(child_ctx, child_ep);
@@ -7067,6 +7485,20 @@ static void quic_connection_accept_enqueue(struct quic_endpoint *child_ep)
 	/* Make the child context reachable to accept() */
 	k_fifo_put(&listen_ctx->pending.accept_q, child_ctx);
 	k_sem_give(&listen_ctx->pending.accept_sem);
+
+	k_mutex_unlock(&streams_lock);
+	k_mutex_unlock(&endpoints_lock);
+	k_mutex_unlock(&contexts_lock);
+
+	/* The migrated streams no longer hold the listening context, and the
+	 * handover is done
+	 */
+	while (migrated > 0U) {
+		quic_context_unref(listen_ctx);
+		migrated--;
+	}
+
+	quic_context_unref(listen_ctx);
 
 	k_yield();
 }
@@ -7135,6 +7567,14 @@ static int quic_handshake_complete(struct quic_endpoint *ep)
 
 	quic_recovery_discard_pn_space(ep, level_to_pn_space(QUIC_SECRET_LEVEL_INITIAL));
 	quic_recovery_discard_pn_space(ep, level_to_pn_space(QUIC_SECRET_LEVEL_HANDSHAKE));
+
+	if (ep->handshake_confirmed) {
+		/* RFC 9001 ch. 4.9.2: the server has confirmed the handshake
+		 * and has no further use for the Handshake keys. The client
+		 * does the same when it receives HANDSHAKE_DONE.
+		 */
+		quic_endpoint_discard_keys(ep, QUIC_SECRET_LEVEL_HANDSHAKE);
+	}
 
 	quic_endpoint_handshake_complete(ep);
 
@@ -7619,11 +8059,13 @@ ooo_flow_control_error:
 }
 
 /*
- * Find an existing stream by ID
+ * Find an existing stream by ID. The stream is returned with a reference,
+ * which the caller drops with quic_stream_unref(), so that the stream cannot
+ * be released while the caller uses it.
  */
-static struct quic_stream *quic_find_stream(struct quic_context *ctx,
-					    struct quic_endpoint *ep,
-					    uint64_t stream_id)
+ZTESTABLE_STATIC struct quic_stream *quic_find_stream(struct quic_context *ctx,
+						      struct quic_endpoint *ep,
+						      uint64_t stream_id)
 {
 	struct quic_stream *stream, *tmp, *found = NULL;
 
@@ -7631,11 +8073,23 @@ static struct quic_stream *quic_find_stream(struct quic_context *ctx,
 	k_mutex_lock(&contexts_lock, K_FOREVER);
 
 	SYS_SLIST_FOR_EACH_CONTAINER_SAFE(&ctx->streams, stream, tmp, node) {
-		/* Stream found, verify it belongs to this connection */
-		if (stream->id == stream_id && stream->conn == ctx) {
-			found = stream;
-			break;
+		/* A stream ID is only unique within one connection. The
+		 * streams of all connections that are not accepted yet are
+		 * kept in the listening context, so the endpoint has to
+		 * match too, or data would be delivered to a stream of
+		 * another peer that happens to use the same ID.
+		 */
+		if (stream->id != stream_id || stream->conn != ctx ||
+		    stream->ep != ep) {
+			continue;
 		}
+
+		if (!quic_stream_ref_if_used(stream)) {
+			continue;
+		}
+
+		found = stream;
+		break;
 	}
 
 	k_mutex_unlock(&contexts_lock);
@@ -7643,7 +8097,9 @@ static struct quic_stream *quic_find_stream(struct quic_context *ctx,
 	return found;
 }
 
-/* Find stream by ID using only endpoint (searches all contexts) */
+/* Find stream by ID using only endpoint (searches all contexts). The stream is
+ * returned with a reference, as quic_find_stream() does.
+ */
 static struct quic_stream *quic_find_stream_by_id(struct quic_endpoint *ep,
 						  uint64_t stream_id)
 {
@@ -7660,7 +8116,8 @@ static struct quic_stream *quic_find_stream_by_id(struct quic_endpoint *ep,
 		}
 
 		SYS_SLIST_FOR_EACH_CONTAINER_SAFE(&ctx->streams, stream, tmp, node) {
-			if (stream->id == stream_id && stream->ep == ep) {
+			if (stream->id == stream_id && stream->ep == ep &&
+			    quic_stream_ref_if_used(stream)) {
 				found = stream;
 				goto out;
 			}
@@ -7949,6 +8406,21 @@ static void process_pkt(struct quic_pkt *pkt)
 /* This is called by Quic handler thread and it will decrypt the header and process
  * the packet further.
  */
+/*
+ * Restart the idle timer of an endpoint for a packet that was received and
+ * authenticated (RFC 9000 ch. 10.1). It must be the endpoint the packet is
+ * for, not the one that owns the UDP socket, which a server shares between
+ * all of its connections. And it must not be done for a packet that failed
+ * to decrypt, or anyone who knows the addresses and the connection ID could
+ * keep the connection from ever timing out.
+ */
+static void quic_endpoint_restart_idle_timer(struct quic_endpoint *ep)
+{
+	if (!ep->idle.idle_timeout_disabled) {
+		ep->idle.last_rx_time = k_uptime_get();
+	}
+}
+
 static bool process_long_header_msg(struct quic_pkt *pkt)
 {
 	enum quic_packet_type ptype = pkt->ptype;
@@ -7970,6 +8442,18 @@ static bool process_long_header_msg(struct quic_pkt *pkt)
 
 	if (IS_ENABLED(CONFIG_QUIC_TXRX_DEBUG)) {
 		NET_HEXDUMP_DBG(buf, pkt->total_len, "Msg:");
+	}
+
+	if ((ptype == QUIC_PACKET_TYPE_INITIAL && ep->crypto.initial.discarded) ||
+	    (ptype == QUIC_PACKET_TYPE_HANDSHAKE && ep->crypto.handshake.discarded)) {
+		/* The keys of this level are gone (RFC 9001 ch. 4.9). A late
+		 * or retransmitted packet cannot be read any more and is of
+		 * no use, drop it and leave the connection alone.
+		 */
+		NET_DBG("[EP:%p/%d] Dropping packet for a discarded key level",
+			ep, quic_get_by_ep(ep));
+		QUIC_EP_STAT_INC(ep, drop_rx);
+		goto fail;
 	}
 
 	if (ptype == QUIC_PACKET_TYPE_INITIAL) {
@@ -8060,13 +8544,32 @@ static bool process_long_header_msg(struct quic_pkt *pkt)
 	if (ret != 0) {
 		NET_DBG("[EP:%p/%d] Packet decryption failed (%d)", ep,
 			quic_get_by_ep(ep), ret);
+
+		if ((ptype == QUIC_PACKET_TYPE_INITIAL && ep->crypto.initial.discarded) ||
+		    (ptype == QUIC_PACKET_TYPE_HANDSHAKE && ep->crypto.handshake.discarded)) {
+			/* The keys were discarded while this packet was being
+			 * handled, which is not an error of the connection.
+			 */
+			goto fail;
+		}
+
 		goto free_ep;
 	}
+
+	quic_endpoint_restart_idle_timer(ep);
 
 	pkt->pkt_num = decrypted.packet_number;
 
 	if (ptype == QUIC_PACKET_TYPE_HANDSHAKE) {
 		quic_endpoint_validate_address(ep);
+
+		if (ep->is_server && !ep->crypto.initial.discarded) {
+			/* RFC 9001 ch. 4.9.1: a server discards the Initial
+			 * keys when it first successfully processes a
+			 * Handshake packet.
+			 */
+			quic_endpoint_discard_keys(ep, QUIC_SECRET_LEVEL_INITIAL);
+		}
 	}
 
 	NET_DBG("[EP:%p/%d] Decrypted packet %" PRIu64 ", payload %zu bytes", ep,
@@ -8077,7 +8580,7 @@ static bool process_long_header_msg(struct quic_pkt *pkt)
 				"Decrypted payload:");
 	}
 
-	if (!ep->crypto.initial.initialized) {
+	if (!ep->crypto.initial.initialized && !ep->crypto.initial.discarded) {
 		if (!quic_conn_init_setup(ep, ep->peer_orig_dcid,
 					  ep->peer_orig_dcid_len)) {
 			NET_ERR("[EP:%p/%d] Failed to setup Initial crypto for new endpoint",
@@ -8165,6 +8668,8 @@ static bool process_short_header_msg(struct quic_pkt *pkt)
 		NET_ERR("Failed to decrypt short header packet: %d", ret);
 		return false;
 	}
+
+	quic_endpoint_restart_idle_timer(ep);
 
 	NET_DBG("[EP:%p/%d] Decrypted short header packet %" PRIu64 ", payload %zu bytes",
 		ep, quic_get_by_ep(ep), decrypted.packet_number, decrypted.payload_len);
@@ -8588,6 +9093,25 @@ ZTESTABLE_STATIC int process_long_header(struct quic_endpoint *ep,
 		struct quic_endpoint *new_ep;
 		bool token_validated = false;
 
+		/* Only an Initial packet starts a connection, and the address
+		 * validation and the datagram size check below are applied to
+		 * Initial packets only. Any other long header packet that
+		 * matches no connection is dropped (RFC 9000 ch. 5.2.2):
+		 * creating an endpoint for it would let anyone fill the
+		 * endpoint table with packets that pass none of those checks.
+		 * 0-RTT packets that arrive ahead of their Initial packet are
+		 * not buffered, the client sends that data again.
+		 */
+		if (ptype != QUIC_PACKET_TYPE_INITIAL) {
+			NET_DBG("[EP:%p/%d] Dropping long header packet type %d "
+				"for an unknown connection",
+				ep, quic_get_by_ep(ep), ptype);
+			QUIC_EP_STAT_INC(ep, peer_not_found);
+			QUIC_EP_STAT_INC(ep, drop_rx);
+			ret = 1;
+			goto out;
+		}
+
 		/* Make sure that the initial packet's UDP datagram is at least
 		 * 1200 bytes long (RFC 9000 Section 14.1) to prevent
 		 * amplification attacks.
@@ -8724,11 +9248,6 @@ ZTESTABLE_STATIC int process_long_header(struct quic_endpoint *ep,
 		QUIC_EP_STAT_INC(existing_ep, drop_rx);
 		ret = -ENOBUFS;
 		goto out;
-	}
-
-	/* Update idle timer on ANY received packet */
-	if (!existing_ep->idle.idle_timeout_disabled) {
-		existing_ep->idle.last_rx_time = k_uptime_get();
 	}
 
 	/*
@@ -8870,11 +9389,6 @@ static int process_short_header(struct quic_endpoint *ep,
 
 	quic_endpoint_note_unvalidated_rx(target_ep, len);
 
-	/* Update idle timer on ANY received packet */
-	if (!ep->idle.idle_timeout_disabled) {
-		ep->idle.last_rx_time = k_uptime_get();
-	}
-
 	pn_offset = 1 + target_ep->my_cid_len;
 
 	/* Get crypto context for APPLICATION level (1-RTT) */
@@ -8947,6 +9461,8 @@ static int process_short_header(struct quic_endpoint *ep,
 		goto out;
 	}
 
+	quic_endpoint_restart_idle_timer(target_ep);
+
 	NET_DBG("[EP:%p/%d] Short header packet %" PRIu64 ", payload %zu bytes",
 		target_ep, quic_get_by_ep(target_ep), decrypted.packet_number,
 		decrypted.payload_len);
@@ -8963,12 +9479,12 @@ static int process_short_header(struct quic_endpoint *ep,
 		goto out;
 	} else if (ret > 0) {
 		QUIC_EP_STAT_INC(target_ep, valid_rx);
-		/* Close the connection */
+		/* The peer closed the connection, which is draining: its
+		 * packet is not acknowledged (RFC 9000 ch. 10.2.2).
+		 */
 		NET_DBG("[EP:%p/%d] Connection closing after short header packet",
 			target_ep, quic_get_by_ep(target_ep));
 
-		quic_send_ack(target_ep, QUIC_SECRET_LEVEL_APPLICATION,
-			      decrypted.packet_number);
 		quic_endpoint_notify_streams_closed(target_ep);
 		ret = 0;
 		goto out;
@@ -9265,8 +9781,14 @@ static void receive_data(int sock, struct quic_endpoint *ep_hint)
 	ep->pending.len = 0;
 	ep->pending.pos = 0;
 
-	len = zsock_recvfrom(sock, ep->pending.data, sizeof(ep->pending.data), 0,
-			     (struct net_sockaddr *)&addr, &addrlen);
+	/* The socket service can report a socket that has nothing to read:
+	 * a poll result of a closed socket can be delivered for a new socket
+	 * that got the same descriptor. A blocking read would then stop the
+	 * service thread, and with it every QUIC socket, until that socket
+	 * receives something.
+	 */
+	len = zsock_recvfrom(sock, ep->pending.data, sizeof(ep->pending.data),
+			     ZSOCK_MSG_DONTWAIT, (struct net_sockaddr *)&addr, &addrlen);
 	if (len <= 0) {
 		if (len < 0) {
 			NET_DBG("recv (%d)", -errno);
@@ -9332,6 +9854,14 @@ out:
 	quic_endpoint_unref(ep);
 }
 
+#if defined(CONFIG_NET_TEST)
+/* Let tests run the socket service handler for a socket */
+void quic_test_receive_data(int sock, struct quic_endpoint *ep_hint)
+{
+	receive_data(sock, ep_hint);
+}
+#endif /* CONFIG_NET_TEST */
+
 static void quic_svc_handler(struct net_socket_service_event *pev)
 {
 	struct zsock_pollfd *pfd = &pev->event;
@@ -9357,12 +9887,12 @@ static void init_quic_service(void)
 	k_tid_t tid;
 	static struct k_thread quic_thread;
 
-	static K_THREAD_STACK_DEFINE(quic_thread_stack,
+	static K_KERNEL_STACK_DEFINE(quic_thread_stack,
 				     CONFIG_QUIC_SERVICE_STACK_SIZE);
 
 	tid = k_thread_create(&quic_thread,
 			      quic_thread_stack,
-			      K_THREAD_STACK_SIZEOF(quic_thread_stack),
+			      K_KERNEL_STACK_SIZEOF(quic_thread_stack),
 			      (k_thread_entry_t)quic_service_thread, NULL, NULL, NULL,
 			      CLAMP(CONFIG_QUIC_SERVICE_THREAD_PRIO,
 				    K_HIGHEST_APPLICATION_THREAD_PRIO,

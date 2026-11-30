@@ -68,12 +68,13 @@ BUILD_ASSERT(CONFIG_NET_BUF_DATA_SIZE >= 96);
 #define MAX_IP_PROTO_LEN 8
 #else
 #if defined(CONFIG_NET_ETHERNET_BRIDGE) || \
+	defined(CONFIG_NET_L2_ETHERNET) || \
 	defined(CONFIG_NET_L2_IEEE802154) || \
 	defined(CONFIG_NET_L2_CUSTOM_IEEE802154)
 #define MAX_IP_PROTO_LEN 0
 #else
 #error "Some packet protocol (e.g. IPv6, IPv4, ETH, IEEE 802.15.4) needs to be selected."
-#endif /* ETHERNET_BRIDGE / L2_IEEE802154 */
+#endif /* ETHERNET_BRIDGE / L2_ETHERNET / L2_IEEE802154 */
 #endif /* SOCKETS_CAN */
 #endif /* IPv4 */
 #endif /* IPv6 */
@@ -85,12 +86,12 @@ BUILD_ASSERT(CONFIG_NET_BUF_DATA_SIZE >= 96);
 #if defined(CONFIG_NET_UDP)
 #define MAX_NEXT_PROTO_LEN NET_UDPH_LEN
 #else
-#if defined(CONFIG_NET_SOCKETS_CAN)
+#if defined(CONFIG_NET_SOCKETS_CAN) || !defined(CONFIG_NET_IP)
 #define MAX_NEXT_PROTO_LEN 0
 #else
 /* If no TCP and no UDP, apparently we still want pings to work. */
 #define MAX_NEXT_PROTO_LEN NET_ICMPH_LEN
-#endif /* SOCKETS_CAN */
+#endif /* SOCKETS_CAN || !NET_IP */
 #endif /* UDP */
 #endif /* TCP */
 
@@ -717,7 +718,7 @@ void net_pkt_frag_unref(struct net_buf *frag)
 	 * (and both call alloc_del) or neither does (alloc_del skipped
 	 * even though one of them is going to free the buf). Doing the
 	 * atomic dec here makes "am I the last reference?" authoritative,
-	 * and the value returned by atomic_dec() is what the log reports.
+	 * and the count before the decrement is what the log reports.
 	 *
 	 * Snapshot the chain link and the pool *before* the atomic dec:
 	 * once our reference is dropped, another holder may free the
@@ -728,7 +729,21 @@ void net_pkt_frag_unref(struct net_buf *frag)
 	while (frag) {
 		struct net_buf *next = frag->frags;
 		struct net_buf_pool *pool = net_buf_pool_get(frag->pool_id);
-		uint8_t old_ref = atomic_dec(&frag->ref_word);
+		atomic_val_t old_word;
+		uint8_t old_ref;
+
+		/* A zero count must not be decremented, not even by an unref
+		 * racing with the last one: the borrow would go into the other
+		 * bytes of ref_word of a buffer that has already been freed.
+		 * A saturated count stays as it is, see net_buf_ref().
+		 */
+		do {
+			old_word = atomic_get(&frag->ref_word);
+			old_ref = (uint8_t)old_word;
+			if ((old_ref == 0U) || (old_ref == UINT8_MAX)) {
+				break;
+			}
+		} while (!atomic_cas(&frag->ref_word, old_word, old_word - 1));
 
 #if CONFIG_NET_PKT_LOG_LEVEL >= LOG_LEVEL_DBG
 		NET_DBG("%s (%s) [%d] frag %p ref %u (%s():%d)",
@@ -739,10 +754,9 @@ void net_pkt_frag_unref(struct net_buf *frag)
 		__ASSERT(old_ref != 0, "frag %p double free", frag);
 		if (old_ref != 1) {
 			/*
-			 * Not the last reference (or a double free that
-			 * wrapped past zero). Some other holder still
-			 * owns the rest of the frag chain; we must not
-			 * touch the buffer further.
+			 * Not the last reference (or a double free). Some
+			 * other holder still owns the rest of the frag
+			 * chain; we must not touch the buffer further.
 			 */
 			return;
 		}
@@ -1019,7 +1033,8 @@ static struct net_buf *pkt_alloc_buffer(struct net_pkt *pkt,
 	ARG_UNUSED(pkt);
 #endif
 
-	k_timepoint_t end = sys_timepoint_calc(timeout);
+	k_timepoint_t end;
+	bool end_set = false;
 	struct net_buf *first = NULL;
 	struct net_buf *current = NULL;
 
@@ -1027,8 +1042,8 @@ static struct net_buf *pkt_alloc_buffer(struct net_pkt *pkt,
 		struct net_buf *new;
 
 		/* An allocation that does not block cannot have consumed any
-		 * of the caller's timeout, so only work out how much of it is
-		 * left when the pool was empty and we actually have to wait.
+		 * of the caller's timeout, so the deadline is only taken the
+		 * first time the pool is empty and we actually have to wait.
 		 * That keeps the clock out of the common path: with K_NO_WAIT
 		 * the deadline handling in net_buf_alloc_len() short circuits
 		 * too, so nothing below here reads it either.
@@ -1037,6 +1052,11 @@ static struct net_buf *pkt_alloc_buffer(struct net_pkt *pkt,
 		if (new == NULL) {
 			if (K_TIMEOUT_EQ(timeout, K_NO_WAIT)) {
 				goto error;
+			}
+
+			if (!end_set) {
+				end = sys_timepoint_calc(timeout);
+				end_set = true;
 			}
 
 			new = net_buf_alloc_fixed(pool,
@@ -1408,10 +1428,10 @@ int net_pkt_alloc_buffer_with_reserve(struct net_pkt *pkt,
 
 	if (!buf) {
 #if NET_LOG_LEVEL >= LOG_LEVEL_DBG
-		NET_ERR("Data buffer (%zu) allocation failed (%s:%d)",
+		NET_ERR_RATELIMIT("Data buffer (%zu) allocation failed (%s:%d)",
 			alloc_len + reserve, caller, line);
 #else
-		NET_ERR("Data buffer (%zu) allocation failed.",
+		NET_ERR_RATELIMIT("Data buffer (%zu) allocation failed.",
 			alloc_len + reserve);
 #endif
 		return -ENOMEM;
@@ -1535,10 +1555,10 @@ int net_pkt_alloc_buffer_raw(struct net_pkt *pkt, size_t size,
 
 	if (!buf) {
 #if NET_LOG_LEVEL >= LOG_LEVEL_DBG
-		NET_ERR("Data buffer (%zd) allocation failed (%s:%d)",
+		NET_ERR_RATELIMIT("Data buffer (%zd) allocation failed (%s:%d)",
 			size, caller, line);
 #else
-		NET_ERR("Data buffer (%zd) allocation failed.", size);
+		NET_ERR_RATELIMIT("Data buffer (%zd) allocation failed.", size);
 #endif
 		return -ENOMEM;
 	}
@@ -1736,6 +1756,55 @@ struct net_pkt *net_pkt_rx_alloc_on_iface(struct net_if *iface,
 #endif
 }
 
+/* Allocate a packet and leave the part of the timeout that was not spent
+ * waiting for the slab in *timeout for the buffer allocation.
+ */
+#if NET_LOG_LEVEL >= LOG_LEVEL_DBG
+static struct net_pkt *pkt_alloc_on_iface_wait(struct k_mem_slab *slab, struct net_if *iface,
+					       k_timeout_t *timeout, const char *caller, int line)
+#else
+static struct net_pkt *pkt_alloc_on_iface_wait(struct k_mem_slab *slab, struct net_if *iface,
+					       k_timeout_t *timeout)
+#endif
+{
+	struct net_pkt *pkt;
+	k_timepoint_t end;
+
+	/* As in pkt_alloc_buffer(), take the slab without waiting first. When
+	 * that works none of the caller's timeout has gone, so it can be
+	 * handed to the buffer allocation untouched and the clock stays out
+	 * of the common path entirely.
+	 */
+#if NET_LOG_LEVEL >= LOG_LEVEL_DBG
+	pkt = pkt_alloc_on_iface(slab, iface, K_NO_WAIT, caller, line);
+#else
+	pkt = pkt_alloc_on_iface(slab, iface, K_NO_WAIT);
+#endif
+	if (pkt != NULL) {
+		return pkt;
+	}
+
+	if (K_TIMEOUT_EQ(*timeout, K_NO_WAIT)) {
+		return NULL;
+	}
+
+	end = sys_timepoint_calc(*timeout);
+
+#if NET_LOG_LEVEL >= LOG_LEVEL_DBG
+	pkt = pkt_alloc_on_iface(slab, iface, *timeout, caller, line);
+#else
+	pkt = pkt_alloc_on_iface(slab, iface, *timeout);
+#endif
+	if (pkt == NULL) {
+		return NULL;
+	}
+
+	/* Waiting for the slab used up part of the caller's budget. */
+	*timeout = sys_timepoint_timeout(end);
+
+	return pkt;
+}
+
 #if NET_LOG_LEVEL >= LOG_LEVEL_DBG
 static struct net_pkt *
 pkt_alloc_with_buffer(struct k_mem_slab *slab,
@@ -1766,37 +1835,13 @@ pkt_alloc_with_buffer(struct k_mem_slab *slab,
 	NET_DBG("On iface %d (%p) size %zu", net_if_get_by_iface(iface), iface, size);
 #endif /* CONFIG_NET_RAW_MODE */
 
-	/* As in pkt_alloc_buffer(), take the slab without waiting first. When
-	 * that works none of the caller's timeout has gone, so it can be
-	 * handed to the buffer allocation untouched and the clock stays out
-	 * of the common path entirely.
-	 */
 #if NET_LOG_LEVEL >= LOG_LEVEL_DBG
-	pkt = pkt_alloc_on_iface(slab, iface, K_NO_WAIT, caller, line);
+	pkt = pkt_alloc_on_iface_wait(slab, iface, &timeout, caller, line);
 #else
-	pkt = pkt_alloc_on_iface(slab, iface, K_NO_WAIT);
+	pkt = pkt_alloc_on_iface_wait(slab, iface, &timeout);
 #endif
-
 	if (pkt == NULL) {
-		k_timepoint_t end;
-
-		if (K_TIMEOUT_EQ(timeout, K_NO_WAIT)) {
-			return NULL;
-		}
-
-		end = sys_timepoint_calc(timeout);
-
-#if NET_LOG_LEVEL >= LOG_LEVEL_DBG
-		pkt = pkt_alloc_on_iface(slab, iface, timeout, caller, line);
-#else
-		pkt = pkt_alloc_on_iface(slab, iface, timeout);
-#endif
-		if (pkt == NULL) {
-			return NULL;
-		}
-
-		/* Waiting for the slab used up part of the caller's budget. */
-		timeout = sys_timepoint_timeout(end);
+		return NULL;
 	}
 
 	net_pkt_set_family(pkt, family);
@@ -2208,8 +2253,8 @@ static void clone_pkt_attributes(struct net_pkt *pkt, struct net_pkt *clone_pkt)
 	net_pkt_set_rx_timestamping(clone_pkt, net_pkt_is_rx_timestamping(pkt));
 	net_pkt_set_forwarding(clone_pkt, net_pkt_forwarding(pkt));
 	net_pkt_set_chksum_done(clone_pkt, net_pkt_is_chksum_done(pkt));
-	net_pkt_set_loopback(pkt, net_pkt_is_loopback(pkt));
-	net_pkt_set_ip_reassembled(pkt, net_pkt_is_ip_reassembled(pkt));
+	net_pkt_set_loopback(clone_pkt, net_pkt_is_loopback(pkt));
+	net_pkt_set_ip_reassembled(clone_pkt, net_pkt_is_ip_reassembled(pkt));
 	net_pkt_set_cooked_mode(clone_pkt, net_pkt_is_cooked_mode(pkt));
 	net_pkt_set_ipv4_pmtu(clone_pkt, net_pkt_ipv4_pmtu(pkt));
 	net_pkt_set_ipv4_ll_resolve_addr(clone_pkt,
@@ -2250,26 +2295,54 @@ static void clone_pkt_attributes(struct net_pkt *pkt, struct net_pkt *clone_pkt)
 	clone_pkt_cb(pkt, clone_pkt);
 }
 
-static struct net_pkt *net_pkt_clone_internal(struct net_pkt *pkt,
-					      struct k_mem_slab *slab,
+/* Clone pkt on slab for iface. With l2_reserve the buffer is allocated as
+ * for a new packet on iface, so the L2 of a TX packet can reserve its header
+ * space. Without it the buffer is a plain copy.
+ */
+#if NET_LOG_LEVEL >= LOG_LEVEL_DBG
+static struct net_pkt *net_pkt_clone_internal(struct net_pkt *pkt, struct k_mem_slab *slab,
+					      struct net_if *iface, bool l2_reserve,
+					      k_timeout_t timeout, const char *caller, int line)
+#else
+static struct net_pkt *net_pkt_clone_internal(struct net_pkt *pkt, struct k_mem_slab *slab,
+					      struct net_if *iface, bool l2_reserve,
 					      k_timeout_t timeout)
+#endif
 {
 	size_t cursor_offset = net_pkt_get_current_offset(pkt);
 	bool overwrite = net_pkt_is_being_overwritten(pkt);
 	struct net_pkt_cursor backup;
 	struct net_pkt *clone_pkt;
+	int ret;
 
 #if NET_LOG_LEVEL >= LOG_LEVEL_DBG
-	clone_pkt = pkt_alloc_with_buffer(slab, net_pkt_iface(pkt),
-					  net_pkt_get_len(pkt),
-					  NET_AF_UNSPEC, 0, timeout,
-					  __func__, __LINE__);
+	clone_pkt = pkt_alloc_on_iface_wait(slab, iface, &timeout, caller, line);
 #else
-	clone_pkt = pkt_alloc_with_buffer(slab, net_pkt_iface(pkt),
-					  net_pkt_get_len(pkt),
-					  NET_AF_UNSPEC, 0, timeout);
+	clone_pkt = pkt_alloc_on_iface_wait(slab, iface, &timeout);
 #endif
-	if (!clone_pkt) {
+	if (clone_pkt == NULL) {
+		return NULL;
+	}
+
+	net_pkt_set_family(clone_pkt, NET_AF_UNSPEC);
+
+#if NET_LOG_LEVEL >= LOG_LEVEL_DBG
+	if (l2_reserve) {
+		ret = net_pkt_alloc_buffer_debug(clone_pkt, net_pkt_get_len(pkt), 0, timeout,
+						 caller, line);
+	} else {
+		ret = net_pkt_alloc_buffer_raw_debug(clone_pkt, net_pkt_get_len(pkt), timeout,
+						     caller, line);
+	}
+#else
+	if (l2_reserve) {
+		ret = net_pkt_alloc_buffer(clone_pkt, net_pkt_get_len(pkt), 0, timeout);
+	} else {
+		ret = net_pkt_alloc_buffer_raw(clone_pkt, net_pkt_get_len(pkt), timeout);
+	}
+#endif
+	if (ret != 0) {
+		net_pkt_unref(clone_pkt);
 		return NULL;
 	}
 
@@ -2305,15 +2378,54 @@ static struct net_pkt *net_pkt_clone_internal(struct net_pkt *pkt,
 	return clone_pkt;
 }
 
+#if NET_LOG_LEVEL >= LOG_LEVEL_DBG
+struct net_pkt *net_pkt_clone_debug(struct net_pkt *pkt, k_timeout_t timeout,
+				    const char *caller, int line)
+{
+	return net_pkt_clone_internal(pkt, pkt->slab, net_pkt_iface(pkt), true, timeout,
+				      caller, line);
+}
+
+struct net_pkt *net_pkt_rx_clone_debug(struct net_pkt *pkt, k_timeout_t timeout,
+				       const char *caller, int line)
+{
+	return net_pkt_clone_internal(pkt, &rx_pkts, net_pkt_iface(pkt), true, timeout,
+				      caller, line);
+}
+
+struct net_pkt *net_pkt_tx_clone_debug(struct net_pkt *pkt, struct net_if *iface,
+				       k_timeout_t timeout, const char *caller, int line)
+{
+	return net_pkt_clone_internal(pkt, &tx_pkts, iface, true, timeout, caller, line);
+}
+
+struct net_pkt *net_pkt_tx_clone_raw_debug(struct net_pkt *pkt, struct net_if *iface,
+					   k_timeout_t timeout, const char *caller,
+					   int line)
+{
+	return net_pkt_clone_internal(pkt, &tx_pkts, iface, false, timeout, caller, line);
+}
+#else
 struct net_pkt *net_pkt_clone(struct net_pkt *pkt, k_timeout_t timeout)
 {
-	return net_pkt_clone_internal(pkt, pkt->slab, timeout);
+	return net_pkt_clone_internal(pkt, pkt->slab, net_pkt_iface(pkt), true, timeout);
 }
 
 struct net_pkt *net_pkt_rx_clone(struct net_pkt *pkt, k_timeout_t timeout)
 {
-	return net_pkt_clone_internal(pkt, &rx_pkts, timeout);
+	return net_pkt_clone_internal(pkt, &rx_pkts, net_pkt_iface(pkt), true, timeout);
 }
+
+struct net_pkt *net_pkt_tx_clone(struct net_pkt *pkt, struct net_if *iface, k_timeout_t timeout)
+{
+	return net_pkt_clone_internal(pkt, &tx_pkts, iface, true, timeout);
+}
+
+struct net_pkt *net_pkt_tx_clone_raw(struct net_pkt *pkt, struct net_if *iface, k_timeout_t timeout)
+{
+	return net_pkt_clone_internal(pkt, &tx_pkts, iface, false, timeout);
+}
+#endif
 
 struct net_pkt *net_pkt_shallow_clone(struct net_pkt *pkt, k_timeout_t timeout)
 {
@@ -2415,16 +2527,27 @@ int net_pkt_pull(struct net_pkt *pkt, size_t length)
 		left -= rem;
 		if (left) {
 			memmove(c_op->pos, c_op->pos+rem, left);
-		} else {
-			struct net_buf *buf = pkt->buffer;
+		} else if (c_op->pos == c_op->buf->data) {
+			/* The whole fragment was pulled: remove it from the
+			 * chain and continue in the next one.
+			 */
+			struct net_buf *parent = NULL;
+			struct net_buf *next;
 
-			if (buf) {
-				pkt->buffer = buf->frags;
-				buf->frags = NULL;
-				net_pkt_frag_unref(buf);
+			if (c_op->buf != pkt->buffer) {
+				parent = pkt->buffer;
+				while (parent->frags != c_op->buf) {
+					parent = parent->frags;
+				}
 			}
 
-			net_pkt_cursor_init(pkt);
+			next = net_pkt_frag_del(pkt, parent, c_op->buf);
+			c_op->buf = next;
+			c_op->pos = (next != NULL) ? next->data : NULL;
+		} else {
+			/* The tail of the fragment was pulled. The cursor is
+			 * now at its end and moves on to the next fragment.
+			 */
 		}
 
 		length -= rem;

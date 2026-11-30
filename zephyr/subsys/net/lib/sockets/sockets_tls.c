@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <limits.h>
 #include <stdbool.h>
 #include <stdlib.h>
 
@@ -43,13 +44,7 @@ LOG_MODULE_REGISTER(net_sock_tls, CONFIG_NET_SOCKETS_LOG_LEVEL);
 #include <mbedtls/platform.h>
 #include <mbedtls/ssl_cache.h>
 #include <mbedtls/pk.h>
-#if defined(MBEDTLS_PSA_CRYPTO_C) || defined(MBEDTLS_PSA_CRYPTO_CLIENT)
 #include <psa/crypto.h>
-/* Support for referencing a private key resident in PSA (TLS_CREDENTIAL_PRIVATE_KEY_PSA),
- * so that the key material never has to be exported into the credential store.
- */
-#define TLS_PRIV_KEY_PSA_ENABLED 1
-#endif
 #endif /* CONFIG_MBEDTLS */
 
 #include "sockets_internal.h"
@@ -96,6 +91,23 @@ static const struct socket_op_vtable tls_sock_fd_op_vtable;
 
 #ifndef MBEDTLS_ERR_SSL_PEER_VERIFY_FAILED
 #define MBEDTLS_ERR_SSL_PEER_VERIFY_FAILED MBEDTLS_ERR_SSL_UNEXPECTED_MESSAGE
+#endif
+
+#if defined(MBEDTLS_SSL_SRV_C)
+#define TLS_ROLE_SERVER_SUPPORTED true
+#else
+#define TLS_ROLE_SERVER_SUPPORTED false
+#endif
+
+#if defined(MBEDTLS_SSL_CLI_C)
+#define TLS_ROLE_CLIENT_SUPPORTED true
+#else
+#define TLS_ROLE_CLIENT_SUPPORTED false
+#endif
+
+#if defined(CONFIG_NET_SOCKETS_ENABLE_DTLS) && (CONFIG_ZVFS_POLL_EXTRA_EVENTS > 0) && \
+	defined(MBEDTLS_SSL_SRV_C)
+#define DTLS_POLL_TIMER 1
 #endif
 
 /** A list of secure tags that TLS context should use. */
@@ -177,6 +189,9 @@ struct tls_session_context {
 	/* DTLS peer address length. */
 	net_socklen_t dtls_peer_addrlen;
 
+	/* The local address this session's data came in on (server side only). */
+	struct net_sockaddr_storage dtls_local_addr;
+
 	/* DTLS session expiry time (server only). */
 	k_timepoint_t session_expiry;
 #endif /* CONFIG_NET_SOCKETS_ENABLE_DTLS */
@@ -195,6 +210,20 @@ __net_socket struct tls_context {
 
 	/** Information whether underlying socket is listening. */
 	bool is_listening : 1;
+
+	/** Information whether accept() left the TLS handshake to the
+	 *  consecutive socket calls and it has not completed yet.
+	 */
+	bool handshake_deferred : 1;
+
+	/** Information whether accept() deferred the TLS handshake of this
+	 *  socket. Unlike handshake_deferred it stays set once the handshake
+	 *  completes, so that poll() reads its events back the way it prepared
+	 *  them even if another thread completed the handshake in between.
+	 */
+	bool accept_deferred : 1;
+
+	bool is_rx_shutdown : 1;
 
 	/* TLS sessions associated with this socket. In most cases there will
 	 * be one session allocated per TLS context. DTLS server is an exception,
@@ -221,6 +250,15 @@ __net_socket struct tls_context {
 
 	/* TLS socket mutex lock. */
 	struct k_mutex *lock;
+
+	/* Time by which a handshake deferred by accept() has to complete. */
+	k_timepoint_t handshake_deadline;
+
+	/* mbedTLS code (WANT_READ, WANT_WRITE, ...) the handshake last stopped
+	 * on without waiting, so that a deferred handshake waits for the right
+	 * socket event.
+	 */
+	int handshake_want;
 
 	/** TLS specific option values. */
 	struct {
@@ -262,6 +300,9 @@ __net_socket struct tls_context {
 		/** Session cache enabled on a socket. */
 		bool cache_enabled;
 
+		/** Execute the TLS handshake inside accept(). */
+		bool handshake_on_accept;
+
 		/** Socket TX timeout */
 		k_timeout_t timeout_tx;
 
@@ -283,10 +324,10 @@ __net_socket struct tls_context {
 #endif /* CONFIG_NET_SOCKETS_TLS_CERT_VERIFY_CALLBACK */
 	} options;
 
-#if defined(CONFIG_NET_SOCKETS_ENABLE_DTLS)
+#if defined(CONFIG_NET_SOCKETS_ENABLE_DTLS) && defined(MBEDTLS_SSL_SRV_C)
 	/** Mbed TLS cookie context for DTLS */
 	mbedtls_ssl_cookie_ctx cookie;
-#endif /* CONFIG_NET_SOCKETS_ENABLE_DTLS */
+#endif /* CONFIG_NET_SOCKETS_ENABLE_DTLS && MBEDTLS_SSL_SRV_C */
 
 #if defined(CONFIG_MBEDTLS)
 	/** Mbed TLS configuration. */
@@ -313,6 +354,11 @@ static K_MUTEX_DEFINE(dtls_helper_buf_lock);
 
 /* A global pool of TLS contexts. */
 static struct tls_context tls_contexts[CONFIG_NET_SOCKETS_TLS_MAX_CONTEXTS];
+/* Incremented on every tls_release(), so a thread that waited without the
+ * lock can tell its context was closed even if the slot was reused. Kept
+ * outside struct tls_context because tls_alloc() clears the struct.
+ */
+static uint32_t tls_context_generation[CONFIG_NET_SOCKETS_TLS_MAX_CONTEXTS];
 K_MEM_SLAB_DEFINE_STATIC_TYPE(tls_session_contexts, struct tls_session_context,
 			      CONFIG_NET_SOCKETS_TLS_MAX_SESSION_CONTEXTS);
 
@@ -551,6 +597,22 @@ static void dtls_server_refresh_session_timeout(struct tls_session_context *sess
 	session_ctx->session_expiry =
 		sys_timepoint_calc(K_MSEC(CONFIG_NET_SOCKETS_DTLS_TIMEOUT));
 }
+
+#if defined(DTLS_POLL_TIMER)
+struct dtls_poll_timer {
+	struct k_timer timer;
+	struct k_poll_signal signal;
+};
+
+static struct dtls_poll_timer dtls_poll_timers[CONFIG_NET_SOCKETS_TLS_MAX_CONTEXTS];
+
+static void dtls_poll_timer_expiry(struct k_timer *timer)
+{
+	struct dtls_poll_timer *poll_timer = CONTAINER_OF(timer, struct dtls_poll_timer, timer);
+
+	(void)k_poll_signal_raise(&poll_timer->signal, 0);
+}
+#endif /* DTLS_POLL_TIMER */
 #endif /* CONFIG_NET_SOCKETS_ENABLE_DTLS */
 
 /* Initialize TLS internals. */
@@ -564,6 +626,13 @@ static int tls_init(void)
 
 	(void)memset(tls_contexts, 0, sizeof(tls_contexts));
 	(void)memset(client_cache, 0, sizeof(client_cache));
+
+#if defined(DTLS_POLL_TIMER)
+	ARRAY_FOR_EACH(dtls_poll_timers, i) {
+		k_timer_init(&dtls_poll_timers[i].timer, dtls_poll_timer_expiry, NULL);
+		k_poll_signal_init(&dtls_poll_timers[i].signal);
+	}
+#endif
 
 #if defined(MBEDTLS_SSL_CACHE_C)
 	mbedtls_ssl_cache_init(&server_cache);
@@ -582,6 +651,114 @@ static inline bool is_handshake_complete(struct tls_session_context *session_ctx
 {
 	return k_sem_count_get(&session_ctx->tls_established) != 0;
 }
+
+#if defined(DTLS_POLL_TIMER)
+static struct dtls_poll_timer *dtls_poll_timer_get(struct tls_context *ctx)
+{
+	return &dtls_poll_timers[ARRAY_INDEX(tls_contexts, ctx)];
+}
+
+static bool dtls_poll_timer_used(struct tls_context *ctx, short events)
+{
+	return (ctx->type == NET_SOCK_DGRAM) && (ctx->options.role == MBEDTLS_SSL_IS_SERVER) &&
+	       ((events & ZSOCK_POLLIN) != 0);
+}
+
+static int dtls_poll_timer_due_ms(struct tls_context *ctx)
+{
+	struct tls_session_context *session_ctx;
+	int due_ms = SYS_FOREVER_MS;
+
+	if (!ctx->is_initialized) {
+		return SYS_FOREVER_MS;
+	}
+
+	SYS_SLIST_FOR_EACH_CONTAINER(&ctx->sessions, session_ctx, node) {
+		int remaining_ms;
+
+		if (is_handshake_complete(session_ctx)) {
+			continue;
+		}
+
+		remaining_ms = dtls_get_remaining_timeout(session_ctx);
+		if ((remaining_ms != SYS_FOREVER_MS) &&
+		    ((due_ms == SYS_FOREVER_MS) || (remaining_ms < due_ms))) {
+			due_ms = remaining_ms;
+		}
+	}
+
+	return due_ms;
+}
+
+static bool dtls_poll_timer_activate_due(struct tls_context *ctx)
+{
+	struct tls_session_context *session_ctx;
+
+	if (mbedtls_ssl_get_bytes_avail(&ctx->active_session->ssl) > 0U) {
+		return false;
+	}
+
+	SYS_SLIST_FOR_EACH_CONTAINER(&ctx->sessions, session_ctx, node) {
+		if (!is_handshake_complete(session_ctx) &&
+		    (dtls_get_remaining_timeout(session_ctx) == 0)) {
+			ctx->active_session = session_ctx;
+			return true;
+		}
+	}
+
+	return false;
+}
+
+static void dtls_poll_timer_restore(struct tls_context *ctx,
+				    struct tls_session_context *prev_session)
+{
+	if ((mbedtls_ssl_get_bytes_avail(&ctx->active_session->ssl) == 0U) &&
+	    sys_slist_find(&ctx->sessions, &prev_session->node, NULL)) {
+		ctx->active_session = prev_session;
+	}
+}
+
+static void dtls_poll_timer_stop(struct tls_context *ctx)
+{
+	struct dtls_poll_timer *poll_timer = dtls_poll_timer_get(ctx);
+
+	k_timer_stop(&poll_timer->timer);
+	k_poll_signal_reset(&poll_timer->signal);
+}
+
+static void dtls_poll_timer_arm(struct tls_context *ctx)
+{
+	struct dtls_poll_timer *poll_timer = dtls_poll_timer_get(ctx);
+	int due_ms = dtls_poll_timer_due_ms(ctx);
+
+	dtls_poll_timer_stop(ctx);
+
+	if (due_ms == SYS_FOREVER_MS) {
+		return;
+	}
+
+	if (due_ms == 0) {
+		(void)k_poll_signal_raise(&poll_timer->signal, 0);
+		return;
+	}
+
+	k_timer_start(&poll_timer->timer, K_MSEC(due_ms), K_NO_WAIT);
+}
+
+static int dtls_poll_timer_update(struct tls_context *ctx, struct zsock_pollfd *pfd,
+				  struct k_poll_event *slot, int ret)
+{
+	slot->state = K_POLL_STATE_NOT_READY;
+
+	if ((pfd->revents != 0) || ((ret != 0) && (ret != -EAGAIN))) {
+		return ret;
+	}
+
+	dtls_poll_timer_arm(ctx);
+
+	return -EAGAIN;
+}
+#endif /* DTLS_POLL_TIMER */
 
 /*
  * Copied from include/mbedtls/ssl_internal.h
@@ -699,6 +876,7 @@ static struct tls_context *tls_alloc(void)
 			tls->options.mfl_code = -1;
 			tls->options.timeout_tx = K_FOREVER;
 			tls->options.timeout_rx = K_FOREVER;
+			tls->options.handshake_on_accept = true;
 			tls->sock = -1;
 
 			sys_slist_init(&tls->sessions);
@@ -714,7 +892,9 @@ static struct tls_context *tls_alloc(void)
 	if (tls) {
 		mbedtls_ssl_config_init(&tls->config);
 #if defined(CONFIG_NET_SOCKETS_ENABLE_DTLS)
+#if defined(MBEDTLS_SSL_SRV_C)
 		mbedtls_ssl_cookie_init(&tls->cookie);
+#endif
 		tls->options.dtls_handshake_timeout_min =
 			MBEDTLS_SSL_DTLS_TIMEOUT_DFL_MIN;
 		tls->options.dtls_handshake_timeout_max =
@@ -780,7 +960,10 @@ static int tls_release(struct tls_context *tls)
 		return -EBADF;
 	}
 
-#if defined(CONFIG_NET_SOCKETS_ENABLE_DTLS)
+#if defined(DTLS_POLL_TIMER)
+	dtls_poll_timer_stop(tls);
+#endif
+#if defined(CONFIG_NET_SOCKETS_ENABLE_DTLS) && defined(MBEDTLS_SSL_SRV_C)
 	mbedtls_ssl_cookie_free(&tls->cookie);
 #endif
 	mbedtls_ssl_config_free(&tls->config);
@@ -797,6 +980,7 @@ static int tls_release(struct tls_context *tls)
 		tls_session_free(session_ctx);
 	}
 
+	tls_context_generation[ARRAY_INDEX(tls_contexts, tls)]++;
 	tls->is_used = false;
 
 	return 0;
@@ -958,7 +1142,11 @@ static void tls_session_store(struct tls_context *context,
 	memcpy(&peer_addr, addr, addrlen);
 	mbedtls_ssl_session_init(&session);
 
+#if defined(MBEDTLS_SSL_CLI_C)
 	ret = mbedtls_ssl_get_session(&context->active_session->ssl, &session);
+#else
+	ret = MBEDTLS_ERR_SSL_FEATURE_UNAVAILABLE;
+#endif
 	if (ret < 0) {
 		NET_ERR("Failed to obtain session for %p", context);
 		goto exit;
@@ -1014,7 +1202,11 @@ static void tls_session_restore(struct tls_context *context,
 		goto exit;
 	}
 
+#if defined(MBEDTLS_SSL_CLI_C)
 	ret = mbedtls_ssl_set_session(&context->active_session->ssl, &session);
+#else
+	ret = MBEDTLS_ERR_SSL_FEATURE_UNAVAILABLE;
+#endif
 	if (ret < 0) {
 		NET_ERR("Failed to set session for %p", context);
 	} else {
@@ -1098,6 +1290,50 @@ static int wait_for_reason(int sock, int timeout, int reason)
 	return 0;
 }
 
+struct tls_unlock_state {
+	struct k_mutex *lock;
+	uint32_t generation;
+	int sock;
+};
+
+static void tls_unlock(struct tls_context *ctx, struct tls_unlock_state *state)
+{
+	state->lock = ctx->lock;
+	state->generation = tls_context_generation[ARRAY_INDEX(tls_contexts, ctx)];
+	state->sock = ctx->sock;
+
+	(void)k_mutex_unlock(state->lock);
+}
+
+static bool tls_relock(struct tls_context *ctx, const struct tls_unlock_state *state)
+{
+	(void)k_mutex_lock(state->lock, K_FOREVER);
+
+	return state->generation != tls_context_generation[ARRAY_INDEX(tls_contexts, ctx)];
+}
+
+#define TLS_WAIT_CTX_RELEASED INT_MIN
+#define TLS_WAIT_RX_SHUTDOWN (INT_MIN + 1)
+
+static int tls_wait_unlocked(struct tls_context *ctx, int timeout, int reason)
+{
+	struct tls_unlock_state state;
+	int ret;
+
+	tls_unlock(ctx, &state);
+	ret = wait_for_reason(state.sock, timeout, reason);
+
+	if (tls_relock(ctx, &state)) {
+		return TLS_WAIT_CTX_RELEASED;
+	}
+
+	if (ctx->is_rx_shutdown) {
+		return TLS_WAIT_RX_SHUTDOWN;
+	}
+
+	return ret;
+}
+
 static bool is_blocking(int sock, int flags)
 {
 	int sock_flags = zsock_fcntl(sock, ZVFS_F_GETFL, 0);
@@ -1160,15 +1396,64 @@ static void dtls_peer_address_get(struct tls_session_context *session_ctx,
 static int dtls_tx(void *ctx, const unsigned char *buf, size_t len)
 {
 	struct tls_context *tls_ctx = ctx;
+	struct net_sockaddr_storage *local_addr = NULL;
 	ssize_t sent;
 
 	if (tls_ctx->options.role == MBEDTLS_SSL_IS_SERVER) {
 		dtls_server_refresh_session_timeout(tls_ctx->active_session);
+
+		if (tls_ctx->active_session->dtls_local_addr.ss_family != NET_AF_UNSPEC) {
+			local_addr = &tls_ctx->active_session->dtls_local_addr;
+		}
 	}
 
-	sent = zsock_sendto(tls_ctx->sock, buf, len, ZSOCK_MSG_DONTWAIT,
-			    net_sad(&tls_ctx->active_session->dtls_peer_addr),
-			    tls_ctx->active_session->dtls_peer_addrlen);
+	if (local_addr != NULL) {
+		/* A union keeps this properly aligned for net_cmsghdr, not just a byte array. */
+		union {
+			struct net_cmsghdr hdr;
+			uint8_t buf[NET_CMSG_SPACE(sizeof(struct net_in6_pktinfo))];
+		} cmsg_storage = { 0 };
+		uint8_t *cmsg_buf = cmsg_storage.buf;
+		struct net_cmsghdr *cmsg = &cmsg_storage.hdr;
+		struct net_iovec io_vec = { .iov_base = (void *)buf, .iov_len = len };
+		struct net_msghdr msg = {
+			.msg_name = net_sad(&tls_ctx->active_session->dtls_peer_addr),
+			.msg_namelen = tls_ctx->active_session->dtls_peer_addrlen,
+			.msg_iov = &io_vec,
+			.msg_iovlen = 1,
+			.msg_control = cmsg_buf,
+			.msg_controllen = sizeof(cmsg_storage.buf),
+		};
+
+		if (IS_ENABLED(CONFIG_NET_IPV6) && local_addr->ss_family == NET_AF_INET6) {
+			struct net_in6_pktinfo info = {
+				.ipi6_addr = ((struct net_sockaddr_in6 *)local_addr)->sin6_addr,
+			};
+
+			cmsg->cmsg_level = NET_IPPROTO_IPV6;
+			cmsg->cmsg_type = ZSOCK_IPV6_PKTINFO;
+			cmsg->cmsg_len = NET_CMSG_LEN(sizeof(info));
+			memcpy(NET_CMSG_DATA(cmsg), &info, sizeof(info));
+			msg.msg_controllen = NET_CMSG_SPACE(sizeof(info));
+		} else if (IS_ENABLED(CONFIG_NET_IPV4) && local_addr->ss_family == NET_AF_INET) {
+			struct net_in_pktinfo info = {
+				.ipi_spec_dst = ((struct net_sockaddr_in *)local_addr)->sin_addr,
+			};
+
+			cmsg->cmsg_level = NET_IPPROTO_IP;
+			cmsg->cmsg_type = ZSOCK_IP_PKTINFO;
+			cmsg->cmsg_len = NET_CMSG_LEN(sizeof(info));
+			memcpy(NET_CMSG_DATA(cmsg), &info, sizeof(info));
+			msg.msg_controllen = NET_CMSG_SPACE(sizeof(info));
+		}
+
+		sent = zsock_sendmsg(tls_ctx->sock, &msg, ZSOCK_MSG_DONTWAIT);
+	} else {
+		sent = zsock_sendto(tls_ctx->sock, buf, len, ZSOCK_MSG_DONTWAIT,
+				    net_sad(&tls_ctx->active_session->dtls_peer_addr),
+				    tls_ctx->active_session->dtls_peer_addrlen);
+	}
+
 	if (sent < 0) {
 		if (errno == EAGAIN) {
 			return MBEDTLS_ERR_SSL_WANT_WRITE;
@@ -1180,12 +1465,62 @@ static int dtls_tx(void *ctx, const unsigned char *buf, size_t len)
 	return sent;
 }
 
+/* Get the local address a DTLS packet came in on, from IPV6_PKTINFO/IP_PKTINFO.
+ * If that address turns out to be multicast, we leave it unset instead of
+ * storing it. That way the reply just goes out through plain sendto(), and
+ * the OS picks a normal address to send it from - replying "from" a
+ * multicast address wouldn't make sense.
+ */
+static void dtls_server_local_addr_from_cmsg(struct net_msghdr *msg,
+					     struct net_sockaddr_storage *local_addr)
+{
+	struct net_cmsghdr *cmsg;
+
+	local_addr->ss_family = NET_AF_UNSPEC;
+
+	for (cmsg = NET_CMSG_FIRSTHDR(msg); cmsg != NULL; cmsg = NET_CMSG_NXTHDR(msg, cmsg)) {
+		if (IS_ENABLED(CONFIG_NET_IPV6) && cmsg->cmsg_level == NET_IPPROTO_IPV6 &&
+		    cmsg->cmsg_type == ZSOCK_IPV6_PKTINFO &&
+		    cmsg->cmsg_len == NET_CMSG_LEN(sizeof(struct net_in6_pktinfo))) {
+			struct net_in6_pktinfo *info =
+				(struct net_in6_pktinfo *)NET_CMSG_DATA(cmsg);
+			struct net_sockaddr_in6 *addr6 = (struct net_sockaddr_in6 *)local_addr;
+
+			if (!net_ipv6_is_addr_mcast(&info->ipi6_addr)) {
+				addr6->sin6_family = NET_AF_INET6;
+				addr6->sin6_addr = info->ipi6_addr;
+			}
+			return;
+		}
+
+		if (IS_ENABLED(CONFIG_NET_IPV4) && cmsg->cmsg_level == NET_IPPROTO_IP &&
+		    cmsg->cmsg_type == ZSOCK_IP_PKTINFO &&
+		    cmsg->cmsg_len == NET_CMSG_LEN(sizeof(struct net_in_pktinfo))) {
+			struct net_in_pktinfo *info = (struct net_in_pktinfo *)NET_CMSG_DATA(cmsg);
+			struct net_sockaddr_in *addr4 = (struct net_sockaddr_in *)local_addr;
+
+			if (!net_ipv4_is_addr_mcast(&info->ipi_addr)) {
+				addr4->sin_family = NET_AF_INET;
+				addr4->sin_addr = info->ipi_addr;
+			}
+			return;
+		}
+	}
+}
+
 static int dtls_server_rx(void *ctx, unsigned char *buf, size_t len)
 {
 	struct tls_context *tls_ctx = ctx;
 	net_socklen_t addrlen = sizeof(struct net_sockaddr_storage);
 	struct net_sockaddr_storage addr = { 0 };
-	int err;
+	struct net_sockaddr_storage local_addr = { 0 };
+	union {
+		struct net_cmsghdr hdr;
+		uint8_t buf[NET_CMSG_SPACE(sizeof(struct net_in6_pktinfo))];
+	} cmsg_storage = { 0 };
+	uint8_t *cmsg_buf = cmsg_storage.buf;
+	struct net_iovec io_vec;
+	struct net_msghdr msg;
 	ssize_t received;
 	uint8_t tmp_buf;
 
@@ -1211,13 +1546,29 @@ static int dtls_server_rx(void *ctx, unsigned char *buf, size_t len)
 		return MBEDTLS_ERR_SSL_WANT_READ;
 	}
 
-	/* If the session matches, read the actual packet. */
-	received = zsock_recvfrom(tls_ctx->sock, buf, len,
-				  ZSOCK_MSG_DONTWAIT, net_sad(&addr), &addrlen);
+	/* If the session matches, use recvmsg() to read the packet and its local address. */
+	memset(cmsg_buf, 0, sizeof(cmsg_storage.buf));
+
+	io_vec.iov_base = buf;
+	io_vec.iov_len = len;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_name = net_sad(&addr);
+	msg.msg_namelen = sizeof(addr);
+	msg.msg_iov = &io_vec;
+	msg.msg_iovlen = 1;
+	msg.msg_control = cmsg_buf;
+	msg.msg_controllen = sizeof(cmsg_storage.buf);
+
+	received = zsock_recvmsg(tls_ctx->sock, &msg, ZSOCK_MSG_DONTWAIT);
 	if (received < 0) {
 		NET_ERR("DTLS server RX: failure %d", errno);
 		return MBEDTLS_ERR_NET_RECV_FAILED;
 	}
+
+	addrlen = msg.msg_namelen;
+	dtls_server_local_addr_from_cmsg(&msg, &local_addr);
+	tls_ctx->active_session->dtls_local_addr = local_addr;
 
 	dtls_server_refresh_session_timeout(tls_ctx->active_session);
 
@@ -1225,12 +1576,14 @@ static int dtls_server_rx(void *ctx, unsigned char *buf, size_t len)
 	if (tls_ctx->active_session->dtls_peer_addrlen == 0) {
 		dtls_peer_address_set(tls_ctx->active_session, net_sad(&addr), addrlen);
 
-		err = mbedtls_ssl_set_client_transport_id(&tls_ctx->active_session->ssl,
-							 (const unsigned char *)&addr,
-							 addrlen);
+#if defined(MBEDTLS_SSL_SRV_C)
+		int err = mbedtls_ssl_set_client_transport_id(&tls_ctx->active_session->ssl,
+							     (const unsigned char *)&addr,
+							     addrlen);
 		if (err < 0) {
 			return err;
 		}
+#endif
 	}
 
 	return received;
@@ -1322,6 +1675,7 @@ static int dtls_server_new_active_session(struct tls_context *tls_ctx,
 
 	dtls_peer_address_set(session_ctx, addr, addrlen);
 
+#if defined(MBEDTLS_SSL_SRV_C)
 	ret = mbedtls_ssl_set_client_transport_id(&session_ctx->ssl,
 						  (const unsigned char *)addr,
 						  addrlen);
@@ -1329,6 +1683,7 @@ static int dtls_server_new_active_session(struct tls_context *tls_ctx,
 		tls_session_free(session_ctx);
 		return -ENOMEM;
 	}
+#endif
 
 #if defined(CONFIG_MBEDTLS_X509_CRT_PARSE_C)
 	if (tls_ctx->options.is_hostname_set) {
@@ -1647,19 +2002,59 @@ static int tls_set_private_key(struct tls_context *tls,
 	return -ENOTSUP;
 }
 
+#if defined(CONFIG_MBEDTLS_X509_CRT_PARSE_C) || defined(MBEDTLS_SSL_HANDSHAKE_WITH_PSK_ENABLED)
+/* On success "key_id" contains the PSA key ID that has been verified. */
+static int tls_check_psa_key(struct tls_credential *cred, psa_key_id_t *key_id)
+{
+	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+	psa_status_t status;
+	int ret = -EINVAL;
+
+	if (cred->len != sizeof(psa_key_id_t)) {
+		NET_ERR("Bad PSA key id length (%zu) on tag %d", cred->len, cred->tag);
+		return -EINVAL;
+	}
+
+	memcpy(key_id, cred->buf, cred->len);
+	status = psa_get_key_attributes(*key_id, &attr);
+	if (status != PSA_SUCCESS) {
+		NET_ERR("Error %d reading attributes for PSA key %x (tag %d)",
+			status, *key_id, cred->tag);
+		goto exit;
+	}
+
+	if ((cred->type == TLS_CREDENTIAL_PRIVATE_KEY_PSA) &&
+	    !PSA_KEY_TYPE_IS_KEY_PAIR(psa_get_key_type(&attr))) {
+		NET_ERR("PSA key %x (tag %d) is not a key_pair", *key_id, cred->tag);
+		goto exit;
+	} else if (cred->type == TLS_CREDENTIAL_PSK_PSA) {
+		if ((psa_get_key_type(&attr) != PSA_KEY_TYPE_DERIVE) ||
+		    ((psa_get_key_usage_flags(&attr) & PSA_KEY_USAGE_DERIVE) == 0)) {
+			NET_ERR("PSA key %x (tag %d) cannot derive keys", *key_id, cred->tag);
+			goto exit;
+		}
+	}
+
+	ret = 0;
+
+exit:
+	psa_reset_key_attributes(&attr);
+
+	return ret;
+}
+#endif /* CONFIG_MBEDTLS_X509_CRT_PARSE_C || MBEDTLS_SSL_HANDSHAKE_WITH_PSK_ENABLED*/
+
 static int tls_set_private_key_psa(struct tls_context *tls,
 				   struct tls_credential *priv_key)
 {
-#if defined(CONFIG_MBEDTLS_X509_CRT_PARSE_C) && defined(TLS_PRIV_KEY_PSA_ENABLED)
+#if defined(CONFIG_MBEDTLS_X509_CRT_PARSE_C)
 	psa_key_id_t key_id;
 	mbedtls_svc_key_id_t svc_key_id;
 	int err;
 
-	if (priv_key->len != sizeof(key_id)) {
+	if (tls_check_psa_key(priv_key, &key_id) != 0) {
 		return -EINVAL;
 	}
-
-	memcpy(&key_id, priv_key->buf, sizeof(key_id));
 
 	/* The private key lives in PSA and is never exported - we only hold its
 	 * key id. Wrap that id into an opaque PK context (mbedtls_pk_wrap_psa)
@@ -1677,25 +2072,40 @@ static int tls_set_private_key_psa(struct tls_context *tls,
 	return 0;
 #else
 	return -ENOTSUP;
-#endif /* CONFIG_MBEDTLS_X509_CRT_PARSE_C && TLS_PRIV_KEY_PSA_ENABLED */
+#endif /* CONFIG_MBEDTLS_X509_CRT_PARSE_C */
 }
 
-static int tls_set_psk(struct tls_context *tls,
-		       struct tls_credential *psk,
+static int tls_set_psk(struct tls_context *tls, struct tls_credential *psk,
 		       struct tls_credential *psk_id)
 {
 #if defined(MBEDTLS_SSL_HANDSHAKE_WITH_PSK_ENABLED)
-	int err = mbedtls_ssl_conf_psk(&tls->config,
-				       psk->buf, psk->len,
-				       (const unsigned char *)psk_id->buf,
-				       psk_id->len);
-	if (err != 0) {
+	/* Full validation is done in tls_check_credentials() when the tag list
+	 * is set. Credentials may change afterwards, so guard against an
+	 * incomplete pair here.
+	 */
+	if ((psk == NULL) || (psk_id == NULL)) {
 		return -EINVAL;
+	}
+
+	if (psk->type == TLS_CREDENTIAL_PSK_PSA) {
+		psa_key_id_t key_id;
+
+		if (tls_check_psa_key(psk, &key_id) != 0) {
+			return -EINVAL;
+		}
+		if (mbedtls_ssl_conf_psk_opaque(&tls->config, key_id,
+						psk_id->buf, psk_id->len) != 0) {
+			return -EINVAL;
+		}
+	} else {
+		if (mbedtls_ssl_conf_psk(&tls->config, psk->buf, psk->len,
+					 psk_id->buf, psk_id->len) != 0) {
+			return -EINVAL;
+		}
 	}
 
 	return 0;
 #endif
-
 	return -ENOTSUP;
 }
 
@@ -1718,20 +2128,9 @@ static int tls_set_credential(struct tls_context *tls,
 	break;
 
 	case TLS_CREDENTIAL_PSK:
-	{
-		struct tls_credential *psk_id =
-			credential_get(cred->tag, TLS_CREDENTIAL_PSK_ID);
-		if (!psk_id) {
-			return -ENOENT;
-		}
-
-		return tls_set_psk(tls, cred, psk_id);
-	}
-
+	case TLS_CREDENTIAL_PSK_PSA:
 	case TLS_CREDENTIAL_PSK_ID:
-		/* Ignore PSK ID - it will be used together
-		 * with PSK
-		 */
+		/* Nothing to do here. */
 		break;
 
 	default:
@@ -1743,10 +2142,11 @@ static int tls_set_credential(struct tls_context *tls,
 
 static int tls_mbedtls_set_credentials(struct tls_context *tls)
 {
-	struct tls_credential *cred;
+	struct tls_credential *cred, *psk, *psk_id;
 	sec_tag_t tag;
 	int i, err = 0;
-	bool tag_found, ca_cert_present = false, own_cert_present = false;
+	bool tag_found, ca_cert_present = false, own_cert_present = false,
+	     psk_set = false;
 
 	credentials_lock();
 
@@ -1754,6 +2154,8 @@ static int tls_mbedtls_set_credentials(struct tls_context *tls)
 		tag = tls->options.sec_tag_list.sec_tags[i];
 		cred = NULL;
 		tag_found = false;
+		psk = NULL;
+		psk_id = NULL;
 
 		while ((cred = credential_next_get(tag, cred)) != NULL) {
 			tag_found = true;
@@ -1767,6 +2169,11 @@ static int tls_mbedtls_set_credentials(struct tls_context *tls)
 				ca_cert_present = true;
 			} else if (cred->type == TLS_CREDENTIAL_PUBLIC_CERTIFICATE) {
 				own_cert_present = true;
+			} else if ((cred->type == TLS_CREDENTIAL_PSK) ||
+				   (cred->type == TLS_CREDENTIAL_PSK_PSA)) {
+				psk = cred;
+			} else if (cred->type == TLS_CREDENTIAL_PSK_ID) {
+				psk_id = cred;
 			}
 		}
 
@@ -1774,19 +2181,32 @@ static int tls_mbedtls_set_credentials(struct tls_context *tls)
 			err = -ENOENT;
 			goto exit;
 		}
+
+		if ((psk != NULL) || (psk_id != NULL)) {
+			if (psk_set) {
+				err = -EINVAL;
+				goto exit;
+			}
+			err = tls_set_psk(tls, psk, psk_id);
+			if (err != 0) {
+				goto exit;
+			}
+			psk_set = true;
+		}
+	}
+
+	if (ca_cert_present) {
+		tls_set_ca_chain(tls);
+	}
+	if (own_cert_present) {
+		err = tls_set_own_cert(tls);
+		if (err != 0) {
+			goto exit;
+		}
 	}
 
 exit:
 	credentials_unlock();
-
-	if (err == 0) {
-		if (ca_cert_present) {
-			tls_set_ca_chain(tls);
-		}
-		if (own_cert_present) {
-			err = tls_set_own_cert(tls);
-		}
-	}
 
 	return err;
 }
@@ -1840,6 +2260,7 @@ static int tls_mbedtls_handshake(struct tls_context *context,
 			/* Blocking timeout. */
 			timeout = sys_timepoint_timeout(end);
 			if (K_TIMEOUT_EQ(timeout, K_NO_WAIT)) {
+				context->handshake_want = ret;
 				ret = -EAGAIN;
 				break;
 			}
@@ -1932,23 +2353,75 @@ static int tls_mbedtls_handshake(struct tls_context *context,
 	return ret;
 }
 
+/* Advance a handshake that accept() left to the socket calls, waiting at most
+ * timeout and never past the handshake deadline. Return 0 once the handshake
+ * is complete, -EAGAIN while it is still in progress, or a negative errno
+ * value when it failed or timed out. A failed handshake and an expired
+ * deadline are also latched in ctx->error, a failed wait on the underlying
+ * socket is only returned.
+ *
+ * The application already holds the socket, so unlike connect() the wait
+ * releases the socket lock, as the recv() data loop does.
+ */
+static int tls_deferred_handshake(struct tls_context *ctx, k_timeout_t timeout)
+{
+	k_timepoint_t end;
+	int ret;
+
+	end = sys_timepoint_calc(timeout);
+	if (sys_timepoint_cmp(end, ctx->handshake_deadline) > 0) {
+		end = ctx->handshake_deadline;
+	}
+
+	while (true) {
+		if (ctx->error != 0) {
+			return -ctx->error;
+		}
+
+		if (!ctx->handshake_deferred || is_handshake_complete(ctx->active_session)) {
+			return 0;
+		}
+
+		ret = tls_mbedtls_handshake(ctx, K_NO_WAIT);
+		if (ret == 0) {
+			/* From now on the socket behaves like one accepted with
+			 * the handshake done.
+			 */
+			ctx->handshake_deferred = false;
+			return 0;
+		}
+
+		if (ret != -EAGAIN) {
+			/* Failed, ctx->error is set. */
+			return ret;
+		}
+
+		if (sys_timepoint_expired(ctx->handshake_deadline)) {
+			NET_DBG("TLS handshake timeout");
+			ctx->error = ETIMEDOUT;
+			return -ETIMEDOUT;
+		}
+
+		timeout = sys_timepoint_timeout(end);
+		if (K_TIMEOUT_EQ(timeout, K_NO_WAIT)) {
+			return -EAGAIN;
+		}
+
+		ret = tls_wait_unlocked(ctx, timeout_to_ms(&timeout), ctx->handshake_want);
+		if (ret == TLS_WAIT_CTX_RELEASED) {
+			return -EINTR;
+		}
+
+		if (ret != 0) {
+			return ret;
+		}
+	}
+}
+
 static int tls_mbedtls_session_init(struct tls_session_context *session_ctx,
 				    struct tls_context *tls_ctx, bool is_server)
 {
 	int ret;
-
-#if defined(CONFIG_MBEDTLS_X509_CRT_PARSE_C)
-	/* For TLS clients, set hostname to empty string to enforce it's
-	 * verification - only if hostname option was not set. Otherwise
-	 * depend on user configuration.
-	 */
-	if (!is_server && !tls_ctx->options.is_hostname_set) {
-		ret = mbedtls_ssl_set_hostname(&session_ctx->ssl, "");
-		if (ret != 0) {
-			return -ENOMEM;
-		}
-	}
-#endif
 
 	ret = mbedtls_ssl_setup(&session_ctx->ssl, &tls_ctx->config);
 	if (ret != 0) {
@@ -1996,6 +2469,12 @@ static int tls_mbedtls_session_init(struct tls_session_context *session_ctx,
 static int tls_mbedtls_init(struct tls_context *context, bool is_server)
 {
 	int role, type, ret;
+
+	if ((is_server && !TLS_ROLE_SERVER_SUPPORTED) ||
+	    (!is_server && !TLS_ROLE_CLIENT_SUPPORTED)) {
+		NET_ERR("TLS %s role not supported", is_server ? "server" : "client");
+		return -EOPNOTSUPP;
+	}
 
 	role = is_server ? MBEDTLS_SSL_IS_SERVER : MBEDTLS_SSL_IS_CLIENT;
 
@@ -2057,6 +2536,7 @@ static int tls_mbedtls_init(struct tls_context *context, bool is_server)
 		}
 #endif /* CONFIG_MBEDTLS_SSL_DTLS_CONNECTION_ID */
 
+#if defined(MBEDTLS_SSL_SRV_C)
 		/* Configure cookie for DTLS server */
 		if (role == MBEDTLS_SSL_IS_SERVER) {
 			ret = mbedtls_ssl_cookie_setup(&context->cookie);
@@ -2073,6 +2553,7 @@ static int tls_mbedtls_init(struct tls_context *context, bool is_server)
 					&context->config,
 					CONFIG_NET_SOCKETS_DTLS_TIMEOUT);
 		}
+#endif /* MBEDTLS_SSL_SRV_C */
 	}
 #endif /* CONFIG_NET_SOCKETS_ENABLE_DTLS */
 
@@ -2106,7 +2587,7 @@ static int tls_mbedtls_init(struct tls_context *context, bool is_server)
 	}
 #endif /* CONFIG_MBEDTLS_SSL_ALPN */
 
-#if defined(MBEDTLS_SSL_CACHE_C)
+#if defined(MBEDTLS_SSL_CACHE_C) && defined(MBEDTLS_SSL_SRV_C)
 	if (is_server && context->options.cache_enabled) {
 		mbedtls_ssl_conf_session_cache(&context->config, &server_cache,
 					       mbedtls_ssl_cache_get,
@@ -2200,53 +2681,39 @@ static int tls_check_priv_key(struct tls_credential *priv_key)
 
 static int tls_check_private_key_psa(struct tls_credential *priv_key)
 {
-#if defined(CONFIG_MBEDTLS_X509_CRT_PARSE_C) && defined(TLS_PRIV_KEY_PSA_ENABLED)
+#if defined(CONFIG_MBEDTLS_X509_CRT_PARSE_C)
 	psa_key_id_t key_id;
-	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
-	psa_status_t status;
 
-	if (priv_key->len != sizeof(key_id)) {
-		NET_ERR("Bad PSA key id length on tag %d", priv_key->tag);
-		return -EINVAL;
-	}
-
-	memcpy(&key_id, priv_key->buf, sizeof(key_id));
-
-	/* Validate that the referenced key exists and is usable, without
-	 * touching the key material.
-	 */
-	status = psa_get_key_attributes(key_id, &attr);
-	if (status != PSA_SUCCESS) {
-		NET_ERR("PSA key %u not found for tag %d, status: %d",
-			key_id, priv_key->tag, status);
-		return -EINVAL;
-	}
-
-	psa_reset_key_attributes(&attr);
-
-	return 0;
+	return tls_check_psa_key(priv_key, &key_id);
 #else
-	NET_ERR("TLS with PSA-resident private keys disabled. "
-		"Reconfigure mbed TLS to support PSA crypto.");
+	NET_ERR("TLS with certificates disabled. "
+		"Reconfigure mbed TLS to support certificate based key exchange.");
 
 	return -ENOTSUP;
-#endif /* CONFIG_MBEDTLS_X509_CRT_PARSE_C && TLS_PRIV_KEY_PSA_ENABLED */
+#endif /* CONFIG_MBEDTLS_X509_CRT_PARSE_C */
 }
 
-static int tls_check_psk(struct tls_credential *psk)
+static int tls_check_psk(struct tls_credential *cred)
 {
 #if defined(MBEDTLS_SSL_HANDSHAKE_WITH_PSK_ENABLED)
-	struct tls_credential *psk_id;
+	switch (cred->type) {
+	case TLS_CREDENTIAL_PSK:
+		if ((cred->len == 0) || (cred->len > CONFIG_MBEDTLS_PSK_MAX_LEN)) {
+			NET_ERR("Invalid PSK length (%zu) on tag %d", cred->len, cred->tag);
+			return -EINVAL;
+		}
+		break;
+	case TLS_CREDENTIAL_PSK_PSA: {
+		psa_key_id_t key_id;
 
-	psk_id = credential_get(psk->tag, TLS_CREDENTIAL_PSK_ID);
-	if (psk_id == NULL) {
-		NET_ERR("No matching PSK ID found for tag %d", psk->tag);
-		return -EINVAL;
+		return tls_check_psa_key(cred, &key_id);
 	}
-
-	if (psk->len == 0 || psk_id->len == 0) {
-		NET_ERR("PSK or PSK ID empty on tag %d", psk->tag);
-		return -EINVAL;
+	default: /* TLS_CREDENTIAL_PSK_ID */
+		if (cred->len == 0) {
+			NET_ERR("PSK_ID is empty on tag %d", cred->tag);
+			return -EINVAL;
+		}
+		break;
 	}
 
 	return 0;
@@ -2261,6 +2728,7 @@ static int tls_check_psk(struct tls_credential *psk)
 static int tls_check_credentials(const sec_tag_t *sec_tags, int sec_tag_count)
 {
 	int err = 0;
+	bool valid_psk_config_found = false;
 
 	credentials_lock();
 
@@ -2268,6 +2736,7 @@ static int tls_check_credentials(const sec_tag_t *sec_tags, int sec_tag_count)
 		sec_tag_t tag = sec_tags[i];
 		struct tls_credential *cred = NULL;
 		bool tag_found = false;
+		bool psk_found = false, psk_psa_found = false, psk_id_found = false;
 
 		while ((cred = credential_next_get(tag, cred)) != NULL) {
 			tag_found = true;
@@ -2297,19 +2766,29 @@ static int tls_check_credentials(const sec_tag_t *sec_tags, int sec_tag_count)
 
 				break;
 			case TLS_CREDENTIAL_PSK:
+			case TLS_CREDENTIAL_PSK_PSA:
+			case TLS_CREDENTIAL_PSK_ID:
+				if (valid_psk_config_found) {
+					NET_ERR("Tag %d tried to override PSK/PSK_PSA/PSK_ID", tag);
+					err = -EINVAL;
+					goto exit;
+				}
 				err = tls_check_psk(cred);
 				if (err != 0) {
 					goto exit;
 				}
+				if (cred->type == TLS_CREDENTIAL_PSK) {
+					psk_found = true;
+				} else if (cred->type == TLS_CREDENTIAL_PSK_PSA) {
+					psk_psa_found = true;
+				} else {
+					psk_id_found = true;
+				}
 
 				break;
-			case TLS_CREDENTIAL_PSK_ID:
-				/* Ignore PSK ID - it will be verified together
-				 * with PSK.
-				 */
-				break;
 			default:
-				return -EINVAL;
+				err = -EINVAL;
+				goto exit;
 			}
 		}
 
@@ -2317,6 +2796,24 @@ static int tls_check_credentials(const sec_tag_t *sec_tags, int sec_tag_count)
 		if (!tag_found) {
 			NET_ERR("No TLS credential found with tag %d", tag);
 			err = -ENOENT;
+			goto exit;
+		}
+
+		/* - PSK/PSA_PSK and PSK_ID must be provided using the same tag.
+		 * - Only one between PSK and PSK_PSA can be defined for the same tag.
+		 * - There cannot be more than one (PSK/PSK_PSA, PSK_ID) pair in the
+		 *   provided tag list.
+		 */
+		if (psk_found && psk_psa_found) {
+			NET_ERR("PSK and PSK_PSA both specified at tag %d", tag);
+			err = -EINVAL;
+			goto exit;
+		}
+		if ((psk_found || psk_psa_found) && psk_id_found) {
+			valid_psk_config_found = true;
+		} else if (psk_found || psk_psa_found || psk_id_found) {
+			NET_ERR("Missing PSK or PSK_ID on tag %d", tag);
+			err = -EINVAL;
 			goto exit;
 		}
 	}
@@ -2803,6 +3300,38 @@ static int tls_opt_dtls_handshake_on_connect_get(struct tls_context *context,
 }
 #endif /* CONFIG_NET_SOCKETS_ENABLE_DTLS */
 
+static int tls_opt_handshake_on_accept_set(struct tls_context *context, const void *optval,
+					   net_socklen_t optlen)
+{
+	if (optval == NULL || optlen != sizeof(int)) {
+		return -EINVAL;
+	}
+
+	if (context->type != NET_SOCK_STREAM) {
+		return -ENOPROTOOPT;
+	}
+
+	context->options.handshake_on_accept = *(const int *)optval != 0;
+
+	return 0;
+}
+
+static int tls_opt_handshake_on_accept_get(struct tls_context *context, void *optval,
+					   net_socklen_t *optlen)
+{
+	if (*optlen != sizeof(int)) {
+		return -EINVAL;
+	}
+
+	if (context->type != NET_SOCK_STREAM) {
+		return -ENOPROTOOPT;
+	}
+
+	*(int *)optval = context->options.handshake_on_accept ? 1 : 0;
+
+	return 0;
+}
+
 static int tls_opt_alpn_list_get(struct tls_context *context,
 				 void *optval, net_socklen_t *optlen)
 {
@@ -2992,6 +3521,11 @@ static int tls_opt_dtls_role_set(struct tls_context *context,
 		return -EINVAL;
 	}
 
+	if ((*role == MBEDTLS_SSL_IS_SERVER && !TLS_ROLE_SERVER_SUPPORTED) ||
+	    (*role == MBEDTLS_SSL_IS_CLIENT && !TLS_ROLE_CLIENT_SUPPORTED)) {
+		return -EOPNOTSUPP;
+	}
+
 	context->options.role = *role;
 
 	return 0;
@@ -3146,6 +3680,18 @@ int ztls_connect_ctx(struct tls_context *ctx, const struct net_sockaddr *addr,
 	int ret;
 	int sock_flags;
 	bool is_non_block;
+	bool handshake = ctx->type == NET_SOCK_STREAM;
+
+#if defined(CONFIG_NET_SOCKETS_ENABLE_DTLS)
+	handshake = handshake ||
+		    (ctx->type == NET_SOCK_DGRAM && ctx->options.dtls_handshake_on_connect);
+#endif
+
+	/* Fail before connecting the underlying socket if the handshake cannot succeed */
+	if (handshake && !TLS_ROLE_CLIENT_SUPPORTED) {
+		errno = EOPNOTSUPP;
+		return -1;
+	}
 
 	sock_flags = zsock_fcntl(ctx->sock, ZVFS_F_GETFL, 0);
 	if (sock_flags < 0) {
@@ -3173,11 +3719,7 @@ int ztls_connect_ctx(struct tls_context *ctx, const struct net_sockaddr *addr,
 	}
 #endif
 
-	if (ctx->type == NET_SOCK_STREAM
-#if defined(CONFIG_NET_SOCKETS_ENABLE_DTLS)
-	    || (ctx->type == NET_SOCK_DGRAM && ctx->options.dtls_handshake_on_connect)
-#endif
-	    ) {
+	if (handshake) {
 		ret = tls_mbedtls_init(ctx, false);
 		if (ret < 0) {
 			goto error;
@@ -3219,7 +3761,13 @@ int ztls_accept_ctx(struct tls_context *parent, struct net_sockaddr *addr,
 		    net_socklen_t *addrlen)
 {
 	struct tls_context *child = NULL;
+	struct tls_unlock_state state;
 	int ret, err, fd, sock;
+
+	if (!TLS_ROLE_SERVER_SUPPORTED) {
+		errno = EOPNOTSUPP;
+		return -1;
+	}
 
 	fd = zvfs_reserve_fd();
 	if (fd < 0) {
@@ -3227,9 +3775,14 @@ int ztls_accept_ctx(struct tls_context *parent, struct net_sockaddr *addr,
 	}
 
 
-	k_mutex_unlock(parent->lock);
-	sock = zsock_accept(parent->sock, addr, addrlen);
-	k_mutex_lock(parent->lock, K_FOREVER);
+	tls_unlock(parent, &state);
+	sock = zsock_accept(state.sock, addr, addrlen);
+
+	if (tls_relock(parent, &state)) {
+		ret = -EINTR;
+		goto error;
+	}
+
 	if (sock < 0) {
 		ret = -errno;
 		goto error;
@@ -3254,8 +3807,20 @@ int ztls_accept_ctx(struct tls_context *parent, struct net_sockaddr *addr,
 	/* Do not use any socket flags during the handshake. */
 	child->flags = 0;
 
+	if (!child->options.handshake_on_accept) {
+		/* The handshake advances in recv(), send() and poll(). */
+		child->handshake_deferred = true;
+		child->accept_deferred = true;
+		/* A server handshake starts by reading the ClientHello. */
+		child->handshake_want = MBEDTLS_ERR_SSL_WANT_READ;
+		child->handshake_deadline =
+			sys_timepoint_calc(K_MSEC(CONFIG_NET_SOCKETS_TLS_CONNECT_TIMEOUT));
+
+		return fd;
+	}
+
 	/* TODO For simplicity, TLS handshake blocks the socket even for
-	 * non-blocking socket.
+	 * non-blocking socket, unless TLS_HANDSHAKE_ON_ACCEPT is cleared.
 	 */
 	ret = tls_mbedtls_handshake(
 		child, K_MSEC(CONFIG_NET_SOCKETS_TLS_CONNECT_TIMEOUT));
@@ -3311,6 +3876,14 @@ static ssize_t send_tls(struct tls_context *ctx, const void *buf,
 	}
 
 	end = sys_timepoint_calc(timeout);
+
+	if (ctx->handshake_deferred) {
+		ret = tls_deferred_handshake(ctx, timeout);
+		if (ret < 0) {
+			errno = -ret;
+			return -1;
+		}
+	}
 
 	do {
 		ret = mbedtls_ssl_write(&ctx->active_session->ssl, buf, len);
@@ -3372,6 +3945,11 @@ static ssize_t sendto_dtls_client(struct tls_context *ctx, const void *buf,
 				  net_socklen_t addrlen)
 {
 	int ret;
+
+	if (!TLS_ROLE_CLIENT_SUPPORTED) {
+		ret = -EOPNOTSUPP;
+		goto error;
+	}
 
 	if (!dest_addr) {
 		/* No address provided, check if we have stored one,
@@ -3618,6 +4196,14 @@ static ssize_t recv_tls(struct tls_context *ctx, void *buf,
 
 	end = sys_timepoint_calc(timeout);
 
+	if (ctx->handshake_deferred) {
+		ret = tls_deferred_handshake(ctx, timeout);
+		if (ret < 0) {
+			errno = -ret;
+			return -1;
+		}
+	}
+
 	do {
 		size_t read_len = max_len - recv_len;
 
@@ -3667,13 +4253,18 @@ static ssize_t recv_tls(struct tls_context *ctx, void *buf,
 				timeout_ms = timeout_to_ms(&timeout);
 
 				/* Block. */
-				k_mutex_unlock(ctx->lock);
-				ret = wait_for_reason(ctx->sock, timeout_ms, ret);
-				k_mutex_lock(ctx->lock, K_FOREVER);
-
+				ret = tls_wait_unlocked(ctx, timeout_ms, ret);
 				if (ret == 0) {
 					/* Retry. */
 					continue;
+				}
+
+				if (ret == TLS_WAIT_CTX_RELEASED) {
+					if (recv_len > 0U) {
+						return recv_len;
+					}
+
+					ret = -EINTR;
 				}
 			} else {
 				NET_ERR("TLS recv error: -%x", -ret);
@@ -3681,6 +4272,13 @@ static ssize_t recv_tls(struct tls_context *ctx, void *buf,
 			}
 
 err:
+			/* Return the data already received in this call
+			 * (with MSG_WAITALL) when no more can be waited for.
+			 */
+			if (ret == -EAGAIN && recv_len > 0) {
+				break;
+			}
+
 			errno = -ret;
 			return -1;
 		}
@@ -3766,13 +4364,13 @@ static ssize_t recvfrom_dtls_common(struct tls_context *ctx, void *buf,
 				}
 
 				/* Block. */
-				k_mutex_unlock(ctx->lock);
-				ret = wait_for_reason(ctx->sock, timeout_ms, ret);
-				k_mutex_lock(ctx->lock, K_FOREVER);
-
+				ret = tls_wait_unlocked(ctx, timeout_ms, ret);
 				if (ret == 0) {
 					/* Retry. */
 					continue;
+				} else if ((ret == TLS_WAIT_CTX_RELEASED) ||
+					   (ret == TLS_WAIT_RX_SHUTDOWN)) {
+					return ret;
 				} else {
 					return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
 				}
@@ -3826,6 +4424,10 @@ static ssize_t recvfrom_dtls_client(struct tls_context *ctx, void *buf,
 {
 	int ret;
 
+	if (ctx->is_rx_shutdown) {
+		return 0;
+	}
+
 	if (!is_handshake_complete(ctx->active_session)) {
 		ret = -ENOTCONN;
 		goto error;
@@ -3834,6 +4436,15 @@ static ssize_t recvfrom_dtls_client(struct tls_context *ctx, void *buf,
 	ret = recvfrom_dtls_common(ctx, buf, max_len, flags, src_addr, addrlen);
 	if (ret >= 0) {
 		return ret;
+	}
+
+	if (ret == TLS_WAIT_CTX_RELEASED) {
+		ret = -EINTR;
+		goto error;
+	}
+
+	if (ret == TLS_WAIT_RX_SHUTDOWN) {
+		return 0;
 	}
 
 	switch (ret) {
@@ -3893,6 +4504,10 @@ static ssize_t recvfrom_dtls_server(struct tls_context *ctx, void *buf,
 	int ret;
 	bool repeat;
 	k_timeout_t timeout;
+
+	if (ctx->is_rx_shutdown) {
+		return 0;
+	}
 
 	if (!ctx->is_initialized) {
 		ret = tls_mbedtls_init(ctx, true);
@@ -3956,6 +4571,15 @@ static ssize_t recvfrom_dtls_server(struct tls_context *ctx, void *buf,
 					   src_addr, addrlen);
 		if (ret >= 0) {
 			return ret;
+		}
+
+		if (ret == TLS_WAIT_CTX_RELEASED) {
+			ret = -EINTR;
+			break;
+		}
+
+		if (ret == TLS_WAIT_RX_SHUTDOWN) {
+			return 0;
 		}
 
 		switch (ret) {
@@ -4096,6 +4720,181 @@ static int ztls_poll_prepare_pollin(struct tls_context *ctx)
 	return -EALREADY;
 }
 
+/* Whether poll() has to wait for a handshake that accept() deferred, rather
+ * than for the events the application asked for.
+ */
+static bool tls_poll_on_handshake(struct tls_context *ctx, short events)
+{
+	return ctx->handshake_deferred && (events & (ZSOCK_POLLIN | ZSOCK_POLLOUT)) != 0 &&
+	       !is_handshake_complete(ctx->active_session);
+}
+
+/* Advance a deferred handshake once poll() returned for it and add the events
+ * the application asked for to revents. The event of the underlying socket has
+ * been removed from revents already, as it belonged to the handshake. Return
+ * -EAGAIN when there is nothing to report yet.
+ */
+static int tls_poll_handshake_revents(struct tls_context *ctx, short events, short *revents)
+{
+	int ret;
+
+	(void)tls_deferred_handshake(ctx, K_NO_WAIT);
+
+	if (ctx->error != 0) {
+		*revents |= ZSOCK_POLLERR;
+		return 0;
+	}
+
+	if (is_handshake_complete(ctx->active_session)) {
+		if (events & ZSOCK_POLLOUT) {
+			*revents |= ZSOCK_POLLOUT;
+		}
+
+		if (events & ZSOCK_POLLIN) {
+			/* The client may have sent data along with its last
+			 * handshake message.
+			 */
+			ret = tls_data_check(ctx);
+			if (ret == -ENOTCONN) {
+				*revents |= ZSOCK_POLLHUP;
+			} else if (ret < 0) {
+				ctx->error = -ret;
+				*revents |= ZSOCK_POLLERR;
+			} else if (ret > 0) {
+				*revents |= ZSOCK_POLLIN;
+			} else {
+				/* Nothing to read yet. */
+			}
+		}
+	}
+
+	return (*revents == 0) ? -EAGAIN : 0;
+}
+
+/* Tags of the k_poll_event of a socket that poll() prepared to wait for a
+ * handshake deferred by accept(), saying which event of the underlying socket
+ * it waits for, so that ztls_poll_update_ctx() reads the event back the same
+ * way. The event of a DTLS server's handshake timer is tagged
+ * TLS_POLL_TAG_DTLS_TIMER, and the event of any other TLS socket 0.
+ */
+#define TLS_POLL_TAG_HANDSHAKE_IN  1
+#define TLS_POLL_TAG_HANDSHAKE_OUT 2
+#define TLS_POLL_TAG_DTLS_TIMER    3
+
+#if defined(DTLS_POLL_TIMER)
+static struct k_poll_event *dtls_poll_timer_slot(struct tls_context *ctx,
+						 struct zsock_pollfd *pfd,
+						 struct k_poll_event *pev)
+{
+	if (!dtls_poll_timer_used(ctx, pfd->events) || (pev->tag != TLS_POLL_TAG_DTLS_TIMER) ||
+	    (pev->obj != &dtls_poll_timer_get(ctx)->signal)) {
+		return NULL;
+	}
+
+	return pev;
+}
+#endif /* DTLS_POLL_TIMER */
+
+/* The event of the underlying socket a deferred handshake waits for. Once it
+ * has completed, only data from the peer is left to wait for.
+ */
+static short tls_poll_handshake_events(struct tls_context *ctx)
+{
+	if (!is_handshake_complete(ctx->active_session) &&
+	    (ctx->handshake_want == MBEDTLS_ERR_SSL_WANT_WRITE)) {
+		return ZSOCK_POLLOUT;
+	}
+
+	return ZSOCK_POLLIN;
+}
+
+/* Prepare exactly one k_poll_event of the underlying socket for a deferred
+ * handshake and tag it.
+ */
+static int tls_poll_prepare_handshake(struct tls_context *ctx, const struct fd_op_vtable *vtable,
+				      void *obj, struct zsock_pollfd *pfd,
+				      struct k_poll_event **pev, struct k_poll_event *pev_end)
+{
+	struct k_poll_event *first = *pev;
+	int ret;
+
+	pfd->events = tls_poll_handshake_events(ctx);
+	ret = zvfs_fdtable_call_poll_prepare(vtable, obj, pfd, pev, pev_end);
+	if ((*pev == first) && (pfd->events == ZSOCK_POLLOUT)) {
+		/* The socket reports POLLOUT without an event to wait on, so
+		 * wait for POLLIN instead, bounded by the handshake deadline.
+		 */
+		pfd->events = ZSOCK_POLLIN;
+		ret = zvfs_fdtable_call_poll_prepare(vtable, obj, pfd, pev, pev_end);
+	}
+
+	if (*pev != first) {
+		first->tag = (pfd->events == ZSOCK_POLLOUT) ? TLS_POLL_TAG_HANDSHAKE_OUT
+							    : TLS_POLL_TAG_HANDSHAKE_IN;
+	}
+
+	return ret;
+}
+
+/* Whether poll_prepare() of the underlying socket can be called again from
+ * ztls_poll_update_ctx(). poll() may return right after an update, so that is
+ * only safe when prepare does nothing but fill in the k_poll_event, as the
+ * native sockets do. A socket that also registers itself elsewhere (host
+ * sockets on native_sim) would stay registered.
+ */
+static bool tls_poll_can_prepare_in_update(const struct fd_op_vtable *vtable)
+{
+	return IS_ENABLED(CONFIG_NET_NATIVE) &&
+	       (vtable == (const struct fd_op_vtable *)&sock_fd_op_vtable);
+}
+
+static int tls_poll_update_handshake(struct tls_context *ctx, const struct fd_op_vtable *vtable,
+				     void *obj, struct zsock_pollfd *pfd, struct k_poll_event **pev)
+{
+	struct k_poll_event *slot = *pev;
+	short events = pfd->events;
+	short waited = (slot->tag == TLS_POLL_TAG_HANDSHAKE_OUT) ? ZSOCK_POLLOUT : ZSOCK_POLLIN;
+	bool fired;
+	int ret;
+
+	pfd->events = waited;
+
+	ret = zvfs_fdtable_call_poll_update(vtable, obj, pfd, pev);
+	if (ret != 0) {
+		return ret;
+	}
+
+	fired = (pfd->revents & waited) != 0;
+	pfd->revents &= ~(ZSOCK_POLLIN | ZSOCK_POLLOUT);
+
+	ret = tls_poll_handshake_revents(ctx, events, &pfd->revents);
+	if (ret != -EAGAIN) {
+		return ret;
+	}
+
+	if (!fired && (tls_poll_handshake_events(ctx) == waited)) {
+		/* Nothing happened, the event is still the one to wait for. */
+		return 0;
+	}
+
+	if (!tls_poll_can_prepare_in_update(vtable)) {
+		/* Let poll() return, without events if no other descriptor has
+		 * any. The next call prepares what the handshake needs now.
+		 */
+		return 0;
+	}
+
+	/* Wait again, in the same slot, for what the handshake needs now,
+	 * which may have changed between POLLIN and POLLOUT.
+	 */
+	ret = tls_poll_prepare_handshake(ctx, vtable, obj, pfd, &slot, *pev);
+	if ((ret == 0) || (ret == -EALREADY)) {
+		ret = -EAGAIN;
+	}
+
+	return ret;
+}
+
 static int ztls_poll_prepare_ctx(struct tls_context *ctx,
 				 struct zsock_pollfd *pfd,
 				 struct k_poll_event **pev,
@@ -4103,6 +4902,9 @@ static int ztls_poll_prepare_ctx(struct tls_context *ctx,
 {
 	const struct fd_op_vtable *vtable;
 	struct k_mutex *lock;
+	struct k_poll_event *first = *pev;
+	bool on_handshake = false;
+	__maybe_unused bool timer_slot = false;
 	void *obj;
 	int ret;
 	short events = pfd->events;
@@ -4134,8 +4936,40 @@ static int ztls_poll_prepare_ctx(struct tls_context *ctx,
 
 	(void)k_mutex_lock(lock, K_FOREVER);
 
-	ret = zvfs_fdtable_call_ioctl(vtable, obj, ZFD_IOCTL_POLL_PREPARE,
-				   pfd, pev, pev_end);
+	if (ctx->handshake_deferred) {
+		(void)tls_deferred_handshake(ctx, K_NO_WAIT);
+		on_handshake = tls_poll_on_handshake(ctx, pfd->events);
+	}
+
+	if (on_handshake) {
+		/* Wait for the handshake only, in one event, no more than the
+		 * events the application asked for.
+		 */
+		ret = tls_poll_prepare_handshake(ctx, vtable, obj, pfd, pev, pev_end);
+		if (ret == 0 && ctx->error != 0) {
+			/* Failed or timed out, report it without waiting. */
+			ret = -EALREADY;
+		}
+
+		goto exit;
+	}
+
+#if defined(DTLS_POLL_TIMER)
+	if (dtls_poll_timer_used(ctx, pfd->events) && ((pev_end - *pev) >= 2)) {
+		k_poll_event_init(*pev, K_POLL_TYPE_SIGNAL, K_POLL_MODE_NOTIFY_ONLY,
+				  &dtls_poll_timer_get(ctx)->signal);
+		(*pev)->tag = TLS_POLL_TAG_DTLS_TIMER;
+		(*pev)++;
+		first = *pev;
+		timer_slot = true;
+	}
+#endif
+
+	ret = zvfs_fdtable_call_poll_prepare(vtable, obj, pfd, pev, pev_end);
+	if (*pev != first) {
+		first->tag = 0;
+	}
+
 	if (ret != 0) {
 		goto exit;
 	}
@@ -4143,6 +4977,12 @@ static int ztls_poll_prepare_ctx(struct tls_context *ctx,
 	if (pfd->events & ZSOCK_POLLIN) {
 		ret = ztls_poll_prepare_pollin(ctx);
 	}
+
+#if defined(DTLS_POLL_TIMER)
+	if (timer_slot && (ret == 0)) {
+		dtls_poll_timer_arm(ctx);
+	}
+#endif
 
 exit:
 	/* Restore original events. */
@@ -4384,9 +5224,14 @@ again:
 }
 
 static int dtls_update_pollin(int fd, struct tls_context *ctx,
-			      struct zsock_pollfd *pfd)
+			      struct zsock_pollfd *pfd, bool timer_fired)
 {
 	int ret;
+
+	if (ctx->is_rx_shutdown) {
+		pfd->revents |= ZSOCK_POLLIN;
+		goto next;
+	}
 
 	/* Already had DTLS data to read on socket. */
 	if (mbedtls_ssl_get_bytes_avail(&ctx->active_session->ssl) > 0) {
@@ -4397,7 +5242,8 @@ static int dtls_update_pollin(int fd, struct tls_context *ctx,
 	/* Perform data check without incoming data for completed DTLS connections.
 	 * This allows the connections to timeout with CONFIG_NET_SOCKETS_DTLS_TIMEOUT.
 	 */
-	if (!is_handshake_complete(ctx->active_session) && (pfd->revents & ZSOCK_POLLIN) == 0) {
+	if (!timer_fired && !is_handshake_complete(ctx->active_session) &&
+	    ((pfd->revents & ZSOCK_POLLIN) == 0)) {
 		goto next;
 	}
 
@@ -4433,12 +5279,14 @@ again:
 #endif /* CONFIG_NET_SOCKETS_ENABLE_DTLS */
 
 static int ztls_poll_update_pollin(int fd, struct tls_context *ctx,
-				   struct zsock_pollfd *pfd)
+				   struct zsock_pollfd *pfd, bool timer_fired)
 {
 #if defined(CONFIG_NET_SOCKETS_ENABLE_DTLS)
 	if (ctx->type == NET_SOCK_DGRAM) {
-		return dtls_update_pollin(fd, ctx, pfd);
+		return dtls_update_pollin(fd, ctx, pfd, timer_fired);
 	}
+#else
+	ARG_UNUSED(timer_fired);
 #endif
 
 	return tls_update_pollin(fd, ctx, pfd);
@@ -4450,6 +5298,9 @@ static int ztls_poll_update_ctx(struct tls_context *ctx,
 {
 	const struct fd_op_vtable *vtable;
 	struct k_mutex *lock;
+	__maybe_unused struct k_poll_event *timer_slot = NULL;
+	__maybe_unused struct tls_session_context *prev_session = NULL;
+	bool timer_fired = false;
 	void *obj;
 	int ret;
 	short events = pfd->events;
@@ -4462,6 +5313,30 @@ static int ztls_poll_update_ctx(struct tls_context *ctx,
 
 	(void)k_mutex_lock(lock, K_FOREVER);
 
+	/* Check if the socket was waiting for a handshake deferred by accept().
+	 * The tag decides, as the handshake may have completed in another
+	 * thread since prepare. Sockets that never deferred it do not read the
+	 * tag, their first event may belong to the next descriptor.
+	 */
+	if (ctx->accept_deferred && (pfd->events & (ZSOCK_POLLIN | ZSOCK_POLLOUT)) &&
+	    (((*pev)->tag == TLS_POLL_TAG_HANDSHAKE_IN) ||
+	     ((*pev)->tag == TLS_POLL_TAG_HANDSHAKE_OUT))) {
+		ret = tls_poll_update_handshake(ctx, vtable, obj, pfd, pev);
+		goto exit;
+	}
+
+#if defined(DTLS_POLL_TIMER)
+	timer_slot = dtls_poll_timer_slot(ctx, pfd, *pev);
+	if (timer_slot != NULL) {
+		if (timer_slot->state != K_POLL_STATE_NOT_READY) {
+			prev_session = ctx->active_session;
+			timer_fired = dtls_poll_timer_activate_due(ctx);
+		}
+
+		(*pev)++;
+	}
+#endif
+
 	/* Check if the socket was waiting for the handshake to complete. */
 	if ((pfd->events & ZSOCK_POLLIN) &&
 	    ((*pev)->obj == &ctx->active_session->tls_established)) {
@@ -4469,9 +5344,7 @@ static int ztls_poll_update_ctx(struct tls_context *ctx,
 		 * to monitor the underlying socket now.
 		 */
 		if ((*pev)->state != K_POLL_STATE_NOT_READY) {
-			ret = zvfs_fdtable_call_ioctl(vtable, obj,
-						   ZFD_IOCTL_POLL_PREPARE,
-						   pfd, pev, *pev + 1);
+			ret = zvfs_fdtable_call_poll_prepare(vtable, obj, pfd, pev, *pev + 1);
 			if (ret != 0 && ret != -EALREADY) {
 				goto out;
 			}
@@ -4491,14 +5364,13 @@ static int ztls_poll_update_ctx(struct tls_context *ctx,
 		pfd->events &= ~ZSOCK_POLLIN;
 	}
 
-	ret = zvfs_fdtable_call_ioctl(vtable, obj, ZFD_IOCTL_POLL_UPDATE,
-				   pfd, pev);
+	ret = zvfs_fdtable_call_poll_update(vtable, obj, pfd, pev);
 	if (ret != 0) {
 		goto exit;
 	}
 
 	if (pfd->events & ZSOCK_POLLIN) {
-		ret = ztls_poll_update_pollin(pfd->fd, ctx, pfd);
+		ret = ztls_poll_update_pollin(pfd->fd, ctx, pfd, timer_fired);
 		if (ret == -EAGAIN && pfd->revents == 0) {
 			(*pev - 1)->state = K_POLL_STATE_NOT_READY;
 			goto exit;
@@ -4507,6 +5379,16 @@ static int ztls_poll_update_ctx(struct tls_context *ctx,
 		}
 	}
 exit:
+#if defined(DTLS_POLL_TIMER)
+	if (timer_slot != NULL) {
+		if (timer_fired) {
+			dtls_poll_timer_restore(ctx, prev_session);
+		}
+
+		ret = dtls_poll_timer_update(ctx, pfd, timer_slot, ret);
+	}
+#endif
+
 	/* Restore original events. */
 	pfd->events = events;
 
@@ -4560,7 +5442,10 @@ static bool poll_offload_dtls_client_retry(struct tls_context *ctx,
 static int ztls_poll_offload(struct zsock_pollfd *fds, int nfds, int timeout)
 {
 	int fd_backup[CONFIG_ZVFS_POLL_MAX];
+	short events_backup[CONFIG_ZVFS_POLL_MAX];
+	bool on_handshake[CONFIG_ZVFS_POLL_MAX];
 	const struct fd_op_vtable *vtable;
+	struct tls_context *tls_ctx;
 	void *ctx;
 	int ret = 0;
 	int result;
@@ -4569,9 +5454,16 @@ static int ztls_poll_offload(struct zsock_pollfd *fds, int nfds, int timeout)
 	int remaining;
 	uint32_t entry = k_uptime_get_32();
 
+	if (nfds > CONFIG_ZVFS_POLL_MAX) {
+		errno = EINVAL;
+		return -1;
+	}
+
 	/* Overwrite TLS file descriptors with underlying ones. */
 	for (i = 0; i < nfds; i++) {
 		fd_backup[i] = fds[i].fd;
+		events_backup[i] = fds[i].events;
+		on_handshake[i] = false;
 
 		ctx = zvfs_get_fd_obj(fds[i].fd,
 				   (const struct fd_op_vtable *)
@@ -4581,7 +5473,29 @@ static int ztls_poll_offload(struct zsock_pollfd *fds, int nfds, int timeout)
 			continue;
 		}
 
-		if (fds[i].events & ZSOCK_POLLIN) {
+		tls_ctx = ctx;
+		if (tls_ctx->handshake_deferred) {
+			/* poll() released the socket lock before it came here,
+			 * and a recv() or send() in another thread may step
+			 * the same handshake.
+			 */
+			(void)k_mutex_lock(tls_ctx->lock, K_FOREVER);
+			(void)tls_deferred_handshake(tls_ctx, K_NO_WAIT);
+			k_mutex_unlock(tls_ctx->lock);
+		}
+
+		if (tls_poll_on_handshake(tls_ctx, fds[i].events)) {
+			/* Wait for the handshake only, see
+			 * ztls_poll_prepare_ctx().
+			 */
+			on_handshake[i] = true;
+			fds[i].events = tls_poll_handshake_events(tls_ctx);
+
+			if (tls_ctx->error != 0) {
+				/* Failed or timed out, report it at once. */
+				timeout = 0;
+			}
+		} else if (fds[i].events & ZSOCK_POLLIN) {
 			ret = ztls_poll_prepare_pollin(ctx);
 			/* In case data is already available in mbedtls,
 			 * do not wait in poll.
@@ -4610,8 +5524,7 @@ static int ztls_poll_offload(struct zsock_pollfd *fds, int nfds, int timeout)
 			fds[i].revents = 0;
 		}
 
-		ret = zvfs_fdtable_call_ioctl(vtable, ctx, ZFD_IOCTL_POLL_OFFLOAD,
-					   fds, nfds, remaining);
+		ret = zvfs_fdtable_call_poll_offload(vtable, ctx, fds, nfds, remaining);
 		if (ret < 0) {
 			goto exit;
 		}
@@ -4624,7 +5537,27 @@ static int ztls_poll_offload(struct zsock_pollfd *fds, int nfds, int timeout)
 					   (const struct fd_op_vtable *)
 							&tls_sock_fd_op_vtable,
 					   0);
-			if (ctx != NULL) {
+			if (ctx != NULL && on_handshake[i]) {
+				tls_ctx = ctx;
+				fds[i].revents &= ~(ZSOCK_POLLIN | ZSOCK_POLLOUT);
+
+				(void)k_mutex_lock(tls_ctx->lock, K_FOREVER);
+				result = tls_poll_handshake_revents(ctx, events_backup[i],
+								    &fds[i].revents);
+				k_mutex_unlock(tls_ctx->lock);
+				if (result == -EAGAIN) {
+					retry = true;
+					fds[i].events = tls_poll_handshake_events(ctx);
+				}
+
+				/* Once the handshake is complete, wait for
+				 * what the application asked for.
+				 */
+				if (!tls_poll_on_handshake(ctx, events_backup[i])) {
+					on_handshake[i] = false;
+					fds[i].events = events_backup[i];
+				}
+			} else if (ctx != NULL) {
 				if (fds[i].events & ZSOCK_POLLIN) {
 					if (poll_offload_dtls_client_retry(
 							ctx, &fds[i])) {
@@ -4633,7 +5566,7 @@ static int ztls_poll_offload(struct zsock_pollfd *fds, int nfds, int timeout)
 					}
 
 					result = ztls_poll_update_pollin(
-						    fd_backup[i], ctx, &fds[i]);
+						    fd_backup[i], ctx, &fds[i], false);
 					if (result == -EAGAIN) {
 						retry = true;
 					}
@@ -4663,6 +5596,7 @@ exit:
 	/* Restore original fds. */
 	for (i = 0; i < nfds; i++) {
 		fds[i].fd = fd_backup[i];
+		fds[i].events = events_backup[i];
 	}
 
 	return ret;
@@ -4765,6 +5699,10 @@ int ztls_getsockopt_ctx(struct tls_context *ctx, int level, int optname,
 		err = tls_opt_dtls_handshake_on_connect_get(ctx, optval, optlen);
 		break;
 #endif /* CONFIG_NET_SOCKETS_ENABLE_DTLS */
+
+	case ZSOCK_TLS_HANDSHAKE_ON_ACCEPT:
+		err = tls_opt_handshake_on_accept_get(ctx, optval, optlen);
+		break;
 
 	default:
 		/* Unknown or write-only option. */
@@ -4887,6 +5825,10 @@ int ztls_setsockopt_ctx(struct tls_context *ctx, int level, int optname,
 
 #endif /* CONFIG_NET_SOCKETS_ENABLE_DTLS */
 
+	case ZSOCK_TLS_HANDSHAKE_ON_ACCEPT:
+		err = tls_opt_handshake_on_accept_set(ctx, optval, optlen);
+		break;
+
 	case ZSOCK_TLS_NATIVE:
 		/* Option handled at the socket dispatcher level. */
 		err = 0;
@@ -4927,6 +5869,14 @@ mbedtls_ssl_context *ztls_get_mbedtls_ssl_context(int fd)
 	return &ctx->active_session->ssl;
 }
 
+uint32_t ztls_get_session_count(void)
+{
+	return k_mem_slab_num_used_get(&tls_session_contexts);
+}
+
+#endif /* CONFIG_NET_TEST */
+
+#if defined(CONFIG_NET_SOCKETS_TEST_SESSION_CACHE)
 int ztls_get_cached_session(int fd, mbedtls_ssl_session *session)
 {
 	struct net_sockaddr_storage peer_addr = { 0 };
@@ -4947,13 +5897,7 @@ int ztls_get_cached_session(int fd, mbedtls_ssl_session *session)
 
 	return tls_session_get(net_sad(&peer_addr), session);
 }
-
-uint32_t ztls_get_session_count(void)
-{
-	return k_mem_slab_num_used_get(&tls_session_contexts);
-}
-
-#endif /* CONFIG_NET_TEST */
+#endif /* CONFIG_NET_SOCKETS_TEST_SESSION_CACHE */
 
 static ssize_t tls_sock_read_vmeth(void *obj, void *buffer, size_t count)
 {
@@ -4964,6 +5908,23 @@ static ssize_t tls_sock_write_vmeth(void *obj, const void *buffer,
 				    size_t count)
 {
 	return ztls_sendto_ctx(obj, buffer, count, 0, NULL, 0);
+}
+
+static int tls_sock_poll_prepare_vmeth(void *obj, struct zvfs_pollfd *pfd,
+				       struct k_poll_event **pev, struct k_poll_event *pev_end)
+{
+	return ztls_poll_prepare_ctx(obj, pfd, pev, pev_end);
+}
+
+static int tls_sock_poll_update_vmeth(void *obj, struct zvfs_pollfd *pfd, struct k_poll_event **pev)
+{
+	return ztls_poll_update_ctx(obj, pfd, pev);
+}
+
+static int tls_sock_poll_offload_vmeth(void *obj, struct zvfs_pollfd *fds, int nfds, int timeout)
+{
+	ARG_UNUSED(obj);
+	return ztls_poll_offload(fds, nfds, timeout);
 }
 
 static int tls_sock_ioctl_vmeth(void *obj, unsigned int request, va_list args)
@@ -5006,40 +5967,6 @@ static int tls_sock_ioctl_vmeth(void *obj, unsigned int request, va_list args)
 		return 0;
 	}
 
-	case ZFD_IOCTL_POLL_PREPARE: {
-		struct zsock_pollfd *pfd;
-		struct k_poll_event **pev;
-		struct k_poll_event *pev_end;
-
-		pfd = va_arg(args, struct zsock_pollfd *);
-		pev = va_arg(args, struct k_poll_event **);
-		pev_end = va_arg(args, struct k_poll_event *);
-
-		return ztls_poll_prepare_ctx(obj, pfd, pev, pev_end);
-	}
-
-	case ZFD_IOCTL_POLL_UPDATE: {
-		struct zsock_pollfd *pfd;
-		struct k_poll_event **pev;
-
-		pfd = va_arg(args, struct zsock_pollfd *);
-		pev = va_arg(args, struct k_poll_event **);
-
-		return ztls_poll_update_ctx(obj, pfd, pev);
-	}
-
-	case ZFD_IOCTL_POLL_OFFLOAD: {
-		struct zsock_pollfd *fds;
-		int nfds;
-		int timeout;
-
-		fds = va_arg(args, struct zsock_pollfd *);
-		nfds = va_arg(args, int);
-		timeout = va_arg(args, int);
-
-		return ztls_poll_offload(fds, nfds, timeout);
-	}
-
 	default:
 		errno = EOPNOTSUPP;
 		return -1;
@@ -5049,8 +5976,14 @@ static int tls_sock_ioctl_vmeth(void *obj, unsigned int request, va_list args)
 static int tls_sock_shutdown_vmeth(void *obj, int how)
 {
 	struct tls_context *ctx = obj;
+	int ret;
 
-	return zsock_shutdown(ctx->sock, how);
+	ret = zsock_shutdown(ctx->sock, how);
+	if ((ret == 0) && (how != ZSOCK_SHUT_WR) && (ctx->type == NET_SOCK_DGRAM)) {
+		ctx->is_rx_shutdown = true;
+	}
+
+	return ret;
 }
 
 static int tls_sock_bind_vmeth(void *obj, const struct net_sockaddr *addr,
@@ -5070,6 +6003,11 @@ static int tls_sock_connect_vmeth(void *obj, const struct net_sockaddr *addr,
 static int tls_sock_listen_vmeth(void *obj, int backlog)
 {
 	struct tls_context *ctx = obj;
+
+	if (!TLS_ROLE_SERVER_SUPPORTED) {
+		errno = EOPNOTSUPP;
+		return -1;
+	}
 
 	ctx->is_listening = true;
 
@@ -5143,6 +6081,9 @@ static const struct socket_op_vtable tls_sock_fd_op_vtable = {
 		.write = tls_sock_write_vmeth,
 		.close2 = tls_sock_close2_vmeth,
 		.ioctl = tls_sock_ioctl_vmeth,
+		.poll_prepare = tls_sock_poll_prepare_vmeth,
+		.poll_update = tls_sock_poll_update_vmeth,
+		.poll_offload = tls_sock_poll_offload_vmeth,
 	},
 	.shutdown = tls_sock_shutdown_vmeth,
 	.bind = tls_sock_bind_vmeth,

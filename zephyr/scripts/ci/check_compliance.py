@@ -89,6 +89,9 @@ with open(Path(__file__).parents[1] / 'bindings_properties_allowlist.yaml') as f
 
 logger = None
 
+# Git root empty tree sha1 (represents a tree with no files)
+EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+
 
 def git(*args, cwd=None, ignore_non_zero=False):
     # Helper for running a Git command. Returns the rstrip()ed stdout output.
@@ -243,9 +246,14 @@ class ComplianceTest:
       magic strings below:
       - "<zephyr-base>" can be used to refer to the environment variable
         ZEPHYR_BASE or, when missing, the calculated base of the zephyr tree.
+
+    needs_commits:
+      True for tests that check commits (messages or per-commit diffs) rather
+      than files. They are skipped with --all-files, which has no commits.
     """
 
     path_hint = "<git-top>"
+    needs_commits = False
 
     def __init__(self):
         self.case = TestCase(type(self).name, "Guidelines")
@@ -319,7 +327,7 @@ class CheckPatch(ComplianceTest):
     """
 
     name = "Checkpatch"
-    doc = zephyr_doc_detail_builder("/contribute/guidelines.html#coding-style")
+    doc = zephyr_doc_detail_builder("/contribute/style/index.html#checkpatch")
 
     def run(self):
         checkpatch = ZEPHYR_BASE / 'scripts' / 'checkpatch.pl'
@@ -342,7 +350,9 @@ class CheckPatch(ComplianceTest):
 
         cmd.extend(['--mailback', '--no-tree', '-'])
         with subprocess.Popen(
-            ('git', 'diff', '--no-ext-diff', COMMIT_RANGE), stdout=subprocess.PIPE, cwd=GIT_TOP
+            ('git', 'diff', '--no-ext-diff', COMMIT_RANGE, '--', ':!*.diff', ':!*.patch'),
+            stdout=subprocess.PIPE,
+            cwd=GIT_TOP,
         ) as diff:
             try:
                 subprocess.run(
@@ -380,11 +390,11 @@ class CheckPatch(ComplianceTest):
 
 class BoardYmlCheck(ComplianceTest):
     """
-    Check the board.yml files
+    Check the board.yml and shield.yml files
     """
 
     name = "BoardYml"
-    doc = "Check the board.yml file format"
+    doc = "Check the board.yml and shield.yml file format"
 
     def check_board_file(self, file, vendor_prefixes):
         """Validate a single board file."""
@@ -421,8 +431,9 @@ class BoardYmlCheck(ComplianceTest):
             if vendor_prefix_file.exists():
                 vendor_prefixes |= get_vendor_prefixes(vendor_prefix_file, self.error)
 
-        for file in path.glob("**/board.yml"):
-            self.check_board_file(file, vendor_prefixes)
+        for pattern in ("**/board.yml", "**/shield.yml"):
+            for file in path.glob(pattern):
+                self.check_board_file(file, vendor_prefixes)
 
 
 class ClangFormatCheck(ComplianceTest):
@@ -431,7 +442,7 @@ class ClangFormatCheck(ComplianceTest):
     """
 
     name = "ClangFormat"
-    doc = zephyr_doc_detail_builder("/contribute/guidelines.html#clang-format")
+    doc = zephyr_doc_detail_builder("/contribute/style/index.html#clang-format")
 
     def _process_patch_error(self, file: str, patch: unidiff.PatchedFile):
         for hunk in patch:
@@ -474,6 +485,11 @@ class ClangFormatCheck(ComplianceTest):
             except subprocess.CalledProcessError as ex:
                 patchset = unidiff.PatchSet.from_string(ex.output, encoding="utf-8")
                 for patch in patchset:
+                    # .clang-format-ignore: clang-format skips the file (exit 0, empty stdout).
+                    # clang-format-diff diffs against that empty output, yielding a spurious
+                    # full-file removal diff; unidiff reports that as is_removed_file.
+                    if patch.is_removed_file:
+                        continue
                     self._process_patch_error(file, patch)
 
 
@@ -707,23 +723,30 @@ class DevicetreeLintingCheck(ComplianceTest):
 
     def _parse_json_output(self, cmd, cwd=None):
         """Run command and parse single JSON output with issues array"""
+        # The JSON is written to stdout only. Keep stderr separate, as Node.js
+        # and npm print warnings and notices there.
         result = subprocess.run(
             cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            capture_output=True,
             check=False,
             text=True,
             cwd=cwd or GIT_TOP,
         )
 
-        if not result.stdout.strip():
-            return None
-
+        # dts-linter exits with status 1 when it reports issues, so the exit
+        # status does not tell whether it ran; the JSON output does.
         try:
             json_data = json.loads(result.stdout)
-            return json_data
         except json.JSONDecodeError as e:
-            raise RuntimeError(f"Failed to parse dts-linter JSON output: {e}") from e
+            raise RuntimeError(
+                f"Failed to parse dts-linter JSON output (exit status {result.returncode}): {e}\n"
+                f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+            ) from e
+
+        if result.stderr.strip():
+            logging.warning(f"dts-linter stderr:\n{result.stderr.rstrip()}")
+
+        return json_data
 
     def _process_json_output(self, json_output: dict):
         if "issues" not in json_output:
@@ -783,6 +806,9 @@ class DevicetreeLintingCheck(ComplianceTest):
                 "--outputFormat",
                 "json",
                 "--format",
+                "--enableSortNodesAndProperties",
+                "--sortNodesNodesBy",
+                "address",
                 "--patchFile",
                 temp_patch,
             ]
@@ -794,17 +820,11 @@ class DevicetreeLintingCheck(ComplianceTest):
                 if json_output:
                     self._process_json_output(json_output)
 
-            except subprocess.CalledProcessError as ex:
-                stderr_output = ex.stderr if ex.stderr else ""
-                if stderr_output.strip():
-                    self.failure(f"dts-linter found issues:\n{stderr_output}")
-                else:
-                    err = "dts-linter failed with no output. "
-                    err += "Make sure you install Node.js and then run "
-                    err += "[npm --prefix ./scripts/ci ci] inside ZEPHYR_BASE"
-                    self.failure(err)
             except RuntimeError as ex:
                 self.failure(f"{ex}")
+
+        # dts-linter does not write the patch file when it fails
+        temp_patch_files = [patch for patch in temp_patch_files if os.path.exists(patch)]
 
         # merge all temp patch files into one
         with open("dts_linter.patch", "wb") as final_patch:
@@ -848,6 +868,22 @@ class KconfigCheck(ComplianceTest):
         self.check_soc_name_sync(kconf)
         self.check_no_undef_outside_kconfig(kconf)
         self.check_disallowed_defconfigs(kconf)
+        self.check_no_parser_warnings(kconf)
+        self.check_hardening_data(kconf)
+
+    def check_no_parser_warnings(self, kconf):
+        """
+        Checks that the Kconfig parser emitted no warnings, for example a
+        symbol left without a type because the definition carrying it lives
+        in a module.
+        """
+        if not kconf.warnings:
+            return
+
+        self.failure(
+            "Kconfig parser warnings:\n\n"
+            + "\n".join(warning.strip() for warning in kconf.warnings)
+        )
 
     def get_modules(self, _module_dirs_file, modules_file, sysbuild_modules_file, settings_file):
         """
@@ -967,7 +1003,7 @@ class KconfigCheck(ComplianceTest):
                 fp.write('\t bool\n')
                 for qualifier in list_boards.board_v2_qualifiers(board):
                     board_str = (
-                        'BOARD_' + board.name + '_' + re.sub(r"[^a-zA-Z0-9_]", "_", qualifier)
+                        'BOARD_' + re.sub(r"[^a-zA-Z0-9_]", "_", board.name + '/' + qualifier)
                     ).upper()
                     fp.write('config  ' + board_str + '\n')
                     fp.write('\t bool\n')
@@ -1372,6 +1408,256 @@ Found disallowed Kconfig symbol in SoC Kconfig files: {sym_name:35}
 """,
                     )
 
+    # This check is not ran globally in all Kconfig checks and must be explicity ran by tests
+    def check_redefined_board_kconfigs(self):
+        """
+        Checks for boards that re-define board Kconfigs which the build system automatically
+        defines
+        """
+        kconfiglib_dir = tempfile.mkdtemp(prefix="kconfiglib_")
+
+        # Put the Kconfiglib path first to make sure no local Kconfiglib version is
+        # used
+        kconfig_path = ZEPHYR_BASE / "scripts" / "kconfig"
+        if not kconfig_path.exists():
+            self.error(kconfig_path + " not found")
+
+        sys.path.insert(0, str(kconfig_path))
+        # Import globally so that e.g. kconfiglib.Symbol can be referenced in
+        # tests
+        global kconfiglib
+        import kconfiglib
+
+        # Look up Kconfig files relative to ZEPHYR_BASE
+        os.environ["srctree"] = str(ZEPHYR_BASE)  # noqa: SIM112
+
+        # Parse the entire Kconfig tree, to make sure we see all symbols
+        os.environ["SOC_DIR"] = "soc/"
+        os.environ["ARCH_DIR"] = "arch/"
+        os.environ["BOARD"] = "boards"
+        os.environ["ARCH"] = "*"
+        os.environ["KCONFIG_BINARY_DIR"] = kconfiglib_dir
+        os.environ['DEVICETREE_CONF'] = "dummy"
+        kconfig_env_file = os.path.join(kconfiglib_dir, "kconfig_module_dirs.env")
+        settings_file = os.path.join(kconfiglib_dir, "settings_file.txt")
+
+        try:
+            # For multi repo support
+            self.get_modules(
+                kconfig_env_file,
+                os.path.join(kconfiglib_dir, "Kconfig.modules"),
+                os.path.join(kconfiglib_dir, "Kconfig.sysbuild.modules"),
+                settings_file,
+            )
+
+            os.environ['HWM_SCHEME'] = 'v2'
+            os.environ["KCONFIG_BOARD_DIR"] = os.path.join(kconfiglib_dir, 'boards')
+            os.environ["KCONFIG_WARN_UNDEF"] = "n"
+
+            os.makedirs(os.path.join(kconfiglib_dir, 'boards'), exist_ok=True)
+
+            kconfig_file = os.path.join(kconfiglib_dir, 'boards', 'Kconfig')
+            kconfig_boards_file = os.path.join(kconfiglib_dir, 'boards', 'Kconfig.boards')
+
+            board_roots = get_module_setting_root('board', settings_file)
+            board_roots.insert(0, ZEPHYR_BASE)
+            soc_roots = get_module_setting_root('soc', settings_file)
+            soc_roots.insert(0, ZEPHYR_BASE)
+            root_args = argparse.Namespace(
+                **{
+                    'board_roots': board_roots,
+                    'soc_roots': soc_roots,
+                    'board': None,
+                    'board_dir': [],
+                }
+            )
+            v2_boards = list_boards.find_v2_boards(root_args).values()
+
+            with open(kconfig_boards_file, 'w') as fp:
+                fp.write('source "Kconfig.constants"\n')
+                for board in v2_boards:
+                    fp.write(
+                        'source "'
+                        + (board.directories[0] / ('Kconfig.' + board.name)).as_posix()
+                        + '"\n'
+                    )
+                    if len(board.directories) > 1:
+                        for board_dir in board.directories[1:]:
+                            fp.write(
+                                'osource "'
+                                + (board_dir / ('Kconfig.' + board.name)).as_posix()
+                                + '"\n'
+                            )
+
+            with open(kconfig_file, 'w') as fp:
+                fp.write('source "Kconfig.constants"\n')
+                for board in v2_boards:
+                    for board_dir in board.directories:
+                        fp.write('osource "' + (board_dir / 'Kconfig').as_posix() + '"\n')
+
+            kconfig_list = [
+                kconfiglib_dir + '/boards/Kconfig',
+                kconfiglib_dir + '/boards/Kconfig.boards',
+            ]
+
+            for kconfigfile in kconfig_list:
+                try:
+                    kconf = kconfiglib.Kconfig(filename=kconfigfile, warn=False)
+                except kconfiglib.KconfigError as e:
+                    self.failure(str(e))
+                    raise EndTest from e
+
+                board_defined_kconfigs = []
+                for node in kconf.node_iter():
+                    if not isinstance(node.item, kconfiglib.Symbol):
+                        continue
+
+                    if node.item.type != 0:
+                        board_defined_kconfigs.append(node.item.name)
+
+                for board in v2_boards:
+                    board_str = 'BOARD_' + re.sub(r"[^a-zA-Z0-9_]", "_", board.name).upper()
+
+                    if board_str in board_defined_kconfigs:
+                        for node in kconf.node_iter():
+                            if not isinstance(node.item, kconfiglib.Symbol):
+                                continue
+
+                            if node.item.name == board_str:
+                                self.fmtd_failure(
+                                    "error",
+                                    "BoardRedefiningBuildSystemKconfigs",
+                                    node.item.nodes[0].loc[0],
+                                    node.item.nodes[0].loc[1],
+                                    desc=f"""
+Found board redefining build system defined Kconfig symbol: CONFIG_{board_str}
+""",
+                                )
+                                break
+
+                    for qualifier in list_boards.board_v2_qualifiers(board):
+                        board_str = (
+                            'BOARD_' + re.sub(r"[^a-zA-Z0-9_]", "_", board.name + '/' + qualifier)
+                        ).upper()
+
+                        if board_str in board_defined_kconfigs:
+                            for node in kconf.node_iter():
+                                if not isinstance(node.item, kconfiglib.Symbol):
+                                    continue
+
+                                if node.item.name == board_str:
+                                    self.fmtd_failure(
+                                        "error",
+                                        "BoardRedefiningBuildSystemKconfigs",
+                                        node.item.nodes[0].loc[0],
+                                        node.item.nodes[0].loc[1],
+                                        desc=f"""
+Found board redefining build system defined Kconfig symbol: CONFIG_{board_str}
+""",
+                                    )
+                                    break
+
+        finally:
+            # Clean up the temporary directory
+            shutil.rmtree(kconfiglib_dir)
+
+    # This check is not ran globally in all Kconfig checks and must be explicity ran by tests
+    def check_defining_kconfigs_in_board_defconfig_files(self):
+        """
+        Checks for boards that define Kconfigs inside of the Kconfig.defconfig file
+        """
+        kconfiglib_dir = tempfile.mkdtemp(prefix="kconfiglib_")
+
+        # Put the Kconfiglib path first to make sure no local Kconfiglib version is
+        # used
+        kconfig_path = ZEPHYR_BASE / "scripts" / "kconfig"
+        if not kconfig_path.exists():
+            self.error(kconfig_path + " not found")
+
+        sys.path.insert(0, str(kconfig_path))
+        # Import globally so that e.g. kconfiglib.Symbol can be referenced in
+        # tests
+        global kconfiglib
+        import kconfiglib
+
+        # Look up Kconfig files relative to ZEPHYR_BASE
+        os.environ["srctree"] = str(ZEPHYR_BASE)  # noqa: SIM112
+
+        # Parse the entire Kconfig tree, to make sure we see all symbols
+        os.environ["SOC_DIR"] = "soc/"
+        os.environ["ARCH_DIR"] = "arch/"
+        os.environ["BOARD"] = "boards"
+        os.environ["ARCH"] = "*"
+        os.environ["KCONFIG_BINARY_DIR"] = kconfiglib_dir
+        os.environ['DEVICETREE_CONF'] = "dummy"
+        kconfig_env_file = os.path.join(kconfiglib_dir, "kconfig_module_dirs.env")
+        settings_file = os.path.join(kconfiglib_dir, "settings_file.txt")
+
+        try:
+            # For multi repo support
+            self.get_modules(
+                kconfig_env_file,
+                os.path.join(kconfiglib_dir, "Kconfig.modules"),
+                os.path.join(kconfiglib_dir, "Kconfig.sysbuild.modules"),
+                settings_file,
+            )
+
+            os.environ['HWM_SCHEME'] = 'v2'
+            os.environ["KCONFIG_BOARD_DIR"] = os.path.join(kconfiglib_dir, 'boards')
+            os.environ["KCONFIG_WARN_UNDEF"] = "n"
+
+            os.makedirs(os.path.join(kconfiglib_dir, 'boards'), exist_ok=True)
+
+            kconfig_file = os.path.join(kconfiglib_dir, 'boards', 'Kconfig.defconfig')
+
+            board_roots = get_module_setting_root('board', settings_file)
+            board_roots.insert(0, ZEPHYR_BASE)
+            soc_roots = get_module_setting_root('soc', settings_file)
+            soc_roots.insert(0, ZEPHYR_BASE)
+            root_args = argparse.Namespace(
+                **{
+                    'board_roots': board_roots,
+                    'soc_roots': soc_roots,
+                    'board': None,
+                    'board_dir': [],
+                }
+            )
+            v2_boards = list_boards.find_v2_boards(root_args).values()
+
+            with open(kconfig_file, 'w') as fp:
+                fp.write('source "Kconfig.constants"\n')
+
+                for board in v2_boards:
+                    for board_dir in board.directories:
+                        fp.write('osource "' + (board_dir / 'Kconfig.defconfig').as_posix() + '"\n')
+
+            try:
+                kconf = kconfiglib.Kconfig(filename=kconfig_file, warn=False)
+            except kconfiglib.KconfigError as e:
+                self.failure(str(e))
+                raise EndTest from e
+
+            reported_syms = set()
+            for node in kconf.node_iter():
+                if not isinstance(node.item, kconfiglib.Symbol):
+                    continue
+
+                if node.item.type != kconfiglib.UNKNOWN and node.item.name not in reported_syms:
+                    reported_syms.add(node.item.name)
+                    self.fmtd_failure(
+                        "error",
+                        "BoardDefiningKconfigInDefconfigFile",
+                        node.item.nodes[0].loc[0],
+                        node.item.nodes[0].loc[1],
+                        desc=f"""
+Found board defining a new Kconfig symbol in a Kconfig.defconfig file: CONFIG_{node.item.name}
+""",
+                    )
+
+        finally:
+            # Clean up the temporary directory
+            shutil.rmtree(kconfiglib_dir)
+
     def get_defined_syms(self, kconf):
         # Returns a set() with the names of all defined Kconfig symbols (with no
         # 'CONFIG_' prefix). This is complicated by samples and tests defining
@@ -1395,6 +1681,150 @@ Found disallowed Kconfig symbol in SoC Kconfig files: {sym_name:35}
         return set(
             [sym.name for sym in kconf_syms] + re.findall(regex, grep_stdout, re.MULTILINE)
         ).union(self.get_logging_syms(kconf))
+
+    def check_hardening_data(self, kconf):
+        """
+        Checks that the hardening database (scripts/kconfig/hardening.yaml
+        plus the hardening.yaml fragments next to subsystem Kconfig files)
+        parses, matches its schema, and only references Kconfig symbols that
+        exist, with values coherent with each symbol's type.
+        """
+        # scripts/kconfig is on sys.path since parse_kconfig() ran
+        import hardeninglib
+
+        # A misnamed fragment would silently not be loaded; make it loud.
+        fragment_name_re = re.compile(r"harden.*\.ya?ml$", re.IGNORECASE)
+        for root in hardeninglib.FRAGMENT_ROOTS:
+            root_dir = Path(ZEPHYR_BASE) / root
+            if not root_dir.is_dir():
+                continue
+            for path in root_dir.rglob("*.y*ml"):
+                if fragment_name_re.search(path.name) and path.name != hardeninglib.FRAGMENT_NAME:
+                    self.failure(
+                        f"{path.relative_to(ZEPHYR_BASE)} looks like a "
+                        "hardening database fragment but is not named "
+                        f"'{hardeninglib.FRAGMENT_NAME}', so it will not be "
+                        "loaded. Hint: rename it."
+                    )
+
+        try:
+            database = hardeninglib.load_database()
+        except hardeninglib.HardeningDatabaseError as e:
+            self.failure(f"Malformed hardening database: {e}")
+            return
+
+        profile_errors = hardeninglib.check_profile_integrity(database)
+        for error in profile_errors:
+            self.failure(
+                f"Hardening database: {error}\n"
+                "Hint: profiles are defined in scripts/kconfig/hardening.yaml."
+            )
+
+        defined_syms = self.get_defined_syms(kconf)
+        for name, rule in database['rules'].items():
+            hint = f"Hint: update '{rule['source']}' accordingly."
+
+            if name not in defined_syms:
+                self.failure(f"CONFIG_{name} in {rule['source']} does not exist in Kconfig. {hint}")
+                continue
+
+            sym = kconf.syms.get(name)
+            if sym is None:
+                # Defined only in a sample/test Kconfig tree; the symbol's
+                # type is not available for further checking.
+                continue
+
+            is_numeric = sym.orig_type in (kconfiglib.INT, kconfiglib.HEX)
+
+            # The schema guarantees a rule carries either a value or a
+            # min/max constraint, so 'value' is set in the branches below.
+            if rule['min'] is not None or rule['max'] is not None:
+                if not is_numeric:
+                    self.failure(
+                        f"CONFIG_{name} in {rule['source']} has a min/max "
+                        f"constraint, but is not an int/hex symbol. {hint}"
+                    )
+            elif sym.orig_type in (kconfiglib.BOOL, kconfiglib.TRISTATE):
+                valid = ('y', 'n', 'm') if sym.orig_type is kconfiglib.TRISTATE else ('y', 'n')
+                if rule['value'] not in valid:
+                    self.failure(
+                        f"CONFIG_{name} in {rule['source']} recommends value "
+                        f"'{rule['value']}', which is not valid for a "
+                        f"{kconfiglib.TYPE_TO_STR[sym.orig_type]} symbol. {hint}"
+                    )
+            elif is_numeric:
+                try:
+                    int(rule['value'], 0)
+                except ValueError:
+                    self.failure(
+                        f"CONFIG_{name} in {rule['source']} recommends "
+                        f"value '{rule['value']}', which is not valid "
+                        f"for an int/hex symbol. {hint}"
+                    )
+
+        # The redundancy analysis resolves profile inheritance, so it can
+        # only run once the profiles themselves are known to be consistent.
+        if not profile_errors:
+            self.check_no_redundant_hardening_rules(kconf, database)
+
+    def check_no_redundant_hardening_rules(self, kconf, database):
+        """
+        Checks that no 'n' rule in the hardening database is redundant: a
+        rule for a symbol that can only be enabled while violating another
+        'n' rule applying to at least the same profiles adds nothing (e.g.
+        FILE_SYSTEM_SHELL=n is pointless when SHELL=n is already flagged
+        for the same profiles and FILE_SYSTEM_SHELL depends on SHELL).
+        Rules for symbols that merely 'select' a flagged symbol are not
+        redundant; they point at the actionable option.
+        """
+        # scripts/kconfig is on sys.path since parse_kconfig() ran
+        import hardeninglib
+
+        profiles = database['profiles']
+
+        def applies_to(rule):
+            # profiles a rule is active in, following 'extends'
+            return {
+                p
+                for p in profiles
+                if hardeninglib.profile_closure(profiles, p) & set(rule['profiles'])
+            }
+
+        off_rules = {name: rule for name, rule in database['rules'].items() if rule['value'] == 'n'}
+
+        def required_syms(sym, seen):
+            # Symbols that must be enabled for 'sym' to be enabled:
+            # positive AND-branches of the direct dependencies, followed
+            # transitively. Conservative: OR/NOT branches are skipped.
+            out = []
+
+            def walk(expr):
+                if isinstance(expr, kconfiglib.Symbol):
+                    if not expr.is_constant and expr.name not in seen:
+                        seen.add(expr.name)
+                        out.append(expr)
+                        walk(expr.direct_dep)
+                elif isinstance(expr, tuple) and expr[0] == kconfiglib.AND:
+                    walk(expr[1])
+                    walk(expr[2])
+
+            walk(sym.direct_dep)
+            return out
+
+        for name, rule in off_rules.items():
+            sym = kconf.syms.get(name)
+            if sym is None:
+                continue
+            for dep in required_syms(sym, {name}):
+                other = off_rules.get(dep.name)
+                if other and applies_to(rule) <= applies_to(other):
+                    self.failure(
+                        f"CONFIG_{name} in {rule['source']} is redundant: "
+                        f"it requires CONFIG_{dep.name}, which "
+                        f"{other['source']} already recommends disabling "
+                        "for the same profiles. Hint: remove the "
+                        f"CONFIG_{name} rule."
+                    )
 
     def check_top_menu_not_too_long(self, kconf):
         """
@@ -1604,6 +2034,7 @@ Missing SoC names or CONFIG_SOC vs soc.yml out of sync:
             ":!/doc/security/vulnerabilities.rst",
             ":!/doc/security/vulnerabilities",
             cwd=GIT_TOP,
+            ignore_non_zero=True,
         )
 
         self_folder = Path(__file__).resolve().parent
@@ -1696,6 +2127,9 @@ class KconfigBasicCheck(KconfigCheck):
     def check_no_undef_outside_kconfig(self, kconf):
         pass
 
+    def check_hardening_data(self, kconf):
+        pass
+
 
 class KconfigBasicNoModulesCheck(KconfigBasicCheck):
     """
@@ -1746,6 +2180,11 @@ Probable causes of the undefined symbol warnings above:
   SoC instead, as those files are only loaded in the full Zephyr Kconfig tree.
 - The symbol name is misspelled, or the file defining it is not sourced."""
 
+    def run(self):
+        super().run()
+        self.check_redefined_board_kconfigs()
+        self.check_defining_kconfigs_in_board_defconfig_files()
+
 
 class SysbuildKconfigCheck(KconfigCheck):
     """
@@ -1768,6 +2207,11 @@ class SysbuildKconfigCheck(KconfigCheck):
         "SECOND_SAMPLE",  # Used in sysbuild documentation
         # zephyr-keep-sorted-stop
     }
+
+    def check_hardening_data(self, kconf):
+        # The hardening database references application Kconfig symbols,
+        # which do not exist in the sysbuild Kconfig tree.
+        pass
 
 
 class SysbuildKconfigBasicCheck(SysbuildKconfigCheck, KconfigBasicCheck):
@@ -1799,7 +2243,7 @@ class Nits(ComplianceTest):
     """
 
     name = "Nits"
-    doc = zephyr_doc_detail_builder("/contribute/guidelines.html#coding-style")
+    doc = zephyr_doc_detail_builder("/contribute/style/index.html")
 
     def run(self):
         # Loop through added/modified files
@@ -1911,6 +2355,7 @@ class GitDiffCheck(ComplianceTest):
 
     name = "GitDiffCheck"
     doc = "Git conflict markers and whitespace errors are not allowed in added changes"
+    needs_commits = True
 
     def run(self):
         offending_lines = []
@@ -2037,6 +2482,7 @@ class GitLint(ComplianceTest):
 
     name = "Gitlint"
     doc = zephyr_doc_detail_builder("/contribute/guidelines.html#commit-guidelines")
+    needs_commits = True
 
     def run(self):
         # By default gitlint looks for .gitlint configuration only in
@@ -2142,7 +2588,11 @@ def filter_py(root, fnames):
         for fname in fnames
         if (
             fname.endswith(".py")
-            or magic.from_file(os.path.join(root, fname), mime=True) == "text/x-python"
+            or (
+                not Path(fname).suffix
+                and magic.from_file(os.path.join(root, fname), mime=True)
+                in ("text/x-python", "text/x-script.python")
+            )
         )
     ]
 
@@ -2543,13 +2993,20 @@ class Ruff(ComplianceTest):
     def run(self):
         if (ruff := shutil.which("ruff")) is None:
             raise FileNotFoundError("ruff is not installed")
+
+        files = get_files(filter="d")
+        py_files = filter_py(GIT_TOP, files)
+        script_files = filter_py(
+            GIT_TOP,
+            [file for file in git("ls-files").splitlines() if not Path(file).suffix],
+        )
+
         try:
             subprocess.run(
-                f"{ruff} check --output-format=json",
+                [ruff, "check", "--output-format=json", ".", *script_files],
                 check=True,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                shell=True,
                 cwd=GIT_TOP,
             )
         except subprocess.CalledProcessError as ex:
@@ -2578,15 +3035,11 @@ class Ruff(ComplianceTest):
                     desc=m.get("message"),
                 )
 
-        for file in get_files(filter="d"):
-            if not file.endswith((".py", ".pyi")):
-                continue
-
+        for file in [*py_files, *(file for file in files if file.endswith(".pyi"))]:
             try:
                 subprocess.run(
-                    f"{ruff} format --force-exclude --diff {file}",
+                    [ruff, "format", "--force-exclude", "--diff", file],
                     check=True,
-                    shell=True,
                     cwd=GIT_TOP,
                 )
             except subprocess.CalledProcessError:
@@ -2606,7 +3059,7 @@ class PythonCompatCheck(ComplianceTest):
     MAX_VERSION_STR = f"{MAX_VERSION[0]}.{MAX_VERSION[1]}"
 
     def run(self):
-        py_files = [f for f in get_files(filter="d") if f.endswith(".py")]
+        py_files = filter_py(GIT_TOP, get_files(filter="d"))
         if not py_files:
             return
         cmd = [
@@ -2619,7 +3072,8 @@ class PythonCompatCheck(ComplianceTest):
         ] + py_files
         try:
             result = subprocess.run(cmd, check=False, capture_output=True, cwd=GIT_TOP)
-        except Exception as ex:
+        except Exception as ex:  # noqa: BLE001
+            # blind-except + check=False!? FIXME
             self.error(f"Failed to run vermin: {ex}")
         output = result.stdout.decode("utf-8")
         failed = False
@@ -3016,6 +3470,8 @@ def _run_test(testcase):
     # and 'fmtd_failures' attributes hold the results.
     test = testcase()
     try:
+        if test.needs_commits and COMMIT_RANGE == EMPTY_TREE:
+            test.skip("No commits to check with --all-files")
         test.run()
     except EndTest:
         pass
@@ -3023,7 +3479,8 @@ def _run_test(testcase):
         # Let Ctrl-C (SIGINT) abort the whole run instead of being turned into
         # a failure for the current check.
         raise
-    except BaseException:
+    except BaseException:  # noqa: BLE001
+        # Even ruff >= 0.16 cannot understand: test.failure({traceback})
         test.failure(f"An exception occurred in {test.name}:\n{traceback.format_exc()}")
     return test
 
@@ -3161,8 +3618,6 @@ def _run_tests_parallel(testcases, jobs, loglevel):
 
 def parse_args(argv):
     default_range = 'HEAD~1..HEAD'
-    # Git root empty tree sha1 (represents a tree with no files)
-    empty_tree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
     parser = argparse.ArgumentParser(
         description="Check for coding style and documentation warnings.", allow_abbrev=False
     )
@@ -3178,10 +3633,19 @@ def parse_args(argv):
         '--all-commits',
         action='store_const',
         dest='commits',
-        const=f'{empty_tree}..HEAD',
+        const=f'{EMPTY_TREE}..HEAD',
         help="""The full history commit range. Useful for testing purposes.
                 WARNING: Should not be set for checks that perform per-commit actions, such as
                 GitDiffCheck/GitLint.""",
+    )
+    group.add_argument(
+        '--all-files',
+        action='store_const',
+        dest='commits',
+        const=EMPTY_TREE,
+        help="""Check all tracked files in the working tree, including uncommitted changes,
+                by comparing them against the empty tree. Checks that need commits, such as
+                GitDiffCheck/GitLint, are skipped. Useful for testing purposes.""",
     )
     parser.add_argument(
         '-o',

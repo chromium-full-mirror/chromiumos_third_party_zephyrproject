@@ -354,6 +354,8 @@ static int avdtp_media_connect(struct bt_avdtp *session, struct bt_avdtp_sep *se
 	sep->chan.rx.mtu = BT_L2CAP_RX_MTU;
 	sep->chan.chan.ops = &stream_chan_ops;
 	sep->chan.required_sec_level = BT_SECURITY_L2;
+	/* Media a sink can no longer play may be discarded */
+	sep->chan.flushable = (sep->sep_info.tsep == BT_AVDTP_SOURCE);
 
 	return bt_l2cap_chan_connect(session->br_chan.chan.conn, &sep->chan.chan,
 				     BT_L2CAP_PSM_AVDTP);
@@ -2291,6 +2293,8 @@ int bt_avdtp_l2cap_accept(struct bt_conn *conn, struct bt_l2cap_server *server,
 			session->current_sep->chan.chan.ops = &stream_chan_ops;
 			session->current_sep->chan.rx.mtu = BT_L2CAP_RX_MTU;
 			session->current_sep->chan.required_sec_level = BT_SECURITY_L2;
+			session->current_sep->chan.flushable =
+				(session->current_sep->sep_info.tsep == BT_AVDTP_SOURCE);
 			*chan = &session->current_sep->chan.chan;
 			session->current_sep = NULL;
 		} else {
@@ -2470,33 +2474,18 @@ int bt_avdtp_parse_capability_codec(struct net_buf *buf, uint8_t *codec_type,
 
 	while (buf->len) {
 		data = net_buf_pull_u8(buf);
+
+		if (buf->len < sizeof(length)) {
+			return -EINVAL;
+		}
+
+		length = net_buf_pull_u8(buf);
+		if (buf->len < length) {
+			return -EINVAL;
+		}
+
 		switch (data) {
-		case BT_AVDTP_SERVICE_MEDIA_TRANSPORT:
-		case BT_AVDTP_SERVICE_REPORTING:
-		case BT_AVDTP_SERVICE_MEDIA_RECOVERY:
-		case BT_AVDTP_SERVICE_CONTENT_PROTECTION:
-		case BT_AVDTP_SERVICE_HEADER_COMPRESSION:
-		case BT_AVDTP_SERVICE_MULTIPLEXING:
-			if (buf->len < sizeof(length)) {
-				return -EINVAL;
-			}
-
-			length = net_buf_pull_u8(buf);
-			if (length > 0) {
-				if (buf->len < length) {
-					return -EINVAL;
-				}
-
-				net_buf_pull_mem(buf, length);
-			}
-			break;
-
 		case BT_AVDTP_SERVICE_DELAY_REPORTING:
-			if (buf->len < sizeof(length)) {
-				return -EINVAL;
-			}
-
-			length = net_buf_pull_u8(buf);
 			if (length != 0) {
 				return -EINVAL;
 			}
@@ -2507,29 +2496,29 @@ int bt_avdtp_parse_capability_codec(struct net_buf *buf, uint8_t *codec_type,
 			break;
 
 		case BT_AVDTP_SERVICE_MEDIA_CODEC:
-			if (buf->len < sizeof(length)) {
+			if (length < sizeof(struct bt_avdtp_media_codec_capabilities)) {
 				return -EINVAL;
 			}
 
-			length = net_buf_pull_u8(buf);
-			if (buf->len < length) {
-				return -EINVAL;
-			}
-
-			if (length > 3) {
+			data = net_buf_pull_u8(buf);
+			length--;
+			if ((data & AVDTP_SEP_MEDIA_TYPE_MASK) == BT_AVDTP_AUDIO) {
 				data = net_buf_pull_u8(buf);
-				if (data == BT_AVDTP_AUDIO) {
-					data = net_buf_pull_u8(buf);
-					*codec_type = data;
-					*codec_info_element_len = (length - 2);
-					*codec_info_element =
-						net_buf_pull_mem(buf, (*codec_info_element_len));
-					break;
-				}
+				length--;
+				*codec_type = data;
+				*codec_info_element_len = length;
+				*codec_info_element = net_buf_pull_mem(buf, length);
+				break;
 			}
-			break;
-
+			__fallthrough;
+		case BT_AVDTP_SERVICE_MEDIA_TRANSPORT:
+		case BT_AVDTP_SERVICE_REPORTING:
+		case BT_AVDTP_SERVICE_MEDIA_RECOVERY:
+		case BT_AVDTP_SERVICE_CONTENT_PROTECTION:
+		case BT_AVDTP_SERVICE_HEADER_COMPRESSION:
+		case BT_AVDTP_SERVICE_MULTIPLEXING:
 		default:
+			net_buf_pull_mem(buf, length);
 			break;
 		}
 	}

@@ -9,6 +9,7 @@ LOG_MODULE_REGISTER(net_coap_service_sample, LOG_LEVEL_DBG);
 
 #include <zephyr/net/coap_service.h>
 
+#include <zephyr/net/conn_mgr_monitor.h>
 #include "net_sample_common.h"
 
 #ifdef CONFIG_NET_IPV6
@@ -131,21 +132,24 @@ static int join_coap_multicast_group(uint16_t port)
 	}
 
 #if defined(CONFIG_NET_CONFIG_SETTINGS)
-	if (net_addr_pton(AF_INET6,
-			  CONFIG_NET_CONFIG_MY_IPV6_ADDR,
-			  &my_addr) < 0) {
-		LOG_ERR("Invalid IPv6 address %s",
-			CONFIG_NET_CONFIG_MY_IPV6_ADDR);
+	if (sizeof(CONFIG_NET_CONFIG_MY_IPV6_ADDR) > 1) {
+		if (net_addr_pton(AF_INET6,
+				  CONFIG_NET_CONFIG_MY_IPV6_ADDR,
+				  &my_addr) < 0) {
+			LOG_ERR("Invalid IPv6 address %s",
+				CONFIG_NET_CONFIG_MY_IPV6_ADDR);
+			return -EINVAL;
+		}
+
+		ifaddr = net_if_ipv6_addr_add(iface, &my_addr, NET_ADDR_MANUAL, 0);
+		if (!ifaddr) {
+			LOG_ERR("Could not add unicast address to interface");
+			return -EINVAL;
+		}
+
+		ifaddr->addr_state = NET_ADDR_PREFERRED;
 	}
 #endif
-
-	ifaddr = net_if_ipv6_addr_add(iface, &my_addr, NET_ADDR_MANUAL, 0);
-	if (!ifaddr) {
-		LOG_ERR("Could not add unicast address to interface");
-		return -EINVAL;
-	}
-
-	ifaddr->addr_state = NET_ADDR_PREFERRED;
 
 	ret = net_ipv6_mld_join(iface, &mcast_addr.sin6_addr);
 	if (ret < 0) {
@@ -163,7 +167,9 @@ int main(void)
 {
 	int ret;
 
-	wait_for_network();
+	LOG_INF("Waiting for network...");
+	(void)conn_mgr_wait_ready(CONN_MGR_READY_IP_ANY, NULL, K_FOREVER);
+	LOG_INF("Network ready");
 
 	ret = setup_dtls();
 	if (ret < 0) {

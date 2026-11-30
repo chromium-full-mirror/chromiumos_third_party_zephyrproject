@@ -46,11 +46,14 @@
 	};
 
 	chosen {
+		zephyr,bt-c2h-uart = &eusart0;
 		zephyr,bt-hci = &bt_hci_silabs;
 		zephyr,code-partition = &slot0_partition;
 		zephyr,console = &eusart0;
 		zephyr,display = &ls013b7dh03;
 		zephyr,flash = &flash0;
+		zephyr,ieee802154 = &ieee802154;
+		zephyr,openthread-counter = &protimer;
 		zephyr,shell-uart = &eusart0;
 		zephyr,sram = &sram0;
 		zephyr,uart-pipe = &eusart0;
@@ -167,6 +170,7 @@
 
 &eusart0 {
 	current-speed = <115200>;
+	hw-flow-control;
 	pinctrl-0 = <&eusart0_default>;
 	pinctrl-names = "default";
 	status = "okay";
@@ -248,7 +252,7 @@
 &gpioa {
 	status = "okay";
 
-	board-controller-enable {
+	vcom_enable: vcom-enable {
 		gpio-hog;
 		gpios = <8 GPIO_ACTIVE_HIGH>;
 		output-high;
@@ -285,12 +289,25 @@
 	};
 };
 
+&ieee802154 {
+	hfxo = <&hfxo>;
+	status = "okay";
+};
+
 &itm {
 	pinctrl-0 = <&itm_default>;
 	pinctrl-names = "default";
 };
 
+&lfrco {
+	precision-mode;
+};
+
 &lpwaes {
+	status = "okay";
+};
+
+&protimer {
 	status = "okay";
 };
 

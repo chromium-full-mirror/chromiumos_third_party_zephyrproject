@@ -130,7 +130,7 @@ struct entropy_stm32_rng_dev_data {
 #define TRNG_BASE ((RNG_TypeDef *)DT_INST_REG_ADDR(0))
 
 #ifdef CONFIG_ENTROPY_STM32_WORKQUEUE
-static K_THREAD_STACK_DEFINE(entropy_stm32_wq_stack, CONFIG_ENTROPY_STM32_WQ_STACK_SIZE);
+static K_KERNEL_STACK_DEFINE(entropy_stm32_wq_stack, CONFIG_ENTROPY_STM32_WQ_STACK_SIZE);
 static struct k_work_q entropy_stm32_wq;
 #endif
 
@@ -211,7 +211,7 @@ static void configure_rng(void)
 #endif /* health_test_config */
 
 #if DT_INST_NODE_HAS_PROP(0, noise_source_control)
-	cur_nscr = LL_RNG_GetNoiseConfig(rng);
+	cur_nscr = stm32_reg_read(&rng->NSCR);
 #endif /* noise_source_control */
 
 	if (cur_nist_cfg != desired_nist_cfg || cur_htcr != desired_htcr ||
@@ -229,7 +229,7 @@ static void configure_rng(void)
 #endif /* health_test_config */
 
 #if DT_INST_NODE_HAS_PROP(0, noise_source_control)
-		LL_RNG_SetNoiseConfig(rng, DT_INST_PROP(0, noise_source_control));
+		stm32_reg_write(&rng->NSCR, DT_INST_PROP(0, noise_source_control));
 #endif /* noise_source_control */
 
 		LL_RNG_DisableCondReset(rng);
@@ -972,10 +972,14 @@ static int entropy_stm32_init_wq(void)
 {
 	struct entropy_stm32_rng_dev_data *dev_data = &entropy_stm32_rng_data;
 
+	if (!IRQLESS_TRNG && !device_is_ready(DEVICE_DT_GET(DT_DRV_INST(0)))) {
+		return 0;
+	}
+
 #ifdef CONFIG_ENTROPY_STM32_WORKQUEUE
 	k_work_queue_init(&entropy_stm32_wq);
 	k_work_queue_start(&entropy_stm32_wq, (k_thread_stack_t *)&entropy_stm32_wq_stack,
-			   K_THREAD_STACK_SIZEOF(entropy_stm32_wq_stack),
+			   K_KERNEL_STACK_SIZEOF(entropy_stm32_wq_stack),
 			   CONFIG_ENTROPY_STM32_WQ_PRIO, NULL);
 	k_thread_name_set(entropy_stm32_wq.thread_id, "stm32-rng-pool-filling");
 	dev_data->filling_wq = &entropy_stm32_wq;

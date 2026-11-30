@@ -1212,7 +1212,7 @@ static uint8_t client_add_ase_to_cis(struct btp_bap_unicast_connection *u_conn, 
 	struct btp_bap_unicast_stream *stream;
 
 	if (cig_id >= CONFIG_BT_ISO_MAX_CIG ||
-	    cis_id >= CONFIG_BT_BAP_UNICAST_CLIENT_GROUP_STREAM_COUNT) {
+	    cis_id >= CONFIG_BT_BAP_UNICAST_CLIENT_GROUP_CIS_COUNT) {
 		return -EINVAL;
 	}
 
@@ -1478,11 +1478,18 @@ uint8_t btp_ascs_configure_codec(const void *cmd, uint16_t cmd_len, void *rsp, u
 	struct btp_bap_unicast_connection *u_conn;
 	struct bt_audio_codec_cfg codec_cfg;
 
-	ARG_UNUSED(cmd_len);
 	ARG_UNUSED(rsp);
 	ARG_UNUSED(rsp_len);
 
 	LOG_DBG("");
+
+	if ((cmd_len < sizeof(*cp)) || (cmd_len != sizeof(*cp) + cp->cc_ltvs_len)) {
+		return BTP_STATUS_FAILED;
+	}
+
+	if (cp->cc_ltvs_len > sizeof(codec_cfg.data)) {
+		return BTP_STATUS_FAILED;
+	}
 
 	conn = bt_conn_lookup_addr_le(BT_ID_DEFAULT, &cp->address);
 	if (!conn) {

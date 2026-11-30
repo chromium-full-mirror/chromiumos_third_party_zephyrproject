@@ -10,10 +10,9 @@
 #include <zephyr/dt-bindings/reset/rk3588-cru-reset.h>
 
 / {
+	compatible = "rockchip,rk3588";
 	#address-cells = <1>;
 	#size-cells = <1>;
-
-	compatible = "rockchip,rk3588";
 	interrupt-parent = <&gic>;
 
 	cpus {
@@ -21,77 +20,89 @@
 		#size-cells = <0>;
 
 		a55_cpu0: cpu@0 {
-			device_type = "cpu";
 			compatible = "arm,cortex-a55";
+			reg = <0x000>;
+			device_type = "cpu";
 			enable-method = "psci";
 			clock-frequency = <24000000>;
-			reg = <0x000>;
 		};
 
 		a55_cpu1: cpu@100 {
-			device_type = "cpu";
 			compatible = "arm,cortex-a55";
-			enable-method = "psci";
 			reg = <0x100>;
+			device_type = "cpu";
+			enable-method = "psci";
 		};
 
 		a55_cpu2: cpu@200 {
-			device_type = "cpu";
 			compatible = "arm,cortex-a55";
-			enable-method = "psci";
 			reg = <0x200>;
+			device_type = "cpu";
+			enable-method = "psci";
 		};
 
 		a55_cpu3: cpu@300 {
-			device_type = "cpu";
 			compatible = "arm,cortex-a55";
-			enable-method = "psci";
 			reg = <0x300>;
+			device_type = "cpu";
+			enable-method = "psci";
 		};
 
 		a76_cpu0: cpu@400 {
-			device_type = "cpu";
 			compatible = "arm,cortex-a76";
-			enable-method = "psci";
 			reg = <0x400>;
+			device_type = "cpu";
+			enable-method = "psci";
 		};
 
 		a76_cpu1: cpu@500 {
-			device_type = "cpu";
 			compatible = "arm,cortex-a76";
-			enable-method = "psci";
 			reg = <0x500>;
+			device_type = "cpu";
+			enable-method = "psci";
 		};
 
 		a76_cpu2: cpu@600 {
-			device_type = "cpu";
 			compatible = "arm,cortex-a76";
-			enable-method = "psci";
 			reg = <0x600>;
+			device_type = "cpu";
+			enable-method = "psci";
 		};
 
 		a76_cpu3: cpu@700 {
-			device_type = "cpu";
 			compatible = "arm,cortex-a76";
-			enable-method = "psci";
 			reg = <0x700>;
+			device_type = "cpu";
+			enable-method = "psci";
 		};
 	};
 
-	gic: interrupt-controller@fe600000 {
-		#address-cells = <1>;
-		compatible = "arm,gic-v3", "arm,gic";
-		#interrupt-cells = <4>;
-		interrupt-controller;
+	firmware {
+		psci {
+			compatible = "arm,psci-1.1";
+			method = "smc";
+		};
 
-		reg = <0xfe600000 0x10000>, /* GICD */
-		      <0xfe680000 0x100000>; /* GICR */
-		status = "okay";
-	};
+		scmi: scmi {
+			compatible = "arm,scmi-smc";
+			shmem = <&scmi_shmem>;
 
-	psci {
-		compatible = "arm,psci-0.2", "arm,psci";
-		method = "smc";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			arm,smc-id = <0x82000010>;
+
+			scmi_clk: protocol@14 {
+				compatible = "arm,scmi-clock";
+				reg = <0x14>;
+				#clock-cells = <1>;
+			};
+
+			scmi_reset: protocol@16 {
+				compatible = "arm,scmi-reset";
+				reg = <0x16>;
+				#reset-cells = <1>;
+			};
+		};
 	};
 
 	timer {
@@ -101,6 +112,19 @@
 			     <GIC_PPI 11 IRQ_TYPE_LEVEL IRQ_DEFAULT_PRIORITY>,
 			     <GIC_PPI 10 IRQ_TYPE_LEVEL IRQ_DEFAULT_PRIORITY>;
 		interrupt-parent = <&gic>;
+	};
+
+	sram@10f000 {
+		compatible = "mmio-sram";
+		reg = <0x0010f000 0x100>;
+		ranges = <0x0 0x0010f000 0x100>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		scmi_shmem: sram@0 {
+			compatible = "arm,scmi-shmem";
+			reg = <0x0 0x100>;
+		};
 	};
 
 	sys_grf: syscon@fd58c000 {
@@ -133,24 +157,6 @@
 		};
 	};
 
-	uart2: serial@feb50000 {
-		compatible = "rockchip,rk3588-uart", "ns16550";
-		reg = <0xfeb50000 0x100>;
-		interrupts = <GIC_SPI 333 IRQ_TYPE_EDGE IRQ_DEFAULT_PRIORITY>;
-		clock-frequency = <12000000>;
-		reg-shift = <2>;
-		status = "disabled";
-	};
-
-	uart3: serial@feb60000 {
-		compatible = "rockchip,rk3588-uart", "ns16550";
-		reg = <0xfeb60000 0x100>;
-		interrupts = <GIC_SPI 334 IRQ_TYPE_EDGE IRQ_DEFAULT_PRIORITY>;
-		clock-frequency = <24000000>;
-		reg-shift = <2>;
-		status = "disabled";
-	};
-
 	gmac0: ethernet@fe1b0000 {
 		compatible = "rockchip,rk3588-gmac", "snps,dwmac";
 		reg = <0xfe1b0000 0x10000>;
@@ -163,11 +169,11 @@
 			      "ptp_ref", "clk_mac_refout";
 		resets = <&cru_rst SRST_A_GMAC0>;
 		reset-names = "stmmaceth";
+		phy-connection-type = "rgmii";
 		snps,multicast-filter-bins = <64>;
 		snps,perfect-filter-entries = <5>;
 		rockchip,grf = <&sys_grf>;
 		rockchip,php-grf = <&php_grf>;
-		phy-connection-type = "rgmii";
 		status = "disabled";
 
 		mdio0: mdio {
@@ -194,11 +200,11 @@
 		clock-names = "stmmaceth", "clk_mac_ref", "pclk_mac", "aclk_mac", "ptp_ref";
 		resets = <&cru_rst SRST_A_GMAC1>;
 		reset-names = "stmmaceth";
+		phy-connection-type = "rgmii";
 		snps,multicast-filter-bins = <64>;
 		snps,perfect-filter-entries = <5>;
 		rockchip,grf = <&sys_grf>;
 		rockchip,php-grf = <&php_grf>;
-		phy-connection-type = "rgmii";
 		status = "disabled";
 
 		mdio1: mdio {
@@ -213,4 +219,53 @@
 			status = "disabled";
 		};
 	};
+
+	gic: interrupt-controller@fe600000 {
+		compatible = "arm,gic-v3", "arm,gic";
+
+		reg = <0xfe600000 0x10000>, /* GICD */
+		      <0xfe680000 0x100000>; /* GICR */
+		#address-cells = <1>;
+		#interrupt-cells = <4>;
+		interrupt-controller;
+		status = "okay";
+	};
+
+	uart2: serial@feb50000 {
+		compatible = "rockchip,rk3588-uart", "ns16550";
+		reg = <0xfeb50000 0x100>;
+		interrupts = <GIC_SPI 333 IRQ_TYPE_LEVEL IRQ_DEFAULT_PRIORITY>;
+		clock-frequency = <12000000>;
+		reg-shift = <2>;
+		status = "disabled";
+	};
+
+	uart3: serial@feb60000 {
+		compatible = "rockchip,rk3588-uart", "ns16550";
+		reg = <0xfeb60000 0x100>;
+		interrupts = <GIC_SPI 334 IRQ_TYPE_LEVEL IRQ_DEFAULT_PRIORITY>;
+		clock-frequency = <24000000>;
+		reg-shift = <2>;
+		status = "disabled";
+	};
+
+	uart4: serial@feb70000 {
+		compatible = "rockchip,rk3588-uart", "snps,dw-apb-uart", "ns16550";
+		reg = <0xfeb70000 0x100>;
+		interrupts = <GIC_SPI 335 IRQ_TYPE_LEVEL IRQ_DEFAULT_PRIORITY>;
+		reg-shift = <2>;
+		/* Supply clock-frequency or clocks and current-speed before enabling. */
+		status = "disabled";
+	};
+
+	uart7: serial@feba0000 {
+		compatible = "rockchip,rk3588-uart", "snps,dw-apb-uart", "ns16550";
+		reg = <0xfeba0000 0x100>;
+		interrupts = <GIC_SPI 338 IRQ_TYPE_LEVEL IRQ_DEFAULT_PRIORITY>;
+		reg-shift = <2>;
+		/* Supply clock-frequency or clocks and current-speed before enabling. */
+		status = "disabled";
+	};
 };
+
+#include "rk3588-pinctrl.dtsi"

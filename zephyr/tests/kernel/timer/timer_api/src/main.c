@@ -65,6 +65,7 @@ static struct k_timer status_timer;
 static struct k_timer status_anytime_timer;
 static struct k_timer status_sync_timer;
 static struct k_timer remain_timer;
+static struct k_timer overdue_timer;
 
 static ZTEST_BMEM struct timer_data tdata;
 
@@ -751,7 +752,7 @@ ZTEST_USER(timer_api, test_timer_user_data)
 ZTEST_USER(timer_api, test_timer_remaining)
 {
 	uint32_t target_rem_ticks = k_ms_to_ticks_ceil32(DURATION / 2);
-	uint32_t rem_ms, rem_ticks, exp_ticks;
+	uint32_t rem_ms, rem_ticks, exp_ticks, max_rem_ticks;
 	uint32_t latency_ticks;
 	int32_t delta_ticks;
 	uint32_t slew_ticks;
@@ -779,17 +780,17 @@ ZTEST_USER(timer_api, test_timer_remaining)
 	TIMER_ASSERT(tdata.stop_cnt == 1, &remain_timer);
 
 	/*
-	 * While the busy_wait_ms() works with the maximum possible resolution,
-	 * the k_timer api is limited by the system tick abstraction. As result
-	 * the value obtained through k_timer_remaining_get() could be larger
-	 * than actual remaining time with maximum error equal to one tick.
-	 * That one tick of error has to be converted to ms by rounding up:
-	 * a tick shorter than a millisecond would otherwise round down to a
-	 * zero tolerance and the legitimate one-tick overshoot would trip the
-	 * check on high tick rate platforms.
+	 * The timer expires DURATION, rounded up to whole ticks, plus one
+	 * tick for the partial tick it was started in. At least DURATION / 2,
+	 * rounded down to whole ticks, has elapsed since then, and
+	 * k_timer_remaining_get() rounds the rest up to the next ms. At a
+	 * 1024 Hz tick rate that is 103 + 1 - 51 = 53 ticks, or 52 ms.
 	 */
-	zassert_true(rem_ms <= (DURATION / 2) + k_ticks_to_ms_ceil64(1),
-		     NULL);
+	max_rem_ticks = k_ms_to_ticks_ceil32(DURATION) + 1U -
+			k_ms_to_ticks_floor32(DURATION / 2);
+	zassert_true(rem_ms <= k_ticks_to_ms_ceil32(max_rem_ticks),
+		     "remaining %u ms, expected at most %u ms", rem_ms,
+		     k_ticks_to_ms_ceil32(max_rem_ticks));
 
 	/* We stopped half way through the wait, so the remaining ticks
 	 * should match the half duration converted to ticks. That is
@@ -819,6 +820,41 @@ ZTEST_USER(timer_api, test_timer_remaining)
 	zassert_between_inclusive((int64_t)rem_ticks -
 				  ((int64_t)exp_ticks - (int64_t)now),
 				  0, latency_ticks, NULL);
+}
+
+/**
+ * @brief Overdue timers must report 0 remaining ticks, not a wrapped value
+ *
+ * Start a 1-tick timer, then hold IRQs and busy-wait so announce cannot
+ * run while time still advances. Remaining ticks must saturate at 0.
+ *
+ * @ingroup kernel_timer_tests
+ *
+ * @see k_timer_remaining_ticks()
+ */
+ZTEST(timer_api, test_timer_remaining_overdue)
+{
+	k_ticks_t rem;
+	k_ticks_t expires;
+	int64_t t1;
+	unsigned int key;
+
+	if (IS_ENABLED(CONFIG_MULTITHREADING)) {
+		k_usleep(1); /* align to tick */
+	}
+
+	k_timer_start(&overdue_timer, K_TICKS(1), K_NO_WAIT);
+
+	key = irq_lock();
+	k_busy_wait(k_ticks_to_us_ceil32(3));
+	t1 = k_uptime_ticks();
+	expires = k_timer_expires_ticks(&overdue_timer);
+	rem = k_timer_remaining_ticks(&overdue_timer);
+	k_timer_stop(&overdue_timer);
+	irq_unlock(key);
+
+	zassume_true(t1 > expires, "busy wait did not overshoot the timeout");
+	zassert_equal(rem, 0, "overdue remaining was %lld", (long long)rem);
 }
 
 ZTEST_USER(timer_api, test_timeout_abs)
@@ -960,6 +996,9 @@ ZTEST_USER(timer_api, test_timeout_abs)
 
 ZTEST_USER(timer_api, test_sleep_abs)
 {
+#ifndef CONFIG_TIMEOUT_64BIT
+	ztest_test_skip();
+#else
 	if (!IS_ENABLED(CONFIG_MULTITHREADING)) {
 		/* k_sleep is not supported when multithreading is off. */
 		return;
@@ -1011,7 +1050,7 @@ ZTEST_USER(timer_api, test_sleep_abs)
 	zassert_true(late >= 0 && late <= slop,
 		     "expected wakeup at %lld, got %lld (late %lld)",
 		     start + sleep_ticks, end, late);
-
+#endif
 }
 
 static struct k_timer isr_ctx_timer;
@@ -1163,6 +1202,7 @@ void *setup_timer_api(void)
 	timer_init(&status_anytime_timer, NULL, NULL);
 	timer_init(&status_sync_timer, duration_expire, duration_stop);
 	timer_init(&remain_timer, duration_expire, duration_stop);
+	timer_init(&overdue_timer, NULL, NULL);
 
 	if (IS_ENABLED(CONFIG_MULTITHREADING)) {
 		k_thread_access_grant(k_current_get(), &ktimer, &timer0, &timer1,

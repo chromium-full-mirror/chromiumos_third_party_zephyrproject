@@ -10,6 +10,7 @@
 #include <zephyr/net/coap_service.h>
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/socket.h>
+#include <zephyr/net/tls_credentials.h>
 
 static int coap_method1(struct coap_resource *resource, struct coap_packet *request,
 			struct net_sockaddr *addr, net_socklen_t addr_len)
@@ -43,9 +44,13 @@ COAP_RESOURCE_DEFINE(resource_0, service_A, {
 	.put = coap_method2,
 });
 
+static int coap_ping_get(struct coap_resource *resource, struct coap_packet *request,
+			 struct net_sockaddr *addr, net_socklen_t addr_len);
+
 static const char * const resource_1_path[] = { "res1", NULL };
 COAP_RESOURCE_DEFINE(resource_1, service_A, {
 	.path = resource_1_path,
+	.get = coap_ping_get,
 	.post = coap_method1,
 });
 
@@ -83,6 +88,35 @@ COAP_RESOURCE_DEFINE(resource_4, service_C, {
 	.get = coap_method1,
 });
 
+/* Replies to a GET with a piggybacked 2.05 response. */
+static int coap_ping_get(struct coap_resource *resource, struct coap_packet *request,
+			 struct net_sockaddr *addr, net_socklen_t addr_len)
+{
+	uint8_t data[32];
+	uint8_t token[COAP_TOKEN_MAX_LEN];
+	uint8_t tkl = coap_header_get_token(request, token);
+	struct coap_packet response;
+	int ret;
+
+	ret = coap_packet_init(&response, data, sizeof(data), COAP_VERSION_1, COAP_TYPE_ACK,
+			       tkl, token, COAP_RESPONSE_CODE_CONTENT,
+			       coap_header_get_id(request));
+	if (ret < 0) {
+		return ret;
+	}
+
+	return coap_resource_send(resource, &response, addr, addr_len, NULL);
+}
+
+static const uint16_t service_D_port = 5700;
+COAP_SERVICE_DEFINE(service_D, "127.0.0.1", &service_D_port, COAP_SERVICE_AUTOSTART);
+
+static const char * const resource_ping_path[] = { "ping", NULL };
+COAP_RESOURCE_DEFINE(resource_ping, service_D, {
+	.path = resource_ping_path,
+	.get = coap_ping_get,
+});
+
 ZTEST(coap_service, test_COAP_SERVICE_DEFINE)
 {
 	zassert_ok(strcmp(service_A.host, "a.service.com"));
@@ -116,7 +150,7 @@ ZTEST(coap_service, test_COAP_SERVICE_COUNT)
 
 	n_svc = 4273;
 	COAP_SERVICE_COUNT(&n_svc);
-	zassert_equal(n_svc, 3);
+	zassert_equal(n_svc, 4);
 }
 
 ZTEST(coap_service, test_COAP_SERVICE_RESOURCE_COUNT)
@@ -124,6 +158,7 @@ ZTEST(coap_service, test_COAP_SERVICE_RESOURCE_COUNT)
 	zassert_equal(COAP_SERVICE_RESOURCE_COUNT(&service_A), 2);
 	zassert_equal(COAP_SERVICE_RESOURCE_COUNT(&service_B), 2);
 	zassert_equal(COAP_SERVICE_RESOURCE_COUNT(&service_C), 1);
+	zassert_equal(COAP_SERVICE_RESOURCE_COUNT(&service_D), 1);
 }
 
 ZTEST(coap_service, test_COAP_SERVICE_HAS_RESOURCE)
@@ -148,6 +183,7 @@ ZTEST(coap_service, test_COAP_SERVICE_FOREACH)
 	size_t have_service_A = 0;
 	size_t have_service_B = 0;
 	size_t have_service_C = 0;
+	size_t have_service_D = 0;
 
 	COAP_SERVICE_FOREACH(svc) {
 		if (svc == &service_A) {
@@ -159,17 +195,20 @@ ZTEST(coap_service, test_COAP_SERVICE_FOREACH)
 		} else if (svc == &service_C) {
 			have_service_C = 1;
 			zassert_equal(svc->flags & COAP_SERVICE_AUTOSTART, 0);
+		} else if (svc == &service_D) {
+			have_service_D = 1;
+			zassert_equal(svc->flags & COAP_SERVICE_AUTOSTART, COAP_SERVICE_AUTOSTART);
 		} else {
 			zassert_unreachable("svc (%p) not equal to &service_A (%p), &service_B "
-					    "(%p), or &service_C (%p)",
-					    svc, &service_A, &service_B, &service_C);
+					    "(%p), &service_C (%p), or &service_D (%p)",
+					    svc, &service_A, &service_B, &service_C, &service_D);
 		}
 
 		n_svc++;
 	}
 
-	zassert_equal(n_svc, 3);
-	zassert_equal(have_service_A + have_service_B + have_service_C, n_svc);
+	zassert_equal(n_svc, 4);
+	zassert_equal(have_service_A + have_service_B + have_service_C + have_service_D, n_svc);
 }
 
 ZTEST(coap_service, test_COAP_RESOURCE_FOREACH)
@@ -389,5 +428,214 @@ ZTEST(coap_service, test_retransmit_send_failure_no_assert)
 
 	zassert_ok(net_if_up(iface));
 }
+
+/* An observer is keyed by its endpoint and its token, and an empty token is
+ * a token like any other: a client that registers with one has to be
+ * notified, and has to be able to deregister again. RFC 7641 section 4.1.
+ */
+ZTEST(coap_service, test_observe_with_empty_token)
+{
+	struct net_sockaddr_in6 peer = {
+		.sin6_family = NET_AF_INET6,
+		.sin6_port = net_htons(5683),
+	};
+	struct coap_packet request;
+	uint8_t buf[64];
+
+	zassert_equal(zsock_inet_pton(NET_AF_INET6, "::1", &peer.sin6_addr), 1);
+
+	/* A GET with the Observe option set to 0 and no token registers. */
+	zassert_ok(coap_packet_init(&request, buf, sizeof(buf), COAP_VERSION_1, COAP_TYPE_CON,
+				    0, NULL, COAP_METHOD_GET, coap_next_id()));
+	zassert_ok(coap_append_option_int(&request, COAP_OPTION_OBSERVE, 0));
+
+	zassert_equal(coap_resource_parse_observe(&resource_0, &request,
+						  (struct net_sockaddr *)&peer),
+		      0, "an observer with an empty token was not registered");
+
+	/* The same again is a refresh, not a second observer. */
+	zassert_equal(coap_resource_parse_observe(&resource_0, &request,
+						  (struct net_sockaddr *)&peer),
+		      0, "a refresh with an empty token was not accepted");
+
+	/* The Observe option set to 1 deregisters that same observer. */
+	zassert_ok(coap_packet_init(&request, buf, sizeof(buf), COAP_VERSION_1, COAP_TYPE_CON,
+				    0, NULL, COAP_METHOD_GET, coap_next_id()));
+	zassert_ok(coap_append_option_int(&request, COAP_OPTION_OBSERVE, 1));
+
+	zassert_equal(coap_resource_parse_observe(&resource_0, &request,
+						  (struct net_sockaddr *)&peer),
+		      1, "the observer with an empty token was not removed");
+
+	zassert_equal(coap_resource_parse_observe(&resource_0, &request,
+						  (struct net_sockaddr *)&peer),
+		      -ENOENT, "a removed observer was found again");
+}
+
+/* A reply to an IPv4 request is sent with an IP_PKTINFO control message, which
+ * is smaller than the control buffer the server reserves for IPV6_PKTINFO.
+ * On 64-bit targets the server thread used to spin forever in the stack on the
+ * unused tail of that buffer and never answered.
+ */
+ZTEST(coap_service, test_ipv4_request_gets_reply)
+{
+	struct net_sockaddr_in dst = {
+		.sin_family = NET_AF_INET,
+		.sin_port = net_htons(5700),
+	};
+	struct zsock_pollfd pfd;
+	struct coap_packet request;
+	uint8_t buf[64];
+	uint8_t rsp[64];
+	int sock;
+	ssize_t len;
+
+	zassert_equal(zsock_inet_pton(NET_AF_INET, "127.0.0.1", &dst.sin_addr), 1);
+
+	for (int i = 0; i < 100 && coap_service_is_running(&service_D) != 1; i++) {
+		k_sleep(K_MSEC(10));
+	}
+	zassert_equal(coap_service_is_running(&service_D), 1);
+
+	zassert_ok(coap_packet_init(&request, buf, sizeof(buf), COAP_VERSION_1, COAP_TYPE_CON,
+				    0, NULL, COAP_METHOD_GET, coap_next_id()));
+	zassert_ok(coap_packet_append_option(&request, COAP_OPTION_URI_PATH, "ping", 4));
+
+	sock = zsock_socket(NET_AF_INET, NET_SOCK_DGRAM, NET_IPPROTO_UDP);
+	zassert_true(sock >= 0);
+
+	len = zsock_sendto(sock, request.data, request.offset, 0,
+			   (struct net_sockaddr *)&dst, sizeof(dst));
+	zassert_equal(len, request.offset);
+
+	pfd.fd = sock;
+	pfd.events = ZSOCK_POLLIN;
+	zassert_equal(zsock_poll(&pfd, 1, 1000), 1, "no reply to an IPv4 request");
+
+	len = zsock_recv(sock, rsp, sizeof(rsp), 0);
+	zassert_true(len >= 4, "short reply");
+	zassert_equal(rsp[1], COAP_RESPONSE_CODE_CONTENT);
+
+	zsock_close(sock);
+}
+
+#ifdef CONFIG_NET_SOCKETS_ENABLE_DTLS
+#define SERVICE_WAIT_TRIES 100U
+#define SERVICE_WAIT_MS 10U
+#define PING_REPLY_TIMEOUT_MS 1000U
+
+static const uint8_t service_C_psk[] = { 0x01, 0x02, 0x03, 0x04 };
+static const char service_C_psk_id[] = "coap_server_test";
+
+static void wait_for_service(const struct coap_service *service, int running)
+{
+	for (unsigned int i = 0U;
+	     (i < SERVICE_WAIT_TRIES) && (coap_service_is_running(service) != running); i++) {
+		(void)k_sleep(K_MSEC(SERVICE_WAIT_MS));
+	}
+}
+
+static bool ping_service_A(int sock, int timeout_ms)
+{
+	struct net_sockaddr_in6 dst = {
+		.sin6_family = NET_AF_INET6,
+		.sin6_port = net_htons(4242),
+	};
+	struct zsock_pollfd pfd = {
+		.fd = sock,
+		.events = ZSOCK_POLLIN,
+	};
+	struct coap_packet request;
+	uint8_t buf[64];
+	uint8_t rsp[64];
+	ssize_t len;
+
+	if (zsock_inet_pton(NET_AF_INET6, "::1", &dst.sin6_addr) != 1) {
+		return false;
+	}
+
+	if (coap_packet_init(&request, buf, sizeof(buf), COAP_VERSION_1, COAP_TYPE_CON, 0, NULL,
+			     COAP_METHOD_GET, coap_next_id()) != 0) {
+		return false;
+	}
+
+	if (coap_packet_append_option(&request, COAP_OPTION_URI_PATH, "res1", 4) != 0) {
+		return false;
+	}
+
+	if (zsock_sendto(sock, request.data, request.offset, 0, (struct net_sockaddr *)&dst,
+			 sizeof(dst)) != request.offset) {
+		return false;
+	}
+
+	if (zsock_poll(&pfd, 1, timeout_ms) != 1) {
+		return false;
+	}
+
+	len = zsock_recv(sock, rsp, sizeof(rsp), 0);
+	if (len < 4) {
+		return false;
+	}
+
+	return rsp[1] == COAP_RESPONSE_CODE_CONTENT;
+}
+
+ZTEST(coap_service, test_dtls_service_in_full_poll_set)
+{
+	struct net_if *iface = net_if_get_default();
+	struct net_in_addr service_C_addr;
+	bool addr_added;
+	bool replied = false;
+	int psk_ret;
+	int psk_id_ret;
+	int stop_D_ret;
+	int start_ret;
+	int stop_ret;
+	int restart_ret;
+	int sock;
+
+	zassert_equal(zsock_inet_pton(NET_AF_INET, "192.168.1.1", &service_C_addr), 1);
+	addr_added = net_if_ipv4_addr_add(iface, &service_C_addr, NET_ADDR_MANUAL, 0) != NULL;
+	psk_ret = tls_credential_add(sec_tag_list[0], TLS_CREDENTIAL_PSK, service_C_psk,
+				     sizeof(service_C_psk));
+	psk_id_ret = tls_credential_add(sec_tag_list[0], TLS_CREDENTIAL_PSK_ID, service_C_psk_id,
+					strlen(service_C_psk_id));
+
+	sock = zsock_socket(NET_AF_INET6, NET_SOCK_DGRAM, NET_IPPROTO_UDP);
+
+	wait_for_service(&service_A, 1);
+	wait_for_service(&service_D, 1);
+	stop_D_ret = coap_service_stop(&service_D);
+	start_ret = coap_service_start(&service_C);
+	wait_for_service(&service_C, 1);
+	if (sock >= 0) {
+		replied = ping_service_A(sock, PING_REPLY_TIMEOUT_MS);
+	}
+
+	stop_ret = coap_service_stop(&service_C);
+
+	if (sock >= 0) {
+		(void)zsock_close(sock);
+	}
+
+	restart_ret = coap_service_start(&service_D);
+	if (addr_added) {
+		(void)net_if_ipv4_addr_rm(iface, &service_C_addr);
+	}
+
+	(void)tls_credential_delete(sec_tag_list[0], TLS_CREDENTIAL_PSK_ID);
+	(void)tls_credential_delete(sec_tag_list[0], TLS_CREDENTIAL_PSK);
+
+	zexpect_true(addr_added, "adding the address of service_C failed");
+	zexpect_ok(psk_ret);
+	zexpect_ok(psk_id_ret);
+	zexpect_true(sock >= 0, "socket() failed");
+	zexpect_ok(stop_D_ret);
+	zexpect_ok(start_ret);
+	zexpect_true(replied, "the plain service beside a DTLS service did not reply");
+	zexpect_ok(stop_ret);
+	zexpect_ok(restart_ret);
+}
+#endif /* CONFIG_NET_SOCKETS_ENABLE_DTLS */
 
 ZTEST_SUITE(coap_service, NULL, NULL, NULL, NULL, NULL);

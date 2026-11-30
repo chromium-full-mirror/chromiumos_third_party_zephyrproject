@@ -8,6 +8,7 @@
 #include <zephyr/pm/pm.h>
 #include <soc.h>
 #include <stm32_bitops.h>
+#include <stm32_common.h>
 #include <zephyr/init.h>
 #include <zephyr/arch/common/pm_s2ram.h>
 #include <zephyr/drivers/timer/system_timer.h>
@@ -27,10 +28,17 @@
 
 #include <zephyr/logging/log.h>
 
-#if defined(CONFIG_PM) && (defined(CONFIG_BT) || defined(CONFIG_IEEE802154))
+#if (defined(CONFIG_BT_STM32WBA) || defined(CONFIG_IEEE802154_STM32WBA))
+#define RADIO_LL_ACTIVE
+#else
+#undef RADIO_LL_ACTIVE
+#endif
+
+#if defined(RADIO_LL_ACTIVE)
 #include <zephyr/pm/policy.h>
 #include <os_wrapper.h>
 #include <ll_sys.h>
+#include <app_conf.h>
 #endif
 
 LOG_MODULE_DECLARE(soc, CONFIG_SOC_LOG_LEVEL);
@@ -41,6 +49,20 @@ LOG_MODULE_DECLARE(soc, CONFIG_SOC_LOG_LEVEL);
 #define RETAINED_SRAM12	DT_CHOSEN(zephyr_sram)
 #define RETAINED_SRAM12_START	(DT_REG_ADDR(RETAINED_SRAM12))
 #define RETAINED_SRAM12_END	(RETAINED_SRAM12_START + DT_REG_SIZE(RETAINED_SRAM12))
+
+/* Retained S2RAM context region (from DTS) */
+#if DT_NODE_HAS_COMPAT_STATUS(DT_NODELABEL(pm_s2ram), zephyr_memory_region, okay)
+#define RETAINED_PM_S2RAM	DT_NODELABEL(pm_s2ram)
+#define RETAINED_PM_S2RAM_START	(DT_REG_ADDR(RETAINED_PM_S2RAM))
+#define RETAINED_PM_S2RAM_END	(RETAINED_PM_S2RAM_START + DT_REG_SIZE(RETAINED_PM_S2RAM))
+#else /* DT_NODE_HAS_COMPAT_STATUS(DT_NODELABEL(pm_s2ram), zephyr_memory_region, okay) */
+/*
+ * If S2RAM context region is not provided, use dummy values.
+ * Zero is chosen on purpose: it is not a valid SRAM address.
+ */
+#define RETAINED_PM_S2RAM_START	0
+#define RETAINED_PM_S2RAM_END	0
+#endif /* DT_NODE_HAS_COMPAT_STATUS(DT_NODELABEL(pm_s2ram), zephyr_memory_region, okay) */
 
 /* Hardware information */
 #if defined(__ARM_FEATURE_CMSE) && (__ARM_FEATURE_CMSE == 3U)
@@ -62,6 +84,21 @@ LOG_MODULE_DECLARE(soc, CONFIG_SOC_LOG_LEVEL);
 #define RANGES_OVERLAP(i1s, i1e, i2s, i2e)					\
 	(((i1e) > (i2s)) && ((i1s) < (i2e)))
 
+/*
+ * @param ois Start of the common overlap interval (inclusive)
+ * @param oie End of the common overlap interval (exclusive)
+ * @param i1s Start of interval 1 (inclusive)
+ * @param i1e End of interval 1 (exclusive)
+ * @param i2s Start of interval 2 (inclusive)
+ * @param i2e End of interval 2 (exclusive)
+ *
+ * Evaluates as true if there is an overlap between
+ * intervals [ois, oie) and [i1s, i1e) or an overlap
+ * between [ois, oie) and [i2s, i2e).
+ */
+#define RANGES_OVERLAP_2(ois, oie, i1s, i1e, i2s, i2e)				\
+	(RANGES_OVERLAP(ois, oie, i1s, i1e) || RANGES_OVERLAP(ois, oie, i2s, i2e))
+
 #if !defined(PWR_STOP2_SUPPORT) || defined(PWR_STOP3_SUPPORT) /* STM32WBA5x or STM32WBA2x */
 /* No page granularity on STM32WBA5x and STM32WBA2x */
 #define SRAM1_RETENTION_MASK LL_PWR_SRAM1_SB_FULL_RETENTION
@@ -73,9 +110,11 @@ LOG_MODULE_DECLARE(soc, CONFIG_SOC_LOG_LEVEL);
  * region, false otherwise.
  */
 #define SRAM1_PAGE_USED(pgn)							\
-	RANGES_OVERLAP(RETAINED_SRAM12_START, RETAINED_SRAM12_END,		\
+	RANGES_OVERLAP_2(							\
 		BASE(SRAM1) + (((pgn) - 1) * SRAM1_PAGE_SIZE),			\
-		BASE(SRAM1) + ((pgn) * SRAM1_PAGE_SIZE))
+		BASE(SRAM1) + ((pgn) * SRAM1_PAGE_SIZE),			\
+		RETAINED_SRAM12_START, RETAINED_SRAM12_END,			\
+		RETAINED_PM_S2RAM_START, RETAINED_PM_S2RAM_END)
 
 #define SRAM1_PAGE_RETAIN_MASK(pgn, msknum)					\
 	(SRAM1_PAGE_USED(pgn) ?	CONCAT(LL_PWR_SRAM1_SB_PAGE, msknum, _RETENTION) : 0)
@@ -93,72 +132,56 @@ BUILD_ASSERT(SRAM1_RETENTION_MASK != 0U,
 	"Retained SRAM1/2 region does not contain any SRAM1 page!");
 #endif /* !defined(PWR_STOP2_SUPPORT) || defined(PWR_STOP3_SUPPORT) */
 
-#define RETAINED_SRAM12_OVERLAPS_SRAM2                                 \
-		(RANGES_OVERLAP(RETAINED_SRAM12_START,                 \
-				RETAINED_SRAM12_END,                   \
-				BASE(SRAM2),                           \
-				BASE(SRAM2) + SRAM2_SIZE))
+#define SHOULD_RETAIN_SRAM2							\
+	(RANGES_OVERLAP_2(BASE(SRAM2), BASE(SRAM2) + SRAM2_SIZE,		\
+		RETAINED_SRAM12_START, RETAINED_SRAM12_END,			\
+		RETAINED_PM_S2RAM_START, RETAINED_PM_S2RAM_END))
 #endif /* CONFIG_PM_S2RAM */
 
 
 #define HSE_ON (stm32_reg_read_bits(&RCC->CR, RCC_CR_HSEON) == RCC_CR_HSEON)
+
+/* Number of 32-bit words needed for ISER/IPR depending on IRQ count */
+#define NVIC_ISER_COUNT ((CONFIG_NUM_IRQS + 31) / 32)
+#define NVIC_IPR_COUNT  (CONFIG_NUM_IRQS)
+
+struct nvic_context {
+	uint32_t iser[NVIC_ISER_COUNT];
+	uint8_t ipr[NVIC_IPR_COUNT];
+};
 
 static uint32_t ram_waitstates_backup;
 static uint32_t flash_latency_backup;
 
 #if defined(CONFIG_PM_S2RAM)
 /* set to true if standby mode has been effectively entered */
-bool standby_entered;
+static bool standby_entered;
 static struct fpu_ctx_full fpu_state;
 static struct scb_context scb_state;
+static struct nvic_context nvic_state;
 #if defined(CONFIG_ARM_MPU)
 static struct z_mpu_context_retained mpu_state;
 #endif
 #endif
 
+#if defined(RADIO_LL_ACTIVE)
+static uint32_t radio_wkup_us;
+#endif
+
 static int enter_low_power_mode(void)
 {
-	uint32_t basepri;
+	unsigned int key;
 
 	LL_LPM_EnableDeepSleep();
 
 	while (LL_PWR_IsActiveFlag_ACTVOS() == 0) {
 	}
 
-	/*
-	 * Prevent spurious entry in low-power state if any
-	 * interrupt is currently pending. The WFI instruction
-	 * will not enter low-power state if an interrupt with
-	 * higher priority than BASEPRI is pending, regardless
-	 * of the value of PRIMASK.
-	 *
-	 * When this function executes, Zephyr's arch_irq_lock() has
-	 * configured BASEPRI to mask interrupts. Set PRIMASK to keep
-	 * interrupts masked then lower BASEPRI to 0, after saving its
-	 * current value, so that any pending interrupt is seen by WFI
-	 * and inhibits low-power state entry.
-	 */
-	__disable_irq();
-	basepri = __get_BASEPRI();
-	__set_BASEPRI(0);
-	__ISB();
-	__DSB();
-
+	key = arch_pm_state_set_prepare();
 	/* Attempt entry in low-power state */
 	__WFI();
 
-	/*
-	 * If entry in STOP mode was attempted, execution
-	 * resumes here regardless of success or failure.
-	 * If entry in STANDBY mode was attempted, execution
-	 * will reach this point only if entry in low-power
-	 * state did not occur. Restore BASEPRI and clear
-	 * PRIMASK then return an error to indicate that
-	 * entry in STANDBY mode failed (return value of
-	 * this function is ignored for STOP mode entry).
-	 */
-	__set_BASEPRI(basepri);
-	__enable_irq();
+	arch_pm_state_set_finish(key);
 
 	/* Disable SLEEPDEEP at Cortex-M level */
 	LL_LPM_EnableSleep();
@@ -167,6 +190,36 @@ static int enter_low_power_mode(void)
 }
 
 #if defined(CONFIG_PM_S2RAM)
+
+static void nvic_save_context(void)
+{
+	/* 1. Save Peripheral Interrupt Priorities (IPR) */
+	for (int i = 0; i < NVIC_IPR_COUNT; i++) {
+		nvic_state.ipr[i] = NVIC->IPR[i];
+	}
+
+	/* 2. Save active interrupt enables */
+	for (int i = 0; i < NVIC_ISER_COUNT; i++) {
+		nvic_state.iser[i] = NVIC->ISER[i];
+	}
+}
+
+static void nvic_restore_context(void)
+{
+	/* 1. Restore Peripheral Interrupt Priorities (IPR) */
+	for (int i = 0; i < NVIC_IPR_COUNT; i++) {
+		NVIC->IPR[i] = nvic_state.ipr[i];
+	}
+
+	/* 2. Restore Active Interrupt Enables (ISER) */
+	for (int i = 0; i < NVIC_ISER_COUNT; i++) {
+		NVIC->ISER[i] = nvic_state.iser[i];
+	}
+
+	__DSB();
+	__ISB();
+}
+
 static void set_mode_suspend_to_ram_enter(void)
 {
 	/* Enable RTC wakeup
@@ -185,12 +238,13 @@ static void set_mode_suspend_to_ram_enter(void)
 	/* Select standby mode */
 	LL_PWR_SetPowerMode(LL_PWR_MODE_STANDBY);
 
-	/* Save FPU, SCB and MPU states */
+	/* Save NVIC, FPU, SCB and MPU states */
 	z_arm_save_fp_context(&fpu_state);
 	z_arm_save_scb_context(&scb_state);
 #if defined(CONFIG_ARM_MPU)
 	z_arm_save_mpu_context(&mpu_state);
 #endif /* CONFIG_ARM_MPU */
+	nvic_save_context();
 
 	standby_entered = true;
 	/* Save context and enter Standby mode */
@@ -205,7 +259,10 @@ static void set_mode_suspend_to_ram_enter(void)
 
 static void set_mode_suspend_to_ram_exit(void)
 {
-	/* Save MPU, SCB and FPU states */
+	/* Restore NVIC, MPU, SCB and FPU states */
+	if (standby_entered) {
+		nvic_restore_context();
+	}
 #if defined(CONFIG_ARM_MPU)
 	z_arm_restore_mpu_context(&mpu_state);
 #endif /* CONFIG_ARM_MPU */
@@ -225,6 +282,30 @@ static void set_mode_suspend_to_ram_exit(void)
 	stm32wba_init();
 	stm32_power_init();
 }
+#if defined(RADIO_LL_ACTIVE)
+
+void stm32wba_radio_pm_resume(void)
+{
+	if (ll_sys_dp_slp_exit() != LL_SYS_OK) {
+		LOG_ERR("Failed to exit low-power sleep mode");
+	}
+}
+
+void stm32wba_radio_pm_suspend(void)
+{
+	/* Check if radio is already suspended */
+	if (ll_sys_dp_slp_get_state() == LL_SYS_DP_SLP_DISABLED) {
+		const struct pm_state_info *pm_state = pm_state_next_get(_current_cpu->id);
+
+		if (pm_state->state == PM_STATE_SUSPEND_TO_RAM) {
+			if (radio_wkup_us > 0) {
+				(void)ll_sys_dp_slp_enter(radio_wkup_us);
+			}
+		}
+	}
+}
+#endif
+
 #endif
 
 /*
@@ -341,6 +422,19 @@ void pm_state_exit_post_ops(enum pm_state state, uint8_t substate_id)
 {
 #if defined(CONFIG_PM_S2RAM)
 	if (state == PM_STATE_SUSPEND_TO_RAM) {
+#if defined(CONFIG_STM32_WKUP_PINS) && defined(CONFIG_GPIO_STM32)
+		if (standby_entered) {
+			/*
+			 * Trigger GPIO interrupts corresponding to wake-up events.
+			 *
+			 * Only do so if we did enter Standby mode and cut off power
+			 * to the GPIO controllers; otherwise, they remain active
+			 * and trigger their own interrupt line if an event occurs.
+			 */
+			stm32_pwrc_dispatch_wakeup_gpio_irqs();
+		}
+#endif /* CONFIG_STM32_WKUP_PINS && CONFIG_GPIO_STM32 */
+
 		/*
 		 * The full post-standby re-initialization sequence has been
 		 * done, this flag can be cleaned.
@@ -348,13 +442,6 @@ void pm_state_exit_post_ops(enum pm_state state, uint8_t substate_id)
 		standby_entered = false;
 	}
 #endif
-
-	/*
-	 * System is now in active mode.
-	 * Reenable interrupts which were disabled
-	 * when OS started idling code.
-	 */
-	irq_unlock(0);
 }
 
 #ifdef CONFIG_PM_CUSTOM_TICKS_HOOK
@@ -367,10 +454,14 @@ int64_t pm_policy_next_custom_ticks(void)
 	} else {
 		uint64_t next_radio_evt_us = os_timer_get_earliest_time();
 
-		if (next_radio_evt_us == LL_DP_SLP_NO_WAKEUP) {
+		if (next_radio_evt_us >= LL_DP_SLP_NO_WAKEUP) {
 			ret = -1LL; /* No radio event pending */
+			radio_wkup_us = LL_DP_SLP_NO_WAKEUP;
 		} else {
 			ret = k_us_to_ticks_floor64(next_radio_evt_us);
+			radio_wkup_us = (next_radio_evt_us > CFG_LPM_STDBY_WAKEUP_TIME) ?
+				next_radio_evt_us - CFG_LPM_STDBY_WAKEUP_TIME :
+				UINT32_C(0);
 		}
 	}
 	return ret;
@@ -398,7 +489,7 @@ void stm32_power_init(void)
 	/* Retain only the required SRAM1 pages */
 	LL_PWR_SetSRAM1SBRetention(SRAM1_RETENTION_MASK);
 
-	if (DT_PROP(PWRC_NODE, retain_sram2) || RETAINED_SRAM12_OVERLAPS_SRAM2) {
+	if (DT_PROP(PWRC_NODE, retain_sram2) || SHOULD_RETAIN_SRAM2) {
 		/* Retain SRAM2 if explicitly requested or used by Zephyr as system RAM */
 		LL_PWR_SetSRAM2SBRetention(LL_PWR_SRAM2_SB_FULL_RETENTION);
 	}

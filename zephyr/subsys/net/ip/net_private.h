@@ -10,12 +10,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#ifndef ZEPHYR_SUBSYS_NET_IP_NET_PRIVATE_H_
+#define ZEPHYR_SUBSYS_NET_IP_NET_PRIVATE_H_
+
 #include <errno.h>
 #include <zephyr/sys/printk.h>
+#include <zephyr/net/ethernet.h>
 #include <zephyr/net/net_context.h>
 #include <zephyr/net/net_pkt.h>
 #include <zephyr/net/icmp.h>
 #include <zephyr/net/net_core.h>
+#include <zephyr/kernel/dedicated_workq.h>
+
+/* The network stack submits its timers and deferred work with
+ * net_work_submit(), net_work_schedule() and net_work_reschedule(). They use
+ * a dedicated networking work queue if CONFIG_NET_DEDICATED_WORKQUEUE is
+ * enabled and the system work queue otherwise.
+ */
+K_DEDICATED_WORK_QUEUE_DECLARE(net, NET);
 
 #ifdef CONFIG_NET_MGMT_EVENT_INFO
 
@@ -78,6 +90,9 @@ extern enum net_verdict net_icmp_call_ipv6_handlers(struct net_pkt *pkt,
 
 extern struct net_if *net_ipip_get_virtual_interface(struct net_if *input_iface);
 
+/* True in a net_mgmt event callback or on the work queue delivering net_mgmt events */
+extern bool net_mgmt_is_event_context(void);
+
 #if defined(CONFIG_NET_STATISTICS_VIA_PROMETHEUS)
 extern void net_stats_prometheus_init(struct net_if *iface);
 #else
@@ -94,6 +109,12 @@ static inline void socket_service_init(void) { }
 #endif
 
 #if defined(CONFIG_NET_NATIVE) || defined(CONFIG_NET_OFFLOAD)
+extern void net_pkt_init(void);
+#else
+static inline void net_pkt_init(void) { }
+#endif
+
+#if defined(CONFIG_NET_CONTEXT)
 extern const char *net_context_state(struct net_context *context);
 extern bool net_context_is_reuseaddr_set(struct net_context *context);
 extern bool net_context_is_reuseport_set(struct net_context *context);
@@ -101,12 +122,10 @@ extern bool net_context_is_v6only_set(struct net_context *context);
 extern bool net_context_is_recv_pktinfo_set(struct net_context *context);
 extern bool net_context_is_recv_hoplimit_set(struct net_context *context);
 extern bool net_context_is_timestamping_set(struct net_context *context);
-extern void net_pkt_init(void);
 int net_context_get_local_addr(struct net_context *context,
 			       struct net_sockaddr *addr,
 			       net_socklen_t *addrlen);
 #else
-static inline void net_pkt_init(void) { }
 static inline const char *net_context_state(struct net_context *context)
 {
 	ARG_UNUSED(context);
@@ -121,6 +140,11 @@ static inline bool net_context_is_reuseport_set(struct net_context *context)
 {
 	ARG_UNUSED(context);
 	return false;
+}
+static inline bool net_context_is_v6only_set(struct net_context *context)
+{
+	ARG_UNUSED(context);
+	return !IS_ENABLED(CONFIG_NET_IPV4_MAPPING_TO_IPV6);
 }
 static inline bool net_context_is_recv_pktinfo_set(struct net_context *context)
 {
@@ -489,3 +513,5 @@ static inline void net_ipv6_mld_send_leave(struct net_if *iface __unused,
 {
 }
 #endif /* CONFIG_NET_IPV6_MLD */
+
+#endif /* ZEPHYR_SUBSYS_NET_IP_NET_PRIVATE_H_ */

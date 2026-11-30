@@ -21,6 +21,7 @@ FUNC_NORETURN void z_irq_spurious(const void *unused)
 	z_openrisc_fatal_error(K_ERR_SPURIOUS_IRQ, NULL);
 }
 
+#if defined(CONFIG_GEN_SW_ISR_TABLE)
 static ALWAYS_INLINE void enter_irq(unsigned int irq)
 {
 	if (IS_ENABLED(CONFIG_TRACING_ISR)) {
@@ -35,29 +36,38 @@ static ALWAYS_INLINE void enter_irq(unsigned int irq)
 		sys_trace_isr_exit();
 	}
 }
+#endif
 
 void z_openrisc_enter_irq(unsigned int irq)
 {
+#if defined(CONFIG_GEN_SW_ISR_TABLE)
 	enter_irq(irq);
+#else
+	ARG_UNUSED(irq);
+	z_irq_spurious(NULL);
+#endif
 }
 
 void z_openrisc_handle_irqs(void)
 {
-	uint32_t picsr;
+#if defined(CONFIG_GEN_SW_ISR_TABLE)
+	if (IS_ENABLED(CONFIG_OPENRISC_SOC_IRQ_DISPATCH)) {
+		z_soc_irq_dispatch();
+	} else {
+		uint32_t picsr;
 
-	/* Iteratively process every interrupt flag */
-	while ((picsr = openrisc_read_spr(SPR_PICSR))) {
-		const unsigned int irq = find_lsb_set(picsr) - 1;
-
-		/* Clear interrupt flag */
-		openrisc_write_spr(SPR_PICSR, picsr & ~(1 << irq));
-
-		enter_irq(irq);
+		/* Iteratively process every interrupt flag */
+		while ((picsr = openrisc_read_spr(SPR_PICSR))) {
+			enter_irq(find_lsb_set(picsr) - 1);
+		}
 	}
 
 	if (IS_ENABLED(CONFIG_STACK_SENTINEL)) {
 		z_check_stack_sentinel();
 	}
+#else
+	z_irq_spurious(NULL);
+#endif
 }
 
 #ifdef CONFIG_DYNAMIC_INTERRUPTS

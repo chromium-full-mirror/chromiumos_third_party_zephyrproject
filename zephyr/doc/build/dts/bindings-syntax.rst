@@ -1,3 +1,6 @@
+.. SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
+.. Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+
 .. _dt-bindings-file-syntax:
 
 Devicetree bindings syntax
@@ -184,6 +187,15 @@ vendor. In these cases, there is no vendor prefix. One example is the
 :dtcompatible:`gpio-leds` compatible which is commonly used to describe board
 LEDs connected to GPIOs.
 
+.. note::
+
+    The ``compatible`` key should not be used inside a ``child-binding``.
+
+    To enforce a specific value as the ``compatible`` of a node's children,
+    use the :ref:`const key <dt-bindings-properties>` on the ``compatible``
+    *property* in the ``child-binding`` and describe the properties of that
+    compatible in a distinct binding file instead.
+
 .. _dt-bindings-properties:
 
 Properties
@@ -232,17 +244,17 @@ Property entries in ``properties:`` are written in this syntax:
 
    <property name>:
      required: <true | false>
-     type: <string | int | boolean | array | uint8-array | string-array |
-            phandle | phandles | phandle-array | path | compound>
-     deprecated: <true | false>
-     default: <default>
-     description: <description of the property>
-     enum:
-       - <item1>
-       - <item2>
-       ...
-       - <itemN>
-     const: <string | int | array | uint8-array | string-array>
+     type: <string | int | var-uint64 | boolean | array | uint8-array | string-array |
+             phandle | phandles | phandle-array | path | compound>
+      deprecated: <true | false>
+      default: <default>
+      description: <description of the property>
+      enum:
+        - <item1>
+        - <item2>
+        ...
+        - <itemN>
+      const: <string | int | var-uint64 | array | uint8-array | string-array>
      min: <int>
      max: <int>
      min-len: <int>
@@ -354,6 +366,15 @@ about the ``phandle*`` type properties.
    * - ``int``
      - exactly one 32-bit value (cell)
      - ``current-speed = <115200>;``
+
+   * - ``var-uint64``
+     - a variable-length unsigned integer of up to 64 bits; multiple properties
+       in the Devicetree Specification have this shape. Encoded as 1 cell
+       (32-bit) or 2 cells (64-bit, high word first).
+       For example, ``<0xABCD1234>`` represents the value ``0xABCD1234``
+       (3,134,984,756 decimal), while ``<0x00000001 0x00000000>`` represents
+       ``0x100000000`` (4,294,967,296 decimal).
+     - ``clock-frequency = <100000000>;`` or ``clock-frequency = <1 0>;``
 
    * - ``boolean``
      - flags that don't take a value when true, and are absent if false

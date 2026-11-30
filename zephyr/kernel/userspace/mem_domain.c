@@ -59,9 +59,11 @@ static bool check_add_partition(struct k_mem_domain *domain,
 	}
 
 	/* Check that this partition doesn't overlap any existing ones already
-	 * in the domain
+	 * in the domain. Removing a partition leaves an unused slot, so used
+	 * slots may be located beyond num_partitions and all slots must be
+	 * checked.
 	 */
-	for (i = 0; i < domain->num_partitions; i++) {
+	for (i = 0; i < max_partitions; i++) {
 		struct k_mem_partition *dpart = &domain->partitions[i];
 
 		if (dpart->size == 0U) {
@@ -116,6 +118,22 @@ int k_mem_domain_init(struct k_mem_domain *domain, uint8_t num_parts,
 	sys_dlist_init(&domain->thread_mem_domain_list);
 #endif /* CONFIG_MEM_DOMAIN_HAS_THREAD_LIST */
 
+	/* Check the partitions before arch_mem_domain_init(), which may
+	 * allocate page tables and link the domain into an architecture
+	 * list that an error return here would leave behind.
+	 */
+	for (uint32_t i = 0U; i < num_parts; i++) {
+		CHECKIF(!check_add_partition(domain, parts[i])) {
+			LOG_ERR("invalid partition index %d (%p)",
+				i, parts[i]);
+			ret = -EINVAL;
+			goto unlock_out;
+		}
+
+		domain->partitions[i] = *parts[i];
+		domain->num_partitions++;
+	}
+
 #ifdef CONFIG_ARCH_MEM_DOMAIN_DATA
 	ret = arch_mem_domain_init(domain);
 
@@ -126,29 +144,17 @@ int k_mem_domain_init(struct k_mem_domain *domain, uint8_t num_parts,
 		goto unlock_out;
 	}
 #endif /* CONFIG_ARCH_MEM_DOMAIN_DATA */
-	if (num_parts != 0U) {
-		uint32_t i;
 
-		for (i = 0U; i < num_parts; i++) {
-			CHECKIF(!check_add_partition(domain, parts[i])) {
-				LOG_ERR("invalid partition index %d (%p)",
-					i, parts[i]);
-				ret = -EINVAL;
-				goto unlock_out;
-			}
-
-			domain->partitions[i] = *parts[i];
-			domain->num_partitions++;
 #ifdef CONFIG_ARCH_MEM_DOMAIN_SYNCHRONOUS_API
-			int ret2 = arch_mem_domain_partition_add(domain, i);
+	for (uint32_t i = 0U; i < num_parts; i++) {
+		int ret2 = arch_mem_domain_partition_add(domain, i);
 
-			ARG_UNUSED(ret2);
-			CHECKIF(ret2 != 0) {
-				ret = ret2;
-			}
-#endif /* CONFIG_ARCH_MEM_DOMAIN_SYNCHRONOUS_API */
+		ARG_UNUSED(ret2);
+		CHECKIF(ret2 != 0) {
+			ret = ret2;
 		}
 	}
+#endif /* CONFIG_ARCH_MEM_DOMAIN_SYNCHRONOUS_API */
 
 unlock_out:
 	k_spin_unlock(&z_mem_domain_lock, key);
@@ -348,13 +354,17 @@ static int remove_thread_locked(struct k_thread *thread)
 }
 
 /* Called from thread object initialization */
-void z_mem_domain_init_thread(struct k_thread *thread)
+void z_mem_domain_init_thread(struct k_thread *thread, struct k_thread *parent)
 {
 	int ret;
 	k_spinlock_key_t key = k_spin_lock(&z_mem_domain_lock);
 
-	/* New threads inherit memory domain configuration from parent */
-	ret = add_thread_locked(_current->mem_domain_info.mem_domain, thread);
+	/* New threads inherit memory domain configuration from parent. The
+	 * parent's domain is read with the lock held: read any earlier, the
+	 * parent could be moved to another domain and the one it was in
+	 * de-initialized before the new thread is added to it.
+	 */
+	ret = add_thread_locked(parent->mem_domain_info.mem_domain, thread);
 	__ASSERT_NO_MSG(ret == 0);
 	ARG_UNUSED(ret);
 
@@ -382,10 +392,28 @@ int k_mem_domain_add_thread(struct k_mem_domain *domain, k_tid_t thread)
 
 	key = k_spin_lock(&z_mem_domain_lock);
 	if (thread->mem_domain_info.mem_domain != domain) {
+		struct k_mem_domain *old_domain = thread->mem_domain_info.mem_domain;
+
 		ret = remove_thread_locked(thread);
 
 		if (ret == 0) {
 			ret = add_thread_locked(domain, thread);
+		}
+
+		if (ret != 0) {
+			/*
+			 * The architecture leaves a thread it could not move
+			 * configured for its old domain: keep it a member there.
+			 */
+#ifdef CONFIG_MEM_DOMAIN_HAS_THREAD_LIST
+			sys_dnode_t *node = &thread->mem_domain_info.thread_mem_domain_node;
+
+			if (sys_dnode_is_linked(node)) {
+				sys_dlist_remove(node);
+			}
+			sys_dlist_append(&old_domain->thread_mem_domain_list, node);
+#endif /* CONFIG_MEM_DOMAIN_HAS_THREAD_LIST */
+			thread->mem_domain_info.mem_domain = old_domain;
 		}
 	}
 	k_spin_unlock(&z_mem_domain_lock, key);

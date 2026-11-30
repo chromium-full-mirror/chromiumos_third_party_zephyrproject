@@ -6,6 +6,7 @@
 #include <zephyr/init.h>
 #include <zephyr/drivers/timer/system_timer.h>
 #include <zephyr/sys/clock.h>
+#include <zephyr/sys/sys_io.h>
 #include <zephyr/drivers/interrupt_controller/dw_ace.h>
 
 #include <cavs-idc.h>
@@ -41,7 +42,6 @@ BUILD_ASSERT(COMPARATOR_IDX >= 0 && COMPARATOR_IDX <= 1);
 
 #define DSPWCTCS_ADDR (SYSCON_REG_ADDR + ADSP_DSPWCTCS_OFFSET)
 #define DSPWCT0C_LO_ADDR (SYSCON_REG_ADDR + ADSP_DSPWCT0C_OFFSET)
-#define DSPWCT0C_HI_ADDR (SYSCON_REG_ADDR + ADSP_DSPWCT0C_OFFSET + 4)
 #define DSPWC_LO_ADDR (SYSCON_REG_ADDR + ADSP_DSPWC_OFFSET)
 #define DSPWC_HI_ADDR (SYSCON_REG_ADDR + ADSP_DSPWC_OFFSET + 4)
 
@@ -55,8 +55,7 @@ static void set_compare(uint64_t time)
 	sys_write32(sys_read32(DSPWCTCS_ADDR) & (~DSP_WCT_CS_TA(COMPARATOR_IDX)),
 			SYSCON_REG_ADDR + ADSP_DSPWCTCS_OFFSET);
 
-	sys_write32((uint32_t)time, DSPWCT0C_LO_ADDR);
-	sys_write32((uint32_t)(time >> 32), DSPWCT0C_HI_ADDR);
+	sys_write64(time, DSPWCT0C_LO_ADDR);
 
 	/* Arm the timer */
 	sys_write32(sys_read32(DSPWCTCS_ADDR) | (DSP_WCT_CS_TA(COMPARATOR_IDX)),
@@ -65,6 +64,12 @@ static void set_compare(uint64_t time)
 
 static uint64_t count(void)
 {
+#if defined(CONFIG_INTEL_ADSP_HIFI_64BIT_MMIO)
+	/* With HiFi instruction, it is possible to do 64-bit read
+	 * in one instruction instead of 2 32-bit reads.
+	 */
+	return sys_read64(DSPWC_LO_ADDR);
+#else
 	/* The count register is 64 bits, but we're a 32 bit CPU that
 	 * can only read four bytes at a time, so a bit of care is
 	 * needed to prevent racing against a wraparound of the low
@@ -79,6 +84,7 @@ static uint64_t count(void)
 		hi1 = sys_read32(DSPWC_HI_ADDR);
 	} while (hi0 != hi1);
 	return (((uint64_t)hi0) << 32) | lo;
+#endif /* CONFIG_INTEL_ADSP_HIFI_64BIT_MMIO */
 }
 
 static uint32_t count32(void)
@@ -166,6 +172,22 @@ static void irq_init(void)
 
 void smp_timer_init(void)
 {
+#if defined(CONFIG_ZTEST) && defined(CONFIG_SOC_SERIES_INTEL_ADSP_ACE)
+	/* Some tests are restricted to running on 1 CPU only.
+	 * These tests would hold other CPUs spinning with interrupts
+	 * disabled. As sys_clock_driver_init() is only called on
+	 * core #0, if core #0 is not the one running the tests and
+	 * simply spinning with interrupts locked, we would not be
+	 * getting any timer interrupts, resulting in hung tests.
+	 * So just for testing, we enable timer interrupt for all
+	 * cores.
+	 */
+	int cpu = arch_curr_cpu()->id;
+
+	ACE_DINT[cpu].ie[ACE_INTL_TTS] |= BIT(COMPARATOR_IDX + 1);
+
+	irq_enable(TIMER_IRQ);
+#endif /* CONFIG_ZTEST && CONFIG_SOC_SERIES_INTEL_ADSP_ACE */
 }
 
 static int sys_clock_driver_init(void)

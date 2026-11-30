@@ -140,7 +140,7 @@ __weak __ramfunc void clock_init(void)
 	/* Call function set_flexspi_clock() to set flexspi clock source to aux0_pll_clk in XIP. */
 	set_flexspi_clock(FLEXSPI, 2U, 2U);
 
-#if DT_NODE_HAS_COMPAT_STATUS(DT_NODELABEL(os_timer), nxp_os_timer, okay)
+#if DT_NODE_HAS_COMPAT_STATUS(DT_NODELABEL(ostimer0), nxp_os_timer, okay)
 	CLOCK_AttachClk(kLPOSC_to_OSTIMER_CLK);
 #endif
 
@@ -314,6 +314,8 @@ __weak __ramfunc void clock_init(void)
 	 * via CLOCK_DeinitTddrRefClk() in soc_early_init_hook()
 	 */
 	SYSCTL2->PLL_CTRL |= SYSCTL2_PLL_CTRL_TDDR_PDB_MASK;
+	/* The PHY needs its 50 MHz reference clock running before it is reset. */
+	CLOCK_EnableClock(kCLOCK_TddrMciEnetClk);
 	RESET_PeripheralReset(kENET_IPG_RST_SHIFT_RSTn);
 	RESET_PeripheralReset(kENET_IPG_S_RST_SHIFT_RSTn);
 #else

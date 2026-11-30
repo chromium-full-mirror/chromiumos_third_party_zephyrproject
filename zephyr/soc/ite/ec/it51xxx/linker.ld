@@ -272,7 +272,7 @@ SECTIONS
 		__ilm_ram_start = .;
 		. += __ilm_flash_end - __ilm_flash_start;
 		__ilm_ram_end = .;
-		/* Aligning 4k ensures ILM doesn't overwritte RAM. */
+		/* Aligning 4k ensures ILM doesn't overwrite RAM. */
 		. = ALIGN(0x1000);
 	} GROUP_LINK_IN(RAMABLE_REGION)
 
@@ -450,7 +450,9 @@ GROUP_START(DTCM)
 		__dtcm_data_end = .;
 	} GROUP_LINK_IN(DTCM AT> ROMABLE_REGION)
 
+	MPU_ALIGN(__dtcm_data_end - __dtcm_start);
 	__dtcm_end = .;
+	__dtcm_size = __dtcm_end - __dtcm_start;
 
 	__dtcm_data_load_start = LOADADDR(_DTCM_DATA_SECTION_NAME);
 

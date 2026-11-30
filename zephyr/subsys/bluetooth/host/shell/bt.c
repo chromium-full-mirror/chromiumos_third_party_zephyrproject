@@ -744,10 +744,7 @@ static void connected(struct bt_conn *conn, uint8_t err)
 	}
 
 	if (info.role == BT_CONN_ROLE_CENTRAL) {
-		if (default_conn != NULL) {
-			bt_conn_unref(default_conn);
-		}
-
+		bt_conn_drop(&default_conn);
 		default_conn = bt_conn_ref(conn);
 	} else if (info.role == BT_CONN_ROLE_PERIPHERAL) {
 		if (default_conn == NULL) {
@@ -1414,7 +1411,7 @@ static int cmd_hci_cmd(const struct shell *sh, size_t argc, char *argv[])
 		net_buf_add_mem(buf, hex_data, len);
 	}
 
-	err = bt_hci_cmd_send_sync(BT_OP(ogf, ocf), buf, &rsp);
+	err = bt_hci_cmd_send_sync(BT_OP(ogf, ocf), net_buf_take_plain(&buf), &rsp);
 	if (err) {
 		shell_error(sh, "HCI command failed (err %d)", err);
 		return err;
@@ -1726,7 +1723,7 @@ static int cmd_scan(const struct shell *sh, size_t argc, char *argv[])
 			break;
 		case WINDOW:
 			window = shell_strtoul(state->optarg, 0, &err);
-			if (interval > UINT16_MAX) {
+			if (window > UINT16_MAX) {
 				shell_error(sh, "Window value too large");
 				return -EINVAL;
 			}
@@ -2827,7 +2824,7 @@ static int cmd_per_adv_param(const struct shell *sh, size_t argc,
 
 	if (argc > 3) {
 		if (!strcmp(argv[3], "tx-power")) {
-			param.options = BT_LE_ADV_OPT_USE_TX_POWER;
+			param.options = BT_LE_PER_ADV_OPT_USE_TX_POWER;
 		} else {
 			shell_help(sh);
 			return SHELL_CMD_HELP_PRINTED;
@@ -3940,11 +3937,8 @@ static int cmd_select(const struct shell *sh, size_t argc, char *argv[])
 		return -ENOEXEC;
 	}
 
-	if (default_conn) {
-		bt_conn_unref(default_conn);
-	}
-
-	default_conn = conn;
+	bt_conn_drop(&default_conn);
+	default_conn = bt_conn_take(&conn);
 
 	shell_print(sh, "Selected conn is now: %s", bt_addr_le_str(&addr));
 
@@ -4474,7 +4468,11 @@ static void connection_info(struct bt_conn *conn, void *user_data)
 		if (chan != NULL) {
 			struct bt_iso_info iso_info;
 
+#if defined(CONFIG_BT_ISO_UNICAST)
 			selected = chan == &iso_chan ? "*" : " ";
+#else
+			selected = " ";
+#endif /* CONFIG_BT_ISO_UNICAST */
 
 			err = bt_iso_chan_get_info(chan, &iso_info);
 			if (err != 0) {
@@ -5464,7 +5462,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(bt_cmds,
 	SHELL_CMD_ARG(scan, NULL,
 		      "[--timeout <timeout>] [--filter-dups] [--fal] [--coded] [--no-1m] "
 		      "[--ext-filter-policy] "
-		      "[--interval <n * 0.625 ms] [--window <n * 0.625 ms>] "
+		      "[--interval <n * 0.625 ms>] [--window <n * 0.625 ms>] "
 		      "<value: on, passive, off>",
 		      cmd_scan, 2, 12),
 	SHELL_CMD(scan-filter-set, &bt_scan_filter_set_cmds,

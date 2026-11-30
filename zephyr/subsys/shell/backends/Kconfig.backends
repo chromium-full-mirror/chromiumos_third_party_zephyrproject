@@ -45,7 +45,6 @@ config SHELL_BACKEND_SERIAL_INTERRUPT_DRIVEN
 
 config SHELL_ASYNC_API
 	bool "Asynchronous shell API"
-	default n
 	depends on UART_ASYNC_API
 	help
 	  This option enables asynchronous shell API.
@@ -428,6 +427,11 @@ config SHELL_BACKEND_RPMSG
 	  Enable RPMsg backend.
 
 if SHELL_BACKEND_RPMSG
+
+config SHELL_BACKEND_RPMSG_FORCE_TX_BLOCKING_MODE
+	bool "Force blocking mode for TX"
+	help
+	  Force the RPMsg shell backend to wait for an available TX buffer.
 
 config SHELL_PROMPT_RPMSG
 	string "Displayed prompt name"

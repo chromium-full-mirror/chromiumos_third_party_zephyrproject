@@ -106,15 +106,15 @@ static uint32_t elapsed(void)
  * tree-wide and live in timeout_q.h.
  */
 #if defined(CONFIG_TIMEOUT_BACKEND_MINHEAP)
-#include "timeout_minheap.h"
+#include "timeout/minheap.h"
 #elif defined(CONFIG_TIMEOUT_BACKEND_WHEEL)
-#include "timeout_wheel.h"
+#include "timeout/wheel.h"
 #elif defined(CONFIG_TIMEOUT_BACKEND_BUCKET)
-#include "timeout_bucket.h"
+#include "timeout/bucket.h"
 #elif defined(CONFIG_TIMEOUT_BACKEND_SKIPLIST)
-#include "timeout_skiplist.h"
+#include "timeout/skiplist.h"
 #else /* CONFIG_TIMEOUT_BACKEND_DLIST */
-#include "timeout_list.h"
+#include "timeout/list.h"
 #endif
 
 /*
@@ -219,7 +219,8 @@ k_ticks_t z_add_timeout(struct _timeout *to, _timeout_func_t fn, k_timeout_t tim
 		} else {
 			dticks = Z_TICK_ABS(timeout.ticks) - curr_tick;
 			dticks = max(1, dticks);
-			ticks = timeout.ticks;
+			/* report the decoded absolute expiry, not the Z_TICK_ABS encoding */
+			ticks = Z_TICK_ABS(timeout.ticks);
 		}
 
 		if (z_timeout_q_insert(to, dticks) && !any_cpu_announcing()) {
@@ -248,11 +249,14 @@ int z_try_abort_timeout(struct _timeout *to)
 			if (was_first) {
 				reprogram_next(elapsed());
 			}
-		} else if (IS_ENABLED(CONFIG_SMP) && inflight_ptr() == to &&
-			   !this_cpu_announcing()) {
-			/* Handler in flight on another CPU. Free-safety
-			 * callers retry on -EAGAIN to wait it out; others
-			 * rely on the superseded mark below and don't.
+		}
+
+		if (IS_ENABLED(CONFIG_SMP) && inflight_ptr() == to &&
+		    !this_cpu_announcing()) {
+			/* Handler in flight on another CPU, even if we just
+			 * removed a copy it re-queued (periodic timer).
+			 * Free-safety callers retry on -EAGAIN to wait it
+			 * out; others rely on the superseded mark below.
 			 */
 			ret = -EAGAIN;
 		}
@@ -273,6 +277,18 @@ int z_try_abort_timeout(struct _timeout *to)
 	return ret;
 }
 
+void z_timeout_wait_inflight_spin(const struct _timeout *to)
+{
+	/* Lockless: the announcing CPU clears the slot (under timeout_lock)
+	 * once the handler has returned. A stale read only costs another
+	 * round trip through z_try_abort_timeout().
+	 */
+	while (((uintptr_t)*(struct _timeout *volatile *)&inflight_timeout &
+		~INFLIGHT_SUPERSEDED_BIT) == (uintptr_t)to) {
+		arch_nop();
+	}
+}
+
 bool z_timeout_inflight_superseded(const struct _timeout *to)
 {
 	bool superseded = false;
@@ -291,7 +307,11 @@ k_ticks_t z_timeout_remaining(const struct _timeout *timeout)
 
 	K_SPINLOCK(&timeout_lock) {
 		if (!z_is_inactive_timeout(timeout)) {
-			ticks = z_timeout_q_remainder(timeout) - elapsed();
+			k_ticks_t rem = z_timeout_q_remainder(timeout);
+			uint32_t el = elapsed();
+
+			/* elapsed() can exceed rem when announce is late. */
+			ticks = (rem > el) ? (rem - el) : 0;
 		}
 	}
 
@@ -462,43 +482,6 @@ static inline int64_t z_vrfy_k_uptime_ticks(void)
 }
 #include <zephyr/syscalls/k_uptime_ticks_mrsh.c>
 #endif /* CONFIG_USERSPACE */
-
-k_timepoint_t sys_timepoint_calc(k_timeout_t timeout)
-{
-	k_timepoint_t timepoint;
-
-	if (K_TIMEOUT_EQ(timeout, K_FOREVER)) {
-		timepoint.tick = UINT64_MAX;
-	} else if (K_TIMEOUT_EQ(timeout, K_NO_WAIT)) {
-		timepoint.tick = 0;
-	} else {
-		k_ticks_t dt = timeout.ticks;
-
-		if (Z_IS_TIMEOUT_RELATIVE(timeout)) {
-			timepoint.tick = sys_clock_tick_get() + max(1, dt);
-		} else {
-			timepoint.tick = Z_TICK_ABS(dt);
-		}
-	}
-
-	return timepoint;
-}
-
-k_timeout_t sys_timepoint_timeout(k_timepoint_t timepoint)
-{
-	uint64_t now, remaining;
-
-	if (timepoint.tick == UINT64_MAX) {
-		return K_FOREVER;
-	}
-	if (timepoint.tick == 0) {
-		return K_NO_WAIT;
-	}
-
-	now = sys_clock_tick_get();
-	remaining = (timepoint.tick > now) ? (timepoint.tick - now) : 0;
-	return K_TICKS(remaining);
-}
 
 #ifdef CONFIG_ZTEST
 void z_impl_sys_clock_tick_set(uint64_t tick)

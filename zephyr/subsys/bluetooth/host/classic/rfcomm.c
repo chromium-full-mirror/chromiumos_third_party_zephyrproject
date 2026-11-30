@@ -333,22 +333,16 @@ struct net_buf *bt_rfcomm_create_pdu(struct net_buf_pool *pool)
 				  sizeof(struct bt_rfcomm_hdr) + 1);
 }
 
-static int rfcomm_send_cb(struct bt_rfcomm_session *session, struct net_buf *buf,
-				 bt_conn_tx_cb_t cb, void *user_data)
+static int rfcomm_send(struct bt_rfcomm_session *session, struct net_buf *buf)
 {
 	int err;
 
-	err = bt_l2cap_br_chan_send_cb(&session->br_chan.chan, buf, cb, user_data);
+	err = bt_l2cap_br_chan_send(&session->br_chan.chan, buf);
 	if (err < 0) {
 		net_buf_unref(buf);
 	}
 
 	return err;
-}
-
-static int rfcomm_send(struct bt_rfcomm_session *session, struct net_buf *buf)
-{
-	return rfcomm_send_cb(session, buf, NULL, NULL);
 }
 
 static struct net_buf *rfcomm_create_pdu(uint16_t len)
@@ -550,6 +544,11 @@ static void rfcomm_dlc_rtx_timeout(struct k_work *work)
 {
 	struct bt_rfcomm_dlc *dlc = DLC_RTX(work);
 	struct bt_rfcomm_session *session = dlc->session;
+
+	if (session == NULL) {
+		LOG_WRN("dlc %p timeout but session already gone", dlc);
+		return;
+	}
 
 	LOG_WRN("dlc %p state %d timeout", dlc, dlc->state);
 
@@ -1599,6 +1598,8 @@ static void rfcomm_dlc_tx_worker(struct k_work *work)
 
 	if (dlc->state == BT_RFCOMM_STATE_CONNECTED ||
 	    dlc->state == BT_RFCOMM_STATE_USER_DISCONNECT) {
+		int err;
+
 		if (k_fifo_is_empty(&dlc->tx_queue) == true) {
 			goto user_disconnect;
 		}
@@ -1610,10 +1611,12 @@ static void rfcomm_dlc_tx_worker(struct k_work *work)
 
 		buf = k_fifo_get(&dlc->tx_queue, K_NO_WAIT);
 		LOG_DBG("Tx buf %p", buf);
-		if (rfcomm_send_cb(dlc->session, buf, rfcomm_sent, dlc) < 0) {
+		err = bt_l2cap_br_chan_send_cb(&dlc->session->br_chan.chan, buf, rfcomm_sent, dlc);
+		if (err < 0) {
 			/* This fails only if channel is disconnected */
 			dlc->state = BT_RFCOMM_STATE_DISCONNECTED;
 			bt_rfcomm_tx_destroy(dlc, buf);
+			net_buf_unref(buf);
 			LOG_ERR("Failed to send buffer, disconnected");
 			goto disconnect;
 		}
@@ -1739,10 +1742,10 @@ static void rfcomm_handle_sabm(struct bt_rfcomm_session *session, uint8_t dlci)
 
 static void rfcomm_session_control_channel_connected(struct bt_rfcomm_session *session)
 {
-	struct bt_rfcomm_dlc *dlc;
+	struct bt_rfcomm_dlc *dlc, *next;
 	int err;
 
-	SYS_SLIST_FOR_EACH_CONTAINER(&session->dlcs, dlc, _node) {
+	SYS_SLIST_FOR_EACH_CONTAINER_SAFE(&session->dlcs, dlc, next, _node) {
 		if (dlc->role == BT_RFCOMM_ROLE_INITIATOR && dlc->state == BT_RFCOMM_STATE_INIT) {
 			err = rfcomm_dlc_start(dlc);
 			if (err != 0) {
@@ -2325,6 +2328,7 @@ static void rfcomm_handle_data(struct bt_rfcomm_session *session, struct net_buf
 int bt_rfcomm_dlc_send(struct bt_rfcomm_dlc *dlc, struct net_buf *buf)
 {
 	uint8_t fcs, cr;
+	uint16_t len;
 
 	if (!buf) {
 		return -EINVAL;
@@ -2358,10 +2362,13 @@ int bt_rfcomm_dlc_send(struct bt_rfcomm_dlc *dlc, struct net_buf *buf)
 	fcs = rfcomm_calc_fcs(BT_RFCOMM_FCS_LEN_UIH, buf->data);
 	net_buf_add_u8(buf, fcs);
 
-	k_fifo_put(&dlc->tx_queue, buf);
+	/* The TX work may send and free the buffer before this function returns */
+	len = buf->len;
+
+	k_fifo_put(&dlc->tx_queue, net_buf_take(&buf));
 	rfcomm_dlc_tx_trigger(dlc);
 
-	return buf->len;
+	return len;
 }
 
 static int rfcomm_recv(struct bt_l2cap_chan *chan, struct net_buf *buf)
@@ -2656,6 +2663,10 @@ int bt_rfcomm_dlc_connect(struct bt_conn *conn, struct bt_rfcomm_dlc *dlc,
 	return 0;
 
 fail:
+	/* rfcomm_dlc_init() armed the RTX timer; it would otherwise fire long
+	 * after this failure, with dlc->session already cleared below.
+	 */
+	(void)k_work_cancel_delayable(&dlc->rtx_work);
 	(void)rfcomm_dlcs_remove_dlci(session, dlc->dlci);
 	dlc->state = BT_RFCOMM_STATE_IDLE;
 	dlc->session = NULL;

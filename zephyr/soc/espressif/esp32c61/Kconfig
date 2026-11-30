@@ -4,6 +4,7 @@
 config SOC_SERIES_ESP32C61
 	select RISCV
 	select RISCV_SOC_HAS_GP_RELATIVE_ADDRESSING
+	select RISCV_PMP if !MCUBOOT
 	select DYNAMIC_INTERRUPTS
 	select CLOCK_CONTROL
 	select PINCTRL
@@ -13,15 +14,6 @@ config SOC_SERIES_ESP32C61
 	select HAS_POWEROFF
 
 if SOC_SERIES_ESP32C61
-
-config MAC_BB_PD
-	bool "Power down MAC and baseband of Wi-Fi and Bluetooth when PHY is disabled"
-	depends on SOC_SERIES_ESP32C61 && TICKLESS_KERNEL && PM
-	help
-	  If enabled, the MAC and baseband of Wi-Fi and Bluetooth will be powered
-	  down when PHY is disabled. Enabling this setting reduces power consumption
-	  by a small amount but increases RAM use by approximately 4 KB(Wi-Fi only),
-	  2 KB(Bluetooth only) or 5.3 KB(Wi-Fi + Bluetooth).
 
 rsource "Kconfig.caps"
 

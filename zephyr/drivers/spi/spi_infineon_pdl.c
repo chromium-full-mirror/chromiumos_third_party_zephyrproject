@@ -520,6 +520,9 @@ int spi_config(const struct device *dev, const struct spi_config *spi_cfg)
 
 	/* Write 0 when NULL buffer is provided for Tx/Rx */
 	data->write_fill = 0;
+#if defined(CONFIG_SPI_INFINEON_PDL_PERIPHERAL_NO_CLOCK_STALL)
+	Cy_SCB_SPI_SetTxDefaultValue(config->reg_addr, data->write_fill, &data->context);
+#endif
 
 	/* Register common SPI callback */
 	ifx_cat1_spi_register_callback(dev, spi_interrupt_callback, (void *)dev);
@@ -774,7 +777,7 @@ static int ifx_cat1_spi_init(const struct device *dev)
 #endif
 
 /* Account for spelling error in older version of the PDL */
-#if defined(CONFIG_SOC_FAMILY_INFINEON_EDGE)
+#if defined(CONFIG_IFX_SPI_PDL_TYPO_FIXED)
 #define EN_XFER_SEPARATION enableTransferSeparation
 #else
 #define EN_XFER_SEPARATION enableTransferSeperation
@@ -930,10 +933,20 @@ cy_rslt_t ifx_cat1_spi_transfer_async(const struct device *dev, const uint8_t *t
 			/*  I) read only. */
 			data->pending = IFX_SPI_PENDING_RX;
 
-			data->rx_buffer = rx_words > 1 ? rx + 1 : NULL;
-			data->rx_buffer_size = rx_words - 1;
-			tx = &data->write_fill;
-			tx_words = 1;
+			/* A peripheral cannot pause the controller's clock, so the per-word
+			 * split below would race it and wedge the SCB ACTIVE; take the whole
+			 * frame in one Transfer().
+			 */
+			if (IS_ENABLED(CONFIG_SPI_INFINEON_PDL_PERIPHERAL_NO_CLOCK_STALL) &&
+			    data->is_peripheral) {
+				tx = NULL;
+				tx_words = rx_words;
+			} else {
+				data->rx_buffer = rx_words > 1 ? rx + 1 : NULL;
+				data->rx_buffer_size = rx_words - 1;
+				tx = &data->write_fill;
+				tx_words = 1;
+			}
 		}
 	} else {
 		/* RX and TX of the same size: I) write + read. */
@@ -1030,15 +1043,14 @@ static cy_rslt_t ifx_cat1_spi_int_frequency(const struct device *dev, uint32_t h
 		for (oversample_value = IFX_SPI_OVERSAMPLE_MIN;
 		     oversample_value <= IFX_SPI_OVERSAMPLE_MAX; oversample_value++) {
 			oversampled_freq = hz * oversample_value;
-			if ((hz * oversample_value > peri_freq) &&
+			if ((oversampled_freq > peri_freq) &&
 			    (IFX_SPI_OVERSAMPLE_MIN == oversample_value)) {
 				return IFX_SPI_RSLT_CLOCK_ERROR;
-			} else if (hz * oversample_value > peri_freq) {
+			} else if (oversampled_freq > peri_freq) {
 				continue;
 			}
 
-			divider_value = ((peri_freq + ((hz * oversample_value) / 2)) /
-					 (hz * oversample_value));
+			divider_value = (peri_freq + (oversampled_freq / 2)) / oversampled_freq;
 			divided_freq = peri_freq / divider_value;
 			diff = (oversampled_freq > divided_freq) ? oversampled_freq - divided_freq
 								 : divided_freq - oversampled_freq;
@@ -1105,8 +1117,7 @@ cy_rslt_t spi_set_frequency(const struct device *dev, uint32_t hz)
 		cy_stc_scb_spi_config_t config_structure = config->scb_spi_config;
 
 		Cy_SCB_SPI_DeInit(config->reg_addr);
-		config_structure.spiMode =
-			data->is_peripheral == false ? CY_SCB_SPI_MASTER : CY_SCB_SPI_SLAVE;
+		config_structure.spiMode = CY_SCB_SPI_MASTER;
 		config_structure.enableMsbFirst = data->msb_first;
 		config_structure.sclkMode = data->clk_mode;
 		config_structure.rxDataWidth = data->data_bits;

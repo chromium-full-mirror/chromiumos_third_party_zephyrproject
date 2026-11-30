@@ -21,11 +21,11 @@
 		#size-cells = <0>;
 
 		cpu0: cpu@0 {
-			device_type = "cpu";
 			compatible = "arm,cortex-m7";
+			reg = <0>;
+			device_type = "cpu";
 			clock-frequency = <DT_FREQ_M(800)>;
 			cpu-power-states = <&wait &stop &suspend>;
-			reg = <0>;
 
 			#address-cells = <1>;
 			#size-cells = <1>;
@@ -142,218 +142,306 @@
 			reg = <0x20000000 DT_SIZE_K(256)>;
 		};
 
-		flexio1: flexio@425c0000 {
-			compatible = "nxp,flexio";
-			reg = <0x425c0000 0x4000>;
-			interrupts = <46 0>;
-			clocks = <&scmi_clk IMX952_CLK_FLEXIO1>;
+		mu7: mailbox@42050000 {
+			compatible = "nxp,mbox-imx-mu";
+			reg = <0x42050000 DT_SIZE_K(4)>;
+			interrupts = <207 0>;
+			#mbox-cells = <1>;
 			status = "disabled";
 		};
 
-		flexio2: flexio@425d0000 {
-			compatible = "nxp,flexio";
-			reg = <0x425d0000 0x4000>;
-			interrupts = <47 0>;
-			clocks = <&scmi_clk IMX952_CLK_FLEXIO2>;
+		tstmr2: timer@420a0000 {
+			compatible = "nxp,tstmr";
+			reg = <0x420a0000 0x8>;
+			clock-frequency = <DT_FREQ_M(24)>;
 			status = "disabled";
 		};
 
-		gpio1: gpio@47400000 {
-			compatible = "nxp,imx-rgpio";
-			reg = <0x47400000 DT_SIZE_K(64)>;
-			interrupts = <10 0>, <11 0>;
-			gpio-controller;
-			#gpio-cells = <2>;
-			ngpios = <16>;
+		/* WDOG clocks:
+		 * 0 - ipg_clk  : IMX952_CLK_BUSWAKEUP
+		 * 1 - lpo_clk  : IMX952_CLK_32K
+		 * 2 - int_clk  : IMX952_CLK_BUSWAKEUP
+		 * 3 - ext_clk  : IMX952_CLK_24M
+		 */
+		wdog5: watchdog@420d0000 {
+			compatible = "nxp,wdog32";
+			reg = <0x420d0000 0x1000>;
+			interrupts = <79 0>;
+			clocks = <&scmi_clk IMX952_CLK_32K>;
+			clock-names = "clksrc1";
+			clk-source = <1>;
+			clk-divider = <1>;
 			status = "disabled";
 		};
 
-		gpio2: gpio@43810000 {
-			compatible = "nxp,imx-rgpio";
-			reg = <0x43810000 DT_SIZE_K(64)>;
-			interrupts = <49 0>, <50 0>;
-			gpio-controller;
-			#gpio-cells = <2>;
-			ngpios = <32>;
+		lptmr2: timer@420f0000 {
+			compatible = "nxp,lptmr";
+			reg = <0x420f0000 DT_SIZE_K(4)>;
+			interrupts = <63 0>;
+			clocks = <&scmi_clk IMX952_CLK_LPTMR2>;
+			clock-frequency = <DT_FREQ_K(32)>;
+			clk-source = <2>;
+			prescale-glitch-filter-bypass;
+			resolution = <32>;
 			status = "disabled";
 		};
 
-		gpio3: gpio@43820000 {
-			compatible = "nxp,imx-rgpio";
-			reg = <0x43820000 DT_SIZE_K(64)>;
-			interrupts = <51 0>, <52 0>;
-			gpio-controller;
-			#gpio-cells = <2>;
-			ngpios = <32>;
-			status = "disabled";
-		};
-
-		gpio4: gpio@43840000 {
-			compatible = "nxp,imx-rgpio";
-			reg = <0x43840000 DT_SIZE_K(64)>;
-			interrupts = <53 0>, <54 0>;
-			gpio-controller;
-			#gpio-cells = <2>;
-			ngpios = <30>;
-			status = "disabled";
-		};
-
-		gpio5: gpio@43850000 {
-			compatible = "nxp,imx-rgpio";
-			reg = <0x43850000 DT_SIZE_K(64)>;
-			interrupts = <55 0>, <56 0>;
-			gpio-controller;
-			#gpio-cells = <2>;
-			ngpios = <18>;
-			status = "disabled";
-		};
-
-		edma1: dma@44000000 {
-			compatible = "nxp,mcux-edma";
-			reg = <0x44000000 0x4000>;
-			#dma-cells = <2>;
-			nxp,version = <4>;
-			dma-channels = <32>;
-			dma-requests = <32>;
-			interrupts = <96 0>, <97 0>, <98 0>, <99 0>,
-				     <100 0>, <101 0>, <102 0>, <103 0>,
-				     <104 0>, <105 0>, <106 0>, <107 0>,
-				     <108 0>, <109 0>, <110 0>, <111 0>,
-				     <112 0>, <113 0>, <114 0>, <115 0>,
-				     <116 0>, <117 0>, <118 0>, <119 0>,
-				     <120 0>, <121 0>, <122 0>, <123 0>,
-				     <124 0>, <125 0>, <126 0>, <126 0>;
-			status = "disabled";
-		};
-
-		edma2: dma@42800000 {
-			compatible = "nxp,mcux-edma";
-			reg = <0x42800000 0x4000>;
-			#dma-cells = <2>;
-			nxp,version = <5>;
-			dma-channels = <64>;
-			dma-requests = <92>;
-			no-error-irq;
-			interrupts = <128 0>, <129 0>, <130 0>, <131 0>, <132 0>, <133 0>,
-				     <134 0>, <135 0>, <136 0>, <137 0>, <138 0>, <139 0>,
-				     <140 0>, <141 0>, <142 0>, <143 0>, <144 0>, <145 0>,
-				     <146 0>, <147 0>, <148 0>, <149 0>, <150 0>, <151 0>,
-				     <152 0>, <153 0>, <154 0>, <155 0>, <156 0>, <157 0>,
-				     <158 0>, <159 0>;
-			channels-shared-irq-mask = <0x00000003 0x00000000 0x0000000c 0x00000000
-						    0x00000030 0x00000000 0x000000c0 0x00000000
-						    0x00000300 0x00000000 0x00000c00 0x00000000
-						    0x00003000 0x00000000 0x0000c000 0x00000000
-						    0x00030000 0x00000000 0x000c0000 0x00000000
-						    0x00300000 0x00000000 0x00c00000 0x00000000
-						    0x03000000 0x00000000 0x0c000000 0x00000000
-						    0x30000000 0x00000000 0xc0000000 0x00000000
-						    0x00000000 0x00000003 0x00000000 0x0000000c
-						    0x00000000 0x00000030 0x00000000 0x000000c0
-						    0x00000000 0x00000300 0x00000000 0x00000c00
-						    0x00000000 0x00003000 0x00000000 0x0000c000
-						    0x00000000 0x00030000 0x00000000 0x000c0000
-						    0x00000000 0x00300000 0x00000000 0x00c00000
-						    0x00000000 0x03000000 0x00000000 0x0c000000
-						    0x00000000 0x30000000 0x00000000 0xc0000000>;
-			status = "disabled";
-		};
-
-		tpm3: pwm@424e0000 {
+		tpm3: pwm@42100000 {
 			compatible = "nxp,kinetis-tpm";
-			reg = <0x424e0000 0x88>;
+			reg = <0x42100000 0x88>;
 			interrupts = <73 0>;
 			clocks = <&scmi_clk IMX952_CLK_BUSWAKEUP>;
 			prescaler = <16>;
-			status = "disabled";
 			#pwm-cells = <3>;
+			status = "disabled";
 		};
 
-		tpm4: pwm@424f0000 {
+		tpm4: pwm@42110000 {
 			compatible = "nxp,kinetis-tpm";
-			reg = <0x424f0000 0x88>;
+			reg = <0x42110000 0x88>;
 			interrupts = <74 0>;
 			clocks = <&scmi_clk IMX952_CLK_TPM4>;
 			prescaler = <16>;
-			status = "disabled";
 			#pwm-cells = <3>;
+			status = "disabled";
 		};
 
-		tpm5: pwm@42500000 {
+		tpm5: pwm@42120000 {
 			compatible = "nxp,kinetis-tpm";
-			reg = <0x42500000 0x88>;
+			reg = <0x42120000 0x88>;
 			interrupts = <75 0>;
 			clocks = <&scmi_clk IMX952_CLK_TPM5>;
 			prescaler = <16>;
-			status = "disabled";
 			#pwm-cells = <3>;
+			status = "disabled";
 		};
 
-		tpm6: pwm@42510000 {
+		tpm6: pwm@42130000 {
 			compatible = "nxp,kinetis-tpm";
-			reg = <0x42510000 0x88>;
+			reg = <0x42130000 0x88>;
 			interrupts = <76 0>;
 			clocks = <&scmi_clk IMX952_CLK_TPM6>;
 			prescaler = <16>;
-			status = "disabled";
 			#pwm-cells = <3>;
+			status = "disabled";
 		};
 
-		lpi2c3: i2c@42530000 {
+		i3c2: i3c@42140000 {
+			compatible = "nxp,mcux-i3c";
+			reg = <0x42140000 0x1000>;
+			interrupts = <57 0>;
+			clocks = <&scmi_clk IMX952_CLK_I3C2SLOW>;
+			clk-divider = <6>;
+			clk-divider-slow = <1>;
+			clk-divider-tc = <1>;
+			#address-cells = <3>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		lpi2c3: i2c@42150000 {
 			compatible = "nxp,lpi2c";
+			reg = <0x42150000 0x4000>;
 			clock-frequency = <I2C_BITRATE_STANDARD>;
 			#address-cells = <1>;
 			#size-cells = <0>;
-			reg = <0x42530000 0x4000>;
 			interrupts = <58 0>;
 			clocks = <&scmi_clk IMX952_CLK_LPI2C3>;
 			status = "disabled";
 		};
 
-		lpi2c4: i2c@42540000 {
+		lpi2c4: i2c@42160000 {
 			compatible = "nxp,lpi2c";
+			reg = <0x42160000 0x4000>;
 			clock-frequency = <I2C_BITRATE_STANDARD>;
 			#address-cells = <1>;
 			#size-cells = <0>;
-			reg = <0x42540000 0x4000>;
 			interrupts = <59 0>;
 			clocks = <&scmi_clk IMX952_CLK_LPI2C4>;
 			status = "disabled";
 		};
 
-		lpspi3: spi@42550000 {
+		lpspi3: spi@42170000 {
 			compatible = "nxp,lpspi";
-			reg = <0x42550000 0x4000>;
+			reg = <0x42170000 0x4000>;
 			interrupts = <61 3>;
 			clocks = <&scmi_clk IMX952_CLK_LPSPI3>;
-			status = "disabled";
 			#address-cells = <1>;
 			#size-cells = <0>;
 			tx-fifo-size = <16>;
 			rx-fifo-size = <16>;
+			status = "disabled";
 		};
 
-		lpspi4: spi@42560000 {
+		lpspi4: spi@42180000 {
 			compatible = "nxp,lpspi";
-			reg = <0x42560000 0x4000>;
+			reg = <0x42180000 0x4000>;
 			interrupts = <62 3>;
 			clocks = <&scmi_clk IMX952_CLK_LPSPI4>;
-			status = "disabled";
 			#address-cells = <1>;
 			#size-cells = <0>;
 			tx-fifo-size = <16>;
 			rx-fifo-size = <16>;
+			status = "disabled";
 		};
 
-		flexcan1: can@443a0000 {
-			compatible = "nxp,flexcan-fd", "nxp,flexcan";
-			reg = <0x443a0000 DT_SIZE_K(64)>;
-			interrupts = <8 0>, <9 0>;
-			interrupt-names = "common", "error";
-			clocks = <&scmi_clk IMX952_CLK_CAN1>;
-			clock-names = "clksrc0";
-			clk-source = <0>;
-			number-of-mb = <96>;
+		lpuart3: serial@42190000 {
+			compatible = "nxp,imx-lpuart", "nxp,lpuart";
+			reg = <0x42190000 DT_SIZE_K(64)>;
+			interrupts = <64 3>;
+			clocks = <&scmi_clk IMX952_CLK_LPUART3>;
+			dmas = <&edma2 0 17>, <&edma2 1 18>;
+			dma-names = "tx", "rx";
+			status = "disabled";
+		};
+
+		lpuart4: serial@421a0000 {
+			compatible = "nxp,imx-lpuart", "nxp,lpuart";
+			reg = <0x421a0000 DT_SIZE_K(64)>;
+			interrupts = <65 3>;
+			clocks = <&scmi_clk IMX952_CLK_LPUART4>;
+			status = "disabled";
+		};
+
+		lpuart5: serial@421b0000 {
+			compatible = "nxp,imx-lpuart", "nxp,lpuart";
+			reg = <0x421b0000 DT_SIZE_K(64)>;
+			interrupts = <66 3>;
+			clocks = <&scmi_clk IMX952_CLK_LPUART5>;
+			dmas = <&edma2 2 21>, <&edma2 3 22>;
+			dma-names = "tx", "rx";
+			status = "disabled";
+		};
+
+		lpuart6: serial@421c0000 {
+			compatible = "nxp,imx-lpuart", "nxp,lpuart";
+			reg = <0x421c0000 DT_SIZE_K(64)>;
+			interrupts = <67 3>;
+			clocks = <&scmi_clk IMX952_CLK_LPUART6>;
+			status = "disabled";
+		};
+
+		flexio1: flexio@421e0000 {
+			compatible = "nxp,flexio";
+			reg = <0x421e0000 0x4000>;
+			interrupts = <46 0>;
+			clocks = <&scmi_clk IMX952_CLK_FLEXIO1>;
+			status = "disabled";
+		};
+
+		flexio2: flexio@421f0000 {
+			compatible = "nxp,flexio";
+			reg = <0x421f0000 0x4000>;
+			interrupts = <47 0>;
+			clocks = <&scmi_clk IMX952_CLK_FLEXIO2>;
+			status = "disabled";
+		};
+
+		lpuart7: serial@422b0000 {
+			compatible = "nxp,imx-lpuart", "nxp,lpuart";
+			reg = <0x422b0000 DT_SIZE_K(64)>;
+			interrupts = <68 3>;
+			clocks = <&scmi_clk IMX952_CLK_LPUART7>;
+			status = "disabled";
+		};
+
+		lpuart8: serial@422c0000 {
+			compatible = "nxp,imx-lpuart", "nxp,lpuart";
+			reg = <0x422c0000 DT_SIZE_K(64)>;
+			interrupts = <69 3>;
+			clocks = <&scmi_clk IMX952_CLK_LPUART8>;
+			status = "disabled";
+		};
+
+		lpi2c5: i2c@422d0000 {
+			compatible = "nxp,lpi2c";
+			reg = <0x422d0000 0x4000>;
+			clock-frequency = <I2C_BITRATE_STANDARD>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			interrupts = <181 0>;
+			clocks = <&scmi_clk IMX952_CLK_LPI2C5>;
+			status = "disabled";
+		};
+
+		lpi2c6: i2c@422e0000 {
+			compatible = "nxp,lpi2c";
+			reg = <0x422e0000 0x4000>;
+			clock-frequency = <I2C_BITRATE_STANDARD>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			interrupts = <182 0>;
+			clocks = <&scmi_clk IMX952_CLK_LPI2C6>;
+			status = "disabled";
+		};
+
+		lpi2c7: i2c@422f0000 {
+			compatible = "nxp,lpi2c";
+			reg = <0x422f0000 0x4000>;
+			clock-frequency = <I2C_BITRATE_STANDARD>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			interrupts = <183 0>;
+			clocks = <&scmi_clk IMX952_CLK_LPI2C7>;
+			status = "disabled";
+		};
+
+		lpi2c8: i2c@42300000 {
+			compatible = "nxp,lpi2c";
+			reg = <0x42300000 0x4000>;
+			clock-frequency = <I2C_BITRATE_STANDARD>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			interrupts = <184 0>;
+			clocks = <&scmi_clk IMX952_CLK_LPI2C8>;
+			status = "disabled";
+		};
+
+		lpspi5: spi@42310000 {
+			compatible = "nxp,lpspi";
+			reg = <0x42310000 0x4000>;
+			interrupts = <177 3>;
+			clocks = <&scmi_clk IMX952_CLK_LPSPI5>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			tx-fifo-size = <16>;
+			rx-fifo-size = <16>;
+			status = "disabled";
+		};
+
+		lpspi6: spi@42320000 {
+			compatible = "nxp,lpspi";
+			reg = <0x42320000 0x4000>;
+			interrupts = <178 3>;
+			clocks = <&scmi_clk IMX952_CLK_LPSPI6>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			tx-fifo-size = <16>;
+			rx-fifo-size = <16>;
+			status = "disabled";
+		};
+
+		lpspi7: spi@42330000 {
+			compatible = "nxp,lpspi";
+			reg = <0x42330000 0x4000>;
+			interrupts = <179 3>;
+			clocks = <&scmi_clk IMX952_CLK_LPSPI7>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			tx-fifo-size = <16>;
+			rx-fifo-size = <16>;
+			status = "disabled";
+		};
+
+		lpspi8: spi@42340000 {
+			compatible = "nxp,lpspi";
+			reg = <0x42340000 0x4000>;
+			interrupts = <180 3>;
+			clocks = <&scmi_clk IMX952_CLK_LPSPI8>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			tx-fifo-size = <16>;
+			rx-fifo-size = <16>;
 			status = "disabled";
 		};
 
@@ -405,45 +493,42 @@
 			status = "disabled";
 		};
 
-		lpuart3: serial@42190000 {
-			compatible = "nxp,imx-lpuart", "nxp,lpuart";
-			reg = <0x42190000 DT_SIZE_K(64)>;
-			interrupts = <64 3>;
-			clocks = <&scmi_clk IMX952_CLK_LPUART3>;
-			dmas = <&edma2 0 17>, <&edma2 1 18>;
-			dma-names = "tx", "rx";
+		edma2: dma@42800000 {
+			compatible = "nxp,mcux-edma";
+			reg = <0x42800000 0x4000>;
+			#dma-cells = <2>;
+			dma-channels = <64>;
+			dma-requests = <92>;
+			no-error-irq;
+			interrupts = <128 0>, <129 0>, <130 0>, <131 0>, <132 0>, <133 0>,
+				     <134 0>, <135 0>, <136 0>, <137 0>, <138 0>, <139 0>,
+				     <140 0>, <141 0>, <142 0>, <143 0>, <144 0>, <145 0>,
+				     <146 0>, <147 0>, <148 0>, <149 0>, <150 0>, <151 0>,
+				     <152 0>, <153 0>, <154 0>, <155 0>, <156 0>, <157 0>,
+				     <158 0>, <159 0>;
+			channels-shared-irq-mask = <0x00000003 0x00000000 0x0000000c 0x00000000
+						    0x00000030 0x00000000 0x000000c0 0x00000000
+						    0x00000300 0x00000000 0x00000c00 0x00000000
+						    0x00003000 0x00000000 0x0000c000 0x00000000
+						    0x00030000 0x00000000 0x000c0000 0x00000000
+						    0x00300000 0x00000000 0x00c00000 0x00000000
+						    0x03000000 0x00000000 0x0c000000 0x00000000
+						    0x30000000 0x00000000 0xc0000000 0x00000000
+						    0x00000000 0x00000003 0x00000000 0x0000000c
+						    0x00000000 0x00000030 0x00000000 0x000000c0
+						    0x00000000 0x00000300 0x00000000 0x00000c00
+						    0x00000000 0x00003000 0x00000000 0x0000c000
+						    0x00000000 0x00030000 0x00000000 0x000c0000
+						    0x00000000 0x00300000 0x00000000 0x00c00000
+						    0x00000000 0x03000000 0x00000000 0x0c000000
+						    0x00000000 0x30000000 0x00000000 0xc0000000>;
+			nxp,version = <5>;
 			status = "disabled";
 		};
 
-		lpuart4: serial@421a0000 {
-			compatible = "nxp,imx-lpuart", "nxp,lpuart";
-			reg = <0x421a0000 DT_SIZE_K(64)>;
-			interrupts = <65 3>;
-			clocks = <&scmi_clk IMX952_CLK_LPUART4>;
-			status = "disabled";
-		};
-
-		lpuart5: serial@421b0000 {
-			compatible = "nxp,imx-lpuart", "nxp,lpuart";
-			reg = <0x421b0000 DT_SIZE_K(64)>;
-			interrupts = <66 3>;
-			clocks = <&scmi_clk IMX952_CLK_LPUART5>;
-			dmas = <&edma2 2 21>, <&edma2 3 22>;
-			dma-names = "tx", "rx";
-			status = "disabled";
-		};
-
-		lpuart6: serial@421c0000 {
-			compatible = "nxp,imx-lpuart", "nxp,lpuart";
-			reg = <0x421c0000 DT_SIZE_K(64)>;
-			interrupts = <67 3>;
-			clocks = <&scmi_clk IMX952_CLK_LPUART6>;
-			status = "disabled";
-		};
-
-		sai3: dai@42650000 {
+		sai3: dai@433e0000 {
 			compatible = "nxp,dai-sai";
-			reg = <0x42650000 DT_SIZE_K(64)>;
+			reg = <0x433e0000 DT_SIZE_K(64)>;
 			clocks = <&scmi_clk IMX952_CLK_SAI3>;
 			clock-names = "mclk1";
 			interrupts = <170 0>;
@@ -454,112 +539,81 @@
 			status = "disabled";
 		};
 
-		lpuart7: serial@422b0000 {
-			compatible = "nxp,imx-lpuart", "nxp,lpuart";
-			reg = <0x422b0000 DT_SIZE_K(64)>;
-			interrupts = <68 3>;
-			clocks = <&scmi_clk IMX952_CLK_LPUART7>;
+		gpio2: gpio@43810000 {
+			compatible = "nxp,imx-rgpio";
+			reg = <0x43810000 DT_SIZE_K(64)>;
+			interrupts = <49 0>, <50 0>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			ngpios = <32>;
 			status = "disabled";
 		};
 
-		lpuart8: serial@422c0000 {
-			compatible = "nxp,imx-lpuart", "nxp,lpuart";
-			reg = <0x422c0000 DT_SIZE_K(64)>;
-			interrupts = <69 3>;
-			clocks = <&scmi_clk IMX952_CLK_LPUART8>;
+		gpio3: gpio@43820000 {
+			compatible = "nxp,imx-rgpio";
+			reg = <0x43820000 DT_SIZE_K(64)>;
+			interrupts = <51 0>, <52 0>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			ngpios = <32>;
 			status = "disabled";
 		};
 
-		lpi2c5: i2c@426b0000 {
-			compatible = "nxp,lpi2c";
-			clock-frequency = <I2C_BITRATE_STANDARD>;
-			#address-cells = <1>;
-			#size-cells = <0>;
-			reg = <0x426b0000 0x4000>;
-			interrupts = <181 0>;
-			clocks = <&scmi_clk IMX952_CLK_LPI2C5>;
+		gpio4: gpio@43840000 {
+			compatible = "nxp,imx-rgpio";
+			reg = <0x43840000 DT_SIZE_K(64)>;
+			interrupts = <53 0>, <54 0>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			ngpios = <30>;
 			status = "disabled";
 		};
 
-		lpi2c6: i2c@426c0000 {
-			compatible = "nxp,lpi2c";
-			clock-frequency = <I2C_BITRATE_STANDARD>;
-			#address-cells = <1>;
-			#size-cells = <0>;
-			reg = <0x426c0000 0x4000>;
-			interrupts = <182 0>;
-			clocks = <&scmi_clk IMX952_CLK_LPI2C6>;
+		gpio5: gpio@43850000 {
+			compatible = "nxp,imx-rgpio";
+			reg = <0x43850000 DT_SIZE_K(64)>;
+			interrupts = <55 0>, <56 0>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			ngpios = <18>;
 			status = "disabled";
 		};
 
-		lpi2c7: i2c@426d0000 {
-			compatible = "nxp,lpi2c";
-			clock-frequency = <I2C_BITRATE_STANDARD>;
-			#address-cells = <1>;
-			#size-cells = <0>;
-			reg = <0x426d0000 0x4000>;
-			interrupts = <183 0>;
-			clocks = <&scmi_clk IMX952_CLK_LPI2C7>;
+		edma1: dma@44000000 {
+			compatible = "nxp,mcux-edma";
+			reg = <0x44000000 0x4000>;
+			#dma-cells = <2>;
+			dma-channels = <32>;
+			dma-requests = <32>;
+			interrupts = <96 0>, <97 0>, <98 0>, <99 0>,
+				     <100 0>, <101 0>, <102 0>, <103 0>,
+				     <104 0>, <105 0>, <106 0>, <107 0>,
+				     <108 0>, <109 0>, <110 0>, <111 0>,
+				     <112 0>, <113 0>, <114 0>, <115 0>,
+				     <116 0>, <117 0>, <118 0>, <119 0>,
+				     <120 0>, <121 0>, <122 0>, <123 0>,
+				     <124 0>, <125 0>, <126 0>, <95 0>;
+			nxp,version = <4>;
 			status = "disabled";
 		};
 
-		lpi2c8: i2c@426e0000 {
-			compatible = "nxp,lpi2c";
-			clock-frequency = <I2C_BITRATE_STANDARD>;
-			#address-cells = <1>;
-			#size-cells = <0>;
-			reg = <0x426e0000 0x4000>;
-			interrupts = <184 0>;
-			clocks = <&scmi_clk IMX952_CLK_LPI2C8>;
+		tstmr1: timer@442c0000 {
+			compatible = "nxp,tstmr";
+			reg = <0x442c0000 0x8>;
+			clock-frequency = <DT_FREQ_M(24)>;
 			status = "disabled";
 		};
 
-		lpspi5: spi@426f0000 {
-			compatible = "nxp,lpspi";
-			reg = <0x426f0000 0x4000>;
-			interrupts = <177 3>;
-			clocks = <&scmi_clk IMX952_CLK_LPSPI5>;
+		lptmr1: timer@44300000 {
+			compatible = "nxp,lptmr";
+			reg = <0x44300000 DT_SIZE_K(4)>;
+			interrupts = <18 0>;
+			clocks = <&scmi_clk IMX952_CLK_LPTMR1>;
+			clock-frequency = <32768>;
+			clk-source = <2>;
+			prescale-glitch-filter-bypass;
+			resolution = <32>;
 			status = "disabled";
-			#address-cells = <1>;
-			#size-cells = <0>;
-			tx-fifo-size = <16>;
-			rx-fifo-size = <16>;
-		};
-
-		lpspi6: spi@42700000 {
-			compatible = "nxp,lpspi";
-			reg = <0x42700000 0x4000>;
-			interrupts = <178 3>;
-			clocks = <&scmi_clk IMX952_CLK_LPSPI6>;
-			status = "disabled";
-			#address-cells = <1>;
-			#size-cells = <0>;
-			tx-fifo-size = <16>;
-			rx-fifo-size = <16>;
-		};
-
-		lpspi7: spi@42710000 {
-			compatible = "nxp,lpspi";
-			reg = <0x42710000 0x4000>;
-			interrupts = <179 3>;
-			clocks = <&scmi_clk IMX952_CLK_LPSPI7>;
-			status = "disabled";
-			#address-cells = <1>;
-			#size-cells = <0>;
-			tx-fifo-size = <16>;
-			rx-fifo-size = <16>;
-		};
-
-		lpspi8: spi@42720000 {
-			compatible = "nxp,lpspi";
-			reg = <0x42720000 0x4000>;
-			interrupts = <180 3>;
-			clocks = <&scmi_clk IMX952_CLK_LPSPI8>;
-			status = "disabled";
-			#address-cells = <1>;
-			#size-cells = <0>;
-			tx-fifo-size = <16>;
-			rx-fifo-size = <16>;
 		};
 
 		tpm1: pwm@44310000 {
@@ -568,8 +622,8 @@
 			interrupts = <29 0>;
 			clocks = <&scmi_clk IMX952_CLK_BUSAON>;
 			prescaler = <16>;
-			status = "disabled";
 			#pwm-cells = <3>;
+			status = "disabled";
 		};
 
 		tpm2: pwm@44320000 {
@@ -578,16 +632,29 @@
 			interrupts = <30 0>;
 			clocks = <&scmi_clk IMX952_CLK_TPM2>;
 			prescaler = <16>;
-			status = "disabled";
 			#pwm-cells = <3>;
+			status = "disabled";
+		};
+
+		i3c1: i3c@44330000 {
+			compatible = "nxp,mcux-i3c";
+			reg = <0x44330000 0x1000>;
+			interrupts = <12 0>;
+			clocks = <&scmi_clk IMX952_CLK_I3C1SLOW>;
+			clk-divider = <6>;
+			clk-divider-slow = <1>;
+			clk-divider-tc = <1>;
+			#address-cells = <3>;
+			#size-cells = <0>;
+			status = "disabled";
 		};
 
 		lpi2c1: i2c@44340000 {
 			compatible = "nxp,lpi2c";
+			reg = <0x44340000 0x4000>;
 			clock-frequency = <I2C_BITRATE_STANDARD>;
 			#address-cells = <1>;
 			#size-cells = <0>;
-			reg = <0x44340000 0x4000>;
 			interrupts = <13 0>;
 			clocks = <&scmi_clk IMX952_CLK_LPI2C1>;
 			status = "disabled";
@@ -595,10 +662,10 @@
 
 		lpi2c2: i2c@44350000 {
 			compatible = "nxp,lpi2c";
+			reg = <0x44350000 0x4000>;
 			clock-frequency = <I2C_BITRATE_STANDARD>;
 			#address-cells = <1>;
 			#size-cells = <0>;
-			reg = <0x44350000 0x4000>;
 			interrupts = <14 0>;
 			clocks = <&scmi_clk IMX952_CLK_LPI2C2>;
 			status = "disabled";
@@ -609,11 +676,11 @@
 			reg = <0x44360000 0x4000>;
 			interrupts = <16 3>;
 			clocks = <&scmi_clk IMX952_CLK_LPSPI1>;
-			status = "disabled";
 			#address-cells = <1>;
 			#size-cells = <0>;
 			tx-fifo-size = <16>;
 			rx-fifo-size = <16>;
+			status = "disabled";
 		};
 
 		lpspi2: spi@44370000 {
@@ -621,11 +688,11 @@
 			reg = <0x44370000 0x4000>;
 			interrupts = <17 3>;
 			clocks = <&scmi_clk IMX952_CLK_LPSPI2>;
-			status = "disabled";
 			#address-cells = <1>;
 			#size-cells = <0>;
 			tx-fifo-size = <16>;
 			rx-fifo-size = <16>;
+			status = "disabled";
 		};
 
 		lpuart1: serial@44380000 {
@@ -644,67 +711,24 @@
 			status = "disabled";
 		};
 
-		lptmr1: timer@44300000 {
-			compatible = "nxp,lptmr";
-			reg = <0x44300000 DT_SIZE_K(4)>;
-			interrupts = <18 0>;
-			clocks = <&scmi_clk IMX952_CLK_LPTMR1>;
-			clock-frequency = <32768>;
-			clk-source = <2>;
-			prescale-glitch-filter-bypass;
-			resolution = <32>;
+		flexcan1: can@443a0000 {
+			compatible = "nxp,flexcan-fd", "nxp,flexcan";
+			reg = <0x443a0000 DT_SIZE_K(64)>;
+			interrupts = <8 0>, <9 0>;
+			interrupt-names = "common", "error";
+			clocks = <&scmi_clk IMX952_CLK_CAN1>;
+			clock-names = "clksrc0";
+			clk-source = <0>;
+			number-of-mb = <96>;
 			status = "disabled";
 		};
 
-		lptmr2: timer@424d0000 {
-			compatible = "nxp,lptmr";
-			reg = <0x424d0000 DT_SIZE_K(4)>;
-			interrupts = <63 0>;
-			clocks = <&scmi_clk IMX952_CLK_LPTMR2>;
-			clock-frequency = <DT_FREQ_K(32)>;
-			clk-source = <2>;
-			prescale-glitch-filter-bypass;
-			resolution = <32>;
-			status = "disabled";
-		};
-
-		tstmr1: timer@442c0000 {
-			compatible = "nxp,tstmr";
-			reg = <0x442c0000 0x8>;
-			clock-frequency = <DT_FREQ_M(24)>;
-			status = "disabled";
-		};
-
-		tstmr2: timer@420a0000 {
-			compatible = "nxp,tstmr";
-			reg = <0x420a0000 0x8>;
-			clock-frequency = <DT_FREQ_M(24)>;
-			status = "disabled";
-		};
-
-		i3c1: i3c@44330000 {
-			compatible = "nxp,mcux-i3c";
-			reg = <0x44330000 0x1000>;
-			interrupts = <12 0>;
-			clocks = <&scmi_clk IMX952_CLK_I3C1SLOW>;
-			clk-divider = <6>;
-			clk-divider-slow = <1>;
-			clk-divider-tc = <1>;
-			#address-cells = <3>;
-			#size-cells = <0>;
-			status = "disabled";
-		};
-
-		i3c2: i3c@42520000 {
-			compatible = "nxp,mcux-i3c";
-			reg = <0x42520000 0x1000>;
-			interrupts = <57 0>;
-			clocks = <&scmi_clk IMX952_CLK_I3C2SLOW>;
-			clk-divider = <6>;
-			clk-divider-slow = <1>;
-			clk-divider-tc = <1>;
-			#address-cells = <3>;
-			#size-cells = <0>;
+		sar_adc: adc@44530000 {
+			compatible = "nxp,sar-adc";
+			reg = <0x44530000 DT_SIZE_K(64)>;
+			interrupts = <201 0>;
+			#io-channel-cells = <1>;
+			clocks = <&scmi_clk IMX952_CLK_ADC>;
 			status = "disabled";
 		};
 
@@ -713,14 +737,6 @@
 			reg = <0x44610000 DT_SIZE_K(4)>;
 			interrupts = <205 0>;
 			#mbox-cells = <1>;
-		};
-
-		mu7: mailbox@42440000 {
-			compatible = "nxp,mbox-imx-mu";
-			reg = <0x42440000 DT_SIZE_K(4)>;
-			interrupts = <207 0>;
-			#mbox-cells = <1>;
-			status = "disabled";
 		};
 
 		irqsteer: interrupt-controller@44680000 {
@@ -822,14 +838,36 @@
 			};
 		};
 
+		gpio1: gpio@47400000 {
+			compatible = "nxp,imx-rgpio";
+			reg = <0x47400000 DT_SIZE_K(64)>;
+			interrupts = <10 0>, <11 0>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			ngpios = <16>;
+			status = "disabled";
+		};
+
+		mipi_dsi: mipi-dsi@4acf0000 {
+			compatible = "nxp,mipi-dsi-dwc";
+			reg = <0x4acf0000 0x1000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			interrupt-parent = <&disp_irqsteer_master0>;
+			interrupts = <48 0>;
+			clocks = <&scmi_clk 0>;
+			nxp,dc = <&dpu>;
+			status = "disabled";
+		};
+
 		disp_irqsteer: interrupt-controller@4b0b0000 {
 			compatible = "nxp,irqsteer-intc";
 			reg = <0x4b0b0000 DT_SIZE_K(64)>;
 			#size-cells = <0>;
 			#address-cells = <1>;
+			power-domains = <&disp_mix>;
 			nxp,irq-offset = <874>;
 			nxp,num-irqs = <512>;
-			power-domains = <&disp_mix>;
 			status = "disabled";
 
 			disp_irqsteer_master0: interrupt-controller@0 {
@@ -895,22 +933,10 @@
 
 		dpu: dpu@4b400000 {
 			compatible = "socionext,dpu";
+			reg = <0x4b400000 0x1000>;
 			height = <0>;
 			width = <0>;
-			reg = <0x4b400000 0x1000>;
 			interrupts = <215 0>;
-			status = "disabled";
-		};
-
-		mipi_dsi: mipi-dsi@4acf0000 {
-			compatible = "nxp,mipi-dsi-dwc";
-			nxp,dc = <&dpu>;
-			#address-cells = <1>;
-			#size-cells = <0>;
-			reg = <0x4acf0000 0x1000>;
-			interrupt-parent = <&disp_irqsteer_master0>;
-			interrupts = <48 0>;
-			clocks = <&scmi_clk 0>;
 			status = "disabled";
 		};
 
@@ -919,19 +945,31 @@
 			reg = <0x4cde0000 0x10000>,
 			      <0x4cdf0000 0x10000>,
 			      <0x4c810000 0x18>;
+			ranges;
 			reg-names = "ierb", "prb", "netcmix";
 			#address-cells = <1>;
 			#size-cells = <1>;
 			power-domains = <&netc_mix>;
-			ranges;
 
 			netc: ethernet {
 				compatible = "nxp,imx-netc";
+				ranges;
 				interrupt-parent = <&irqsteer_master0>;
 				interrupts = <13 0>;
 				#address-cells = <1>;
 				#size-cells = <1>;
-				ranges;
+
+				emdio: mdio@4cb00000 {
+					compatible = "nxp,imx-netc-emdio";
+					reg = <0x4cb00000 0x100000>,
+					      <0x4cce0000 0x2000>;
+					reg-names = "pfconfig", "basic";
+					clocks = <&scmi_clk IMX952_CLK_ENET>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+					power-domains = <&netc_mix>;
+					status = "disabled";
+				};
 
 				enetc_psi0: ethernet@4cc00000 {
 					compatible = "nxp,imx-netc-psi";
@@ -966,18 +1004,6 @@
 					status = "disabled";
 				};
 
-				emdio: mdio@4cb00000 {
-					compatible = "nxp,imx-netc-emdio";
-					reg = <0x4cb00000 0x100000>,
-					      <0x4cce0000 0x2000>;
-					reg-names = "pfconfig", "basic";
-					clocks = <&scmi_clk IMX952_CLK_ENET>;
-					#address-cells = <1>;
-					#size-cells = <0>;
-					power-domains = <&netc_mix>;
-					status = "disabled";
-				};
-
 				enetc_ptp_clock: ptp_clock@4ccc0000 {
 					compatible = "nxp,netc-ptp-clock";
 					reg = <0x4ccc0000 0x10000>;
@@ -986,15 +1012,6 @@
 					status = "disabled";
 				};
 			};
-		};
-
-		sar_adc: adc@44530000 {
-			compatible = "nxp,sar-adc";
-			reg = <0x44530000 DT_SIZE_K(64)>;
-			interrupts = <201 0>;
-			#io-channel-cells = <1>;
-			clocks = <&scmi_clk IMX952_CLK_ADC>;
-			status = "disabled";
 		};
 	};
 };
