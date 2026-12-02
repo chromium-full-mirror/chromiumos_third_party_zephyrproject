@@ -11,7 +11,8 @@
  */
 #define SRAM_IRAM_START  (SRAM_DRAM_START + IRAM_DRAM_OFFSET)
 #define SRAM_DRAM_START  DT_REG_ADDR(DT_NODELABEL(sram0))
-#define SRAM_CACHE_SIZE  (CONFIG_ESP32S2_INSTRUCTION_CACHE_SIZE + CONFIG_ESP32S2_DATA_CACHE_SIZE)
+#define SRAM_CACHE_SIZE                                                                            \
+	(CONFIG_SOC_ESP32S2_INSTRUCTION_CACHE_SIZE + CONFIG_SOC_ESP32S2_DATA_CACHE_SIZE)
 
 /* RTC SLOW RAM (8k) */
 #define RCT_SLOW_RAM_START DT_REG_ADDR(DT_NODELABEL(rtc_slow_ram))
@@ -40,7 +41,6 @@
 #define IRAM_DRAM_OFFSET         0x70000
 #define DRAM_SHARED_BUFFERS_START       0x3ffea400
 #define DRAM_SHARED_BUFFERS_END         0x3fffc410
-#define DRAM_STACK_START 0x3fffc410
 #define DRAM_ROM_BSS_DATA_START  0x3fffe710
 
 /* Safety margin between MCUboot segments and ROM stack */

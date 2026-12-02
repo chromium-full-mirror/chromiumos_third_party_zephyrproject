@@ -46,6 +46,7 @@ LOG_MODULE_REGISTER(LOG_MODULE_NAME);
 #include "ieee802154_esp32.h"
 #include <esp_ieee802154.h>
 #include <esp_ieee802154_dev.h>
+#include <esp_timer.h>
 #include <esp_mac.h>
 
 #define IEEE802154_ESP32_TX_TIMEOUT_MS (100)
@@ -189,6 +190,9 @@ static void ieee802154_esp32_rx_deliver(const struct ieee802154_esp32_rx_msg *rx
 	net_pkt_set_ieee802154_lqi(pkt, frame_info->lqi);
 	net_pkt_set_ieee802154_rssi_dbm(pkt, frame_info->rssi);
 	net_pkt_set_ieee802154_ack_fpb(pkt, frame_info->pending);
+#if defined(CONFIG_NET_PKT_TIMESTAMP)
+	net_pkt_set_timestamp_ns(pkt, frame_info->timestamp * NSEC_PER_USEC);
+#endif
 
 	err = net_recv_data(data->iface, pkt);
 	if (err != 0) {
@@ -211,9 +215,9 @@ static void ieee802154_esp32_rx_thread_fn(void *p1, void *p2, void *p3)
 	}
 }
 
-K_THREAD_DEFINE(ieee802154_esp32_rx, CONFIG_IEEE802154_ESP32_RX_STACK_SIZE,
-		ieee802154_esp32_rx_thread_fn, NULL, NULL, NULL,
-		K_PRIO_PREEMPT(CONFIG_IEEE802154_ESP32_RX_THREAD_PRIORITY), 0, 0);
+K_KERNEL_THREAD_DEFINE(ieee802154_esp32_rx, CONFIG_IEEE802154_ESP32_RX_STACK_SIZE,
+		       ieee802154_esp32_rx_thread_fn, NULL, NULL, NULL,
+		       K_PRIO_PREEMPT(CONFIG_IEEE802154_ESP32_RX_THREAD_PRIORITY), 0, 0);
 
 /* Override weak function in components/ieee802154/esp_ieee802154.c */
 void IRAM_ATTR esp_ieee802154_receive_done(uint8_t *frame, esp_ieee802154_frame_info_t *frame_info)
@@ -509,16 +513,22 @@ static int esp32_tx(const struct device *dev, enum ieee802154_tx_mode tx_mode, s
 		break;
 	case IEEE802154_TX_MODE_TXTIME:
 	case IEEE802154_TX_MODE_TXTIME_CCA:
-		/**
-		 * The Espressif HAL functions seem to expect a system uptime in us stored as
-		 * uint32_t, which would overflow already after 1.2 hours. In addition to that, the
-		 * network time from PTP, which is returned by net_pkt_timestamp_ns, will most
-		 * probably have a different basis. Anyway, time-based transfers are required for
-		 * some Thread features, so this will have to be fixed in the future.
+		/* The esp_ieee802154_transmit_at() takes the low 32 bits of
+		 * esp_timer_get_time() in microseconds. The HAL compares the value
+		 * modulo 2^32 and programs the MAC timer with the difference, so the
+		 * target only has to stay within 2^31 us (about 35 minutes) of the
+		 * current time; a target already in the past fires immediately.
+		 * esp32_get_time() reports that same clock and the packet timestamp is
+		 * referred to it, so the truncation below loses nothing.
 		 *
-		 * See also:
-		 * - include/zephyr/net/net_time.h
-		 * - ../modules/hal/espressif/components/ieee802154/driver/esp_ieee802154_dev.c
+		 * Before this path can be reached, esp32_get_capabilities() has to
+		 * advertise IEEE802154_HW_TXTIME and the driver has to implement
+		 * get_sch_acc(). The target then also needs the offset from the packet
+		 * timestamp to the start of the SHR, which the ramp-up compensation in
+		 * the HAL does not cover.
+		 *
+		 * See hal_espressif/components/ieee802154/driver/esp_ieee802154_timer.c
+		 * for the comparison against esp_timer.
 		 */
 		net_time_us = net_pkt_timestamp_ns(pkt) / NSEC_PER_USEC;
 		err = esp_ieee802154_transmit_at(data->tx_psdu,
@@ -606,6 +616,13 @@ static int esp32_stop(const struct device *dev)
 	}
 
 	return 0;
+}
+
+static net_time_t esp32_get_time(const struct device *dev)
+{
+	ARG_UNUSED(dev);
+
+	return (net_time_t)esp_timer_get_time() * NSEC_PER_USEC;
 }
 
 static void esp32_ed_scan_work_handler(struct k_work *work)
@@ -746,9 +763,9 @@ static void esp32_iface_init(struct net_if *iface)
 #endif
 }
 
-static const struct ieee802154_radio_api esp32_radio_api = {
+static DEVICE_API(ieee802154_radio, esp32_radio_api) = {
 	.iface_api.init = esp32_iface_init,
-
+	.get_time         = esp32_get_time,
 	.get_capabilities = esp32_get_capabilities,
 	.cca              = esp32_cca,
 	.set_channel      = esp32_set_channel,

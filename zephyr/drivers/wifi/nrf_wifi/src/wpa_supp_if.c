@@ -359,6 +359,7 @@ void nrf_wifi_wpa_supp_event_proc_assoc_resp(void *if_priv,
 			event.assoc_info.req_ies_len = assoc_resp->req_ie_len;
 		}
 
+		nrf_wifi_twt_reset_flows(vif_ctx_zep);
 	}
 
 	if (vif_ctx_zep->supp_drv_if_ctx &&
@@ -405,6 +406,11 @@ void nrf_wifi_wpa_supp_event_proc_deauth(void *if_priv,
 	if (vif_ctx_zep->supp_drv_if_ctx && vif_ctx_zep->supp_callbk_fns.deauth) {
 		vif_ctx_zep->supp_callbk_fns.deauth(vif_ctx_zep->supp_drv_if_ctx,
 			&event, mgmt);
+	}
+
+	/* A local deauth is handled in nrf_wifi_wpa_supp_deauthenticate() */
+	if (event.deauth_info.locally_generated == 0) {
+		(void) nrf_wifi_twt_teardown_flows(vif_ctx_zep, 0, NRF_WIFI_MAX_TWT_FLOWS);
 	}
 }
 
@@ -1205,6 +1211,12 @@ int nrf_wifi_wpa_supp_signal_poll(void *if_priv, struct wpa_signal_info *si, uns
 		LOG_ERR("%s: Invalid params", __func__);
 		return ret;
 	}
+
+	/* Callers pass an uninitialized struct and not every field is filled in
+	 * below, so start from a known state.
+	 */
+	memset(si, 0, sizeof(*si));
+	si->current_noise = WPA_INVALID_NOISE;
 
 	vif_ctx_zep = if_priv;
 	rpu_ctx_zep = vif_ctx_zep->rpu_ctx_zep;
@@ -2575,7 +2587,7 @@ static int nrf_wifi_set_bss(struct nrf_wifi_vif_ctx_zep *vif_ctx_zep,
 	}
 
 	if (params->basic_rates) {
-		for (i = 0; params->basic_rates[i] != -1; i++) {
+		for (i = 0; params->basic_rates[i] > 0; i++) {
 			if (i >= ARRAY_SIZE(bss_info.basic_rates)) {
 				LOG_ERR("%s: basic_rates too big: %d (max %d)", __func__, i,
 					ARRAY_SIZE(bss_info.basic_rates));

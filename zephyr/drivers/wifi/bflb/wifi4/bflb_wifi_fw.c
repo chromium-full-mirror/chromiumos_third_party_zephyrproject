@@ -17,8 +17,8 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/sys_io.h>
 #include <zephyr/sys/byteorder.h>
+#include <zephyr/sys/util.h>
 
-#include <lmac_types.h>
 #include <bl60x_fw_api.h>
 #include <lmac_mac.h>
 #include <lmac_msg.h>
@@ -76,6 +76,7 @@ LOG_MODULE_DECLARE(bflb_wifi, CONFIG_WIFI_LOG_LEVEL);
 
 /* MM/ME init parameters (vendor defaults). */
 #define BFLB_TX_LIFETIME_MS         2000U
+#define BFLB_HT_CAPA_SGI_20         BIT(5)
 #define BFLB_MM_PHY_PARAM_BAND0     0x1U /* only band-config the 2.4G PHY supports */
 #define BFLB_MM_UAPSD_TIMEOUT_US    3000U
 #define BFLB_MM_LP_CLK_ACCURACY_PPM 20U
@@ -100,6 +101,11 @@ LOG_MODULE_DECLARE(bflb_wifi, CONFIG_WIFI_LOG_LEVEL);
 	(BFLB_SM_FLAG_MFP_IN_USE | BFLB_SM_FLAG_PMF_CAPABLE | BFLB_SM_FLAG_PMF_REQUIRED)
 
 #define BFLB_CHAN_FREQ_ANY UINT16_MAX
+
+/* Firmware station table: capability word and its MFP bit. */
+#define BFLB_STA_INFO_STRIDE 368U
+#define BFLB_STA_INFO_CAPA   308U
+#define BFLB_STA_CAPA_MFP    BIT(3)
 
 struct mm_version_cfm_raw {
 	uint32_t version_lmac;
@@ -129,6 +135,8 @@ extern struct sm_connect_req *sm_env[];
 extern int bl_wifi_register_wpa_cb_internal(const struct wpa_funcs *cb);
 extern int bl_wifi_set_appie_internal(uint8_t vif_idx, wifi_appie_t type, uint8_t *ie, uint16_t len,
 				      bool sta);
+extern void scanu_cached_scanresult_clear(void);
+extern uint8_t sta_info_tab[];
 
 static bool bssid_is_specific(const uint8_t *bssid);
 static bool bridge_sta_init(void);
@@ -481,14 +489,69 @@ static int bflb_send_status_cmd(struct bflb_wifi_dev *d, const char *name, uint1
 	return 0;
 }
 
+/* Rate word: format [13:11], short GI [9], bandwidth [8:7], index [6:0].
+ * Non-HT and HT20 single-stream rates are decoded.
+ */
+#define RATE_INFO_FMT_MASK GENMASK(13, 11)
+#define RATE_INFO_SGI      BIT(9)
+#define RATE_INFO_BW_MASK  GENMASK(8, 7)
+#define RATE_INFO_IDX_MASK 0x7fU
+#define RATE_FMT_NON_HT    0U
+#define RATE_FMT_HT_MF     2U
+#define RATE_FMT_HT_GF     3U
+
+const uint16_t bflb_wifi_legacy_rates_100kbps[] = {
+	10, 20, 55, 110, 60, 90, 120, 180, 240, 360, 480, 540,
+};
+
+/* HT20 MCS0-7 with the long guard interval, in 100 kbps units */
+static const uint16_t bflb_wifi_ht20_rates_100kbps[] = {
+	65, 130, 195, 260, 390, 520, 585, 650,
+};
+
+int bflb_wifi_phy_rate_kbps(uint8_t sta_idx)
+{
+	uint32_t info;
+	uint32_t rate;
+	uint32_t fmt;
+	uint32_t idx;
+
+	if (bflb_wifi_sta_rate_info(sta_idx, &info) != 0) {
+		return 0;
+	}
+
+	fmt = FIELD_GET(RATE_INFO_FMT_MASK, info);
+	idx = info & RATE_INFO_IDX_MASK;
+
+	if (fmt == RATE_FMT_NON_HT) {
+		if (idx >= ARRAY_SIZE(bflb_wifi_legacy_rates_100kbps)) {
+			return 0;
+		}
+		return (int)bflb_wifi_legacy_rates_100kbps[idx] * 100;
+	}
+
+	if (((fmt != RATE_FMT_HT_MF) && (fmt != RATE_FMT_HT_GF)) ||
+	    ((info & RATE_INFO_BW_MASK) != 0U) ||
+	    (idx >= ARRAY_SIZE(bflb_wifi_ht20_rates_100kbps))) {
+		return 0;
+	}
+
+	rate = (uint32_t)bflb_wifi_ht20_rates_100kbps[idx] * 100U;
+	/* The short guard interval shortens each symbol from 4 us to 3.6 us */
+	if ((info & RATE_INFO_SGI) != 0U) {
+		rate = rate * 10U / 9U;
+	}
+
+	return (int)rate;
+}
+
 static void bflb_init_me_config(struct me_config_req *m)
 {
 	memset(m, 0, sizeof(*m));
-	/* Force legacy 802.11g -- with HT advertised the AP enables A-MPDU/
-	 * BlockAck for unicast TX and the BL602 MAC HW BA reassembly path
-	 * doesn't reliably surface unicast frames afterwards.
-	 */
-	m->ht_supp = 0;
+	/* HT20, MCS0-7, short GI */
+	m->ht_supp = 1;
+	m->ht_cap.ht_capa_info = BFLB_HT_CAPA_SGI_20;
+	m->ht_cap.mcs_rate[0] = 0xFF;
 	m->vht_supp = 0;
 	m->ps_on = 0;
 	m->tx_lft = BFLB_TX_LIFETIME_MS;
@@ -538,6 +601,8 @@ static void bflb_connect_fill_bssid(struct bflb_wifi_dev *d, struct sm_connect_r
 
 static void bflb_handle_sm_connect_ind(struct bflb_wifi_dev *d, const struct sm_connect_ind *ind)
 {
+	uint32_t *capa;
+
 	LOG_INF("connect status=%u reason=%u vif=%u ap=%u qos=%u freq=%u", ind->status_code,
 		ind->reason_code, ind->vif_idx, ind->ap_idx, ind->qos, ind->center_freq);
 
@@ -552,6 +617,12 @@ static void bflb_handle_sm_connect_ind(struct bflb_wifi_dev *d, const struct sm_
 		/* BSS address feeds the MAC HW RX filter. */
 		bflb_nxmac_write_addr(d->connected_bssid, NXMAC_BSS_ADDR_LOW_REG,
 				      NXMAC_BSS_ADDR_HIGH_REG);
+		/* The blob drops the AP MFP capability; restore it so the deauth is protected. */
+		if (g_supp_ctx.conn_sae) {
+			capa = (uint32_t *)&sta_info_tab[(ind->ap_idx * BFLB_STA_INFO_STRIDE) +
+							 BFLB_STA_INFO_CAPA];
+			*capa |= BFLB_STA_CAPA_MFP;
+		}
 	}
 
 	bflb_wifi_post_event(BFLB_WIFI_EVT_CONNECTED, ind->status_code);
@@ -812,6 +883,10 @@ void bflb_wifi_handle_e2a_msg(struct bflb_wifi_dev *d, uint16_t id, const void *
 
 	case SCANU_START_CFM:
 	case SCAN_DONE_IND:
+		/* The FW never empties its 6-slot BSS cache after a host scan;
+		 * a full cache makes the next join drop its target (status 14).
+		 */
+		scanu_cached_scanresult_clear();
 		LOG_DBG("scan done, %u APs", bflb_wifi_scan_count());
 		bflb_wifi_post_event(BFLB_WIFI_EVT_SCAN_DONE, 0);
 		break;

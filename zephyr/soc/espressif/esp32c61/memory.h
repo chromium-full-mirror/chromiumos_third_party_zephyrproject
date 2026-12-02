@@ -31,7 +31,6 @@
 
 #define DRAM_SHARED_BUFFERS_START 0x4083e670
 #define DRAM_SHARED_BUFFERS_END   0x4084c670
-#define DRAM_STACK_START          DRAM_SHARED_BUFFERS_END
 
 /* Upper boundary of user-usable SRAM: the ROM shared buffers are
  * reclaimed as heap once the application is running, while the ROM CPU
@@ -90,7 +89,7 @@
  * the linker uses the full virtual range the MMU can map, not the physical
  * chip size. Shares the same bus as IROM/DROM (unified cache). Physical
  * PSRAM size is enforced by the ext_ram-overflow ASSERT in default.ld
- * using CONFIG_ESP_SPIRAM_SIZE.
+ * using CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM_SIZE.
  */
 #define EXTRAM_START DT_REG_ADDR(DT_NODELABEL(ext_ram))
 #define EXTRAM_SIZE  DT_REG_SIZE(DT_NODELABEL(ext_ram))

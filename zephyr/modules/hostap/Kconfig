@@ -10,6 +10,7 @@ config WIFI_NM_WPA_SUPPLICANT
 	select POSIX_TIMERS
 	select POSIX_SIGNALS
 	select POSIX_API
+	select NET_INTERFACE_NAME
 	select XSI_SINGLE_PROCESS
 	select NET_SOCKETS
 	select NET_SOCKETS_PACKET
@@ -19,6 +20,7 @@ config WIFI_NM_WPA_SUPPLICANT
 	select COMMON_LIBC_MALLOC
 	select ZVFS
 	select ZVFS_EVENTFD
+	select CRC
 	help
 	  WPA supplicant as a network management backend for WIFI_NM.
 
@@ -45,9 +47,14 @@ config WIFI_NM_WPA_SUPPLICANT_GLOBAL_HEAP
 if !WIFI_NM_WPA_SUPPLICANT_GLOBAL_HEAP
 config WIFI_NM_WPA_SUPPLICANT_HEAP
 	int "Dedicated memory pool for wpa_supplicant"
+	def_int 84560 if WIFI_NM_HOSTAPD_CRYPTO_ENTERPRISE && \
+		WIFI_NM_WPA_SUPPLICANT_CRYPTO_ENTERPRISE
+	def_int 72560 if WIFI_NM_HOSTAPD_CRYPTO_ENTERPRISE
+	def_int 78560 if WIFI_NM_HOSTAPD_AP && WIFI_NM_WPA_SUPPLICANT_CRYPTO_ENTERPRISE
 	def_int 66560 if WIFI_NM_HOSTAPD_AP
+	def_int 72000 if WIFI_USAGE_MODE_STA_AP && WIFI_NM_WPA_SUPPLICANT_CRYPTO_ENTERPRISE
 	def_int 60000 if WIFI_USAGE_MODE_STA_AP
-	def_int 55000 if WIFI_NM_WPA_SUPPLICANT_CRYPTO_ENTERPRISE
+	def_int 67000 if WIFI_NM_WPA_SUPPLICANT_CRYPTO_ENTERPRISE
 	def_int 41808 if WIFI_NM_WPA_SUPPLICANT_AP
 	def_int 40000 if WIFI_NM_MAX_MANAGED_INTERFACES=2
 	# 30K is mandatory, but might need more for long duration use cases
@@ -63,6 +70,22 @@ config HEAP_MEM_POOL_ADD_SIZE_HOSTAP
 	def_int 41808 if WIFI_NM_WPA_SUPPLICANT_AP
 	# 30K is mandatory, but might need more for long duration use cases
 	def_int 30000
+
+config HEAP_MEM_POOL_ADD_SIZE_HOSTAP_STA_ENTERPRISE_CREDS
+	int "Heap size for the station enterprise credential copies"
+	default 12000 if WIFI_NM_WPA_SUPPLICANT_CRYPTO_ENTERPRISE
+	default 0
+	help
+	  Heap reserved for the copies of the enterprise certificates and keys
+	  that the station glue keeps until the credentials are replaced.
+
+config HEAP_MEM_POOL_ADD_SIZE_HOSTAP_AP_ENTERPRISE_CREDS
+	int "Heap size for the access point enterprise credential copies"
+	default 6000 if WIFI_NM_HOSTAPD_CRYPTO_ENTERPRISE
+	default 0
+	help
+	  Heap reserved for the copies of the enterprise certificates and keys
+	  that the access point glue keeps until the credentials are replaced.
 endif # WIFI_NM_WPA_SUPPLICANT_GLOBAL_HEAP
 
 
@@ -176,6 +199,13 @@ config WIFI_NM_WPA_SUPPLICANT_RRM
 	default y
 endif
 
+config WIFI_NM_WPA_SUPPLICANT_NO_6GHZ
+	bool "Disable 6 GHz band support"
+	default y if !WIFI_HAS_6_GHZ
+	help
+	  Disable support for operating in the 6 GHz band, for radios that
+	  only support the 2.4 GHz and 5 GHz bands.
+
 config WIFI_NM_WPA_SUPPLICANT_LEGACY_CRYPTO
 	bool "Legacy (non-FIPS) crypto for backward compatibility"
 	default y
@@ -238,9 +268,9 @@ config WIFI_NM_WPA_SUPPLICANT_CRYPTO_ALT
 	select MBEDTLS_CIPHER
 	select MBEDTLS_PKCS5_C
 	select MBEDTLS_MD_C
+	select MBEDTLS_ASN1_PARSE_C
+	select MBEDTLS_PK_PARSE_C
 	select MBEDTLS_PK_WRITE_C
-	select MBEDTLS_CIPHERSUITE_TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA384
-	select MBEDTLS_CIPHERSUITE_TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256
 	select MBEDTLS_NIST_KW_C
 	select MBEDTLS_HAVE_ASM
 	select MBEDTLS_CTR_DRBG_C
@@ -268,6 +298,7 @@ config WIFI_NM_WPA_SUPPLICANT_CRYPTO_MBEDTLS_PSA
 	select PSA_CRYPTO
 	select MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
 	select PSA_WANT_ALG_ECDH
+	select PSA_WANT_ECC_SECP_R1_256
 	select PSA_WANT_ALG_HMAC
 	select PSA_WANT_ALG_CCM
 	select PSA_WANT_ALG_CTR
@@ -279,15 +310,14 @@ config WIFI_NM_WPA_SUPPLICANT_CRYPTO_MBEDTLS_PSA
 	select PSA_WANT_ALG_PBKDF2_HMAC
 	select PSA_WANT_ALG_CMAC
 	select PSA_WANT_ALG_PBKDF2_AES_CMAC_PRF_128
+	select PSA_WANT_ALG_CBC_NO_PADDING if WIFI_NM_WPA_SUPPLICANT_WPS || \
+		WIFI_NM_HOSTAPD_WPS || WIFI_NM_WPA_SUPPLICANT_CRYPTO_ENTERPRISE
+	select PSA_WANT_ALG_ECB_NO_PADDING
 	select PSA_WANT_KEY_TYPE_AES
 	select PSA_WANT_KEY_TYPE_ECC_KEY_PAIR_IMPORT
 	select PSA_WANT_KEY_TYPE_ECC_KEY_PAIR_EXPORT
 	select PSA_WANT_KEY_TYPE_ECC_KEY_PAIR_GENERATE
 	select PSA_WANT_KEY_TYPE_ECC_PUBLIC_KEY
-	select PSA_WANT_KEY_TYPE_RSA_KEY_PAIR_IMPORT
-	select PSA_WANT_KEY_TYPE_RSA_KEY_PAIR_EXPORT
-	select PSA_WANT_KEY_TYPE_RSA_KEY_PAIR_GENERATE
-	select PSA_WANT_KEY_TYPE_RSA_PUBLIC_KEY
 	select PSA_WANT_KEY_TYPE_DERIVE
 	select PSA_WANT_KEY_TYPE_HMAC
 	help
@@ -298,13 +328,28 @@ config WIFI_NM_WPA_SUPPLICANT_CRYPTO_ENTERPRISE
 	select MBEDTLS_PEM_PARSE_C
 	select MBEDTLS_PEM_WRITE_C
 	select MBEDTLS_SSL_SERVER_NAME_INDICATION
+	select MBEDTLS_X509_CRT_PARSE_C
 	select MBEDTLS_X509_CRL_PARSE_C
 	select MBEDTLS_SSL_PROTO_TLS1_2
+	select MBEDTLS_SSL_CLI_C
+	select MBEDTLS_SSL_SRV_C
 	select MBEDTLS_SSL_KEYING_MATERIAL_EXPORT
 	select NOT_SECURE
 	select WIFI_CERTIFICATE_LIB
 	select MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA_ENABLED
 	select MBEDTLS_SSL_EXTENDED_MASTER_SECRET
+	select MBEDTLS_CIPHERSUITE_TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA384 if \
+		WIFI_NM_WPA_SUPPLICANT_CRYPTO_ALT
+	select MBEDTLS_CIPHERSUITE_TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256 if \
+		WIFI_NM_WPA_SUPPLICANT_CRYPTO_ALT
+	select PSA_WANT_KEY_TYPE_RSA_KEY_PAIR_IMPORT if WIFI_NM_WPA_SUPPLICANT_CRYPTO_MBEDTLS_PSA
+	select PSA_WANT_KEY_TYPE_RSA_KEY_PAIR_EXPORT if WIFI_NM_WPA_SUPPLICANT_CRYPTO_MBEDTLS_PSA
+	select PSA_WANT_KEY_TYPE_RSA_KEY_PAIR_GENERATE if WIFI_NM_WPA_SUPPLICANT_CRYPTO_MBEDTLS_PSA
+	select PSA_WANT_KEY_TYPE_RSA_PUBLIC_KEY if WIFI_NM_WPA_SUPPLICANT_CRYPTO_MBEDTLS_PSA
+	select PSA_WANT_ALG_ECDSA if WIFI_NM_WPA_SUPPLICANT_CRYPTO_MBEDTLS_PSA
+	select PSA_WANT_ALG_TLS12_PRF if WIFI_NM_WPA_SUPPLICANT_CRYPTO_MBEDTLS_PSA
+	select PSA_WANT_ALG_RSA_PKCS1V15_SIGN if WIFI_NM_WPA_SUPPLICANT_CRYPTO_MBEDTLS_PSA
+	select PSA_WANT_ALG_RSA_PSS if WIFI_NM_WPA_SUPPLICANT_CRYPTO_MBEDTLS_PSA
 	depends on !WIFI_NM_WPA_SUPPLICANT_CRYPTO_NONE
 	help
 	  Enable Enterprise Crypto support for WiFi. This feature
@@ -467,6 +512,12 @@ config WIFI_NM_WPA_SUPPLICANT_EAPOL
 	bool "EAPoL supplicant"
 	default y if WIFI_NM_WPA_SUPPLICANT_CRYPTO_ENTERPRISE
 
+config WIFI_NM_WPA_SUPPLICANT_PMKSA_CACHE
+	bool
+	depends on !WIFI_NM_WPA_SUPPLICANT_CRYPTO_NONE
+	depends on WIFI_NM_WPA_SUPPLICANT_EAPOL || WIFI_NM_WPA_SUPPLICANT_CRYPTO_ENTERPRISE
+	default y if WIFI_MGMT_PMKSA_IMPORT || WIFI_MGMT_PMKSA_EXPORT
+
 config WIFI_NM_WPA_SUPPLICANT_CLI
 	bool "CLI support for wpa_supplicant"
 
@@ -536,6 +587,7 @@ config WIFI_NM_WPA_SUPPLICANT_DPP
 	select MBEDTLS_X509_CSR_WRITE_C
 	select MBEDTLS_X509_CSR_PARSE_C
 	select MBEDTLS_ECP_NIST_OPTIM
+	select PSA_WANT_ALG_ECDSA
 	select PSA_WANT_ECC_SECP_R1_384
 
 config WIFI_NM_WPA_SUPPLICANT_NAN
@@ -586,6 +638,8 @@ config WIFI_NM_WPA_SUPPLICANT_ROAMING
 	  STA will try to find an AP with better RSSI. If found, STA will reassociate
 	  to the new AP automatically without losing connection.
 
+	  This option is mutually exclusive with WIFI_NM_WPA_SUPPLICANT_BGSCAN.
+
 config WIFI_NM_WPA_SUPPLICANT_ROAMING_RETRY
 	int "Retry count on every roaming method"
 	depends on WIFI_NM_WPA_SUPPLICANT_ROAMING
@@ -609,6 +663,12 @@ config WIFI_NM_WPA_SUPPLICANT_BGSCAN
 	bool "Background scanning (for legacy roaming), recommended if 802.11r is not supported"
 	depends on WIFI_NM_WPA_SUPPLICANT_WNM
 	depends on !WIFI_NM_WPA_SUPPLICANT_ROAMING
+	help
+	  Enable periodic background scans so wpa_supplicant can move to a
+	  better AP (legacy roaming). Recommended when 802.11r is not supported.
+
+	  This option is mutually exclusive with WIFI_NM_WPA_SUPPLICANT_ROAMING.
+	  Disable ROAMING to make this option selectable.
 
 if WIFI_NM_WPA_SUPPLICANT_BGSCAN
 
@@ -795,6 +855,9 @@ config NO_RRM
 	bool
 
 config NO_WMM_AC
+	bool
+
+config NO_6GHZ
 	bool
 
 config DPP

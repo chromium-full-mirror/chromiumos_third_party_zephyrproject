@@ -493,6 +493,12 @@ static int tester_send(const struct device *dev, struct net_pkt *pkt)
 
 	icmp = get_icmp_hdr(pkt);
 
+	/* MLD reports are sent by the stack on its own and are not counted */
+	if (icmp->type == NET_ICMPV6_MLDv2 || icmp->type == NET_ICMPV6_MLDv1_REPORT ||
+	    icmp->type == NET_ICMPV6_MLDv1_DONE) {
+		return 0;
+	}
+
 	atomic_inc(&pkt_num);
 
 	/* Reply with RA message */
@@ -538,7 +544,7 @@ out:
 /* Ethernet interface (interface under test) */
 struct net_test_ipv6 net_test_data;
 
-static const struct ethernet_api net_test_if_api = {
+static DEVICE_API(ethernet, net_test_if_api) = {
 	.iface_api.init = net_test_iface_init,
 	.send = tester_send,
 };
@@ -587,7 +593,7 @@ static int dummy_send(const struct device *dev, struct net_pkt *pkt)
 
 struct net_test_ipv6 net_dummy_data;
 
-static const struct dummy_api net_dummy_if_api = {
+static DEVICE_API(dummy, net_dummy_if_api) = {
 		.iface_api.init = net_test_iface_init,
 		.send = dummy_send,
 };
@@ -1044,6 +1050,8 @@ ZTEST(net_ipv6, test_send_neighbor_discovery)
 		.fn = expect_nd_ns,
 		.user_data = &ctx
 	};
+	struct net_stats_ip ipv6_stats_before = { 0 };
+	struct net_stats_ip ipv6_stats_after = { 0 };
 	enum net_verdict verdict;
 	struct net_nbr *nbr;
 	struct k_mem_slab *tx;
@@ -1064,6 +1072,10 @@ ZTEST(net_ipv6, test_send_neighbor_discovery)
 
 	avail_buf_count = atomic_get(&tx_data->avail_count);
 	avail_pkt_count = k_mem_slab_num_free_get(tx);
+
+	zassert_ok(net_mgmt(NET_REQUEST_STATS_GET_IPV6, NULL, &ipv6_stats_before,
+			    sizeof(ipv6_stats_before)),
+		   "Failed to retrieve stats");
 
 	verdict = send_msg(&my_addr, &test_router_addr);
 	zassert_equal(verdict, NET_OK, "Packet was dropped (%d)", verdict);
@@ -1101,6 +1113,16 @@ ZTEST(net_ipv6, test_send_neighbor_discovery)
 	/* Packet count should be 4 as we sent one more packet. */
 	zassert_equal(atomic_get(&pkt_num), 4, "Unexpected number of packets sent (%ld)",
 		      atomic_get(&pkt_num));
+
+	/* A packet that waited for the neighbor is counted once, when it is
+	 * sent, so the counter matches the packets the driver got.
+	 */
+	zassert_ok(net_mgmt(NET_REQUEST_STATS_GET_IPV6, NULL, &ipv6_stats_after,
+			    sizeof(ipv6_stats_after)),
+		   "Failed to retrieve stats");
+	zexpect_equal(ipv6_stats_after.sent - ipv6_stats_before.sent, atomic_get(&pkt_num),
+		      "IPv6 sent count %u differs from packets sent %ld",
+		      ipv6_stats_after.sent - ipv6_stats_before.sent, atomic_get(&pkt_num));
 
 	/* If there are anything pending by the NS reply timer, then
 	 * 1 is returned. A pending timer does not imply that a TX packet or
@@ -1187,6 +1209,24 @@ static void tx_pool_snapshot(struct tx_pool_snapshot *snap)
 
 	snap->pkts = (int)k_mem_slab_num_free_get(tx);
 	snap->bufs = (int)atomic_get(&tx_data->avail_count);
+
+	/* Messages the stack sends on its own, such as MLD reports, may be in
+	 * flight: sample again until two readings agree.
+	 */
+	for (int i = 0; i < 10; i++) {
+		int pkts, bufs;
+
+		k_sleep(K_MSEC(10));
+
+		pkts = (int)k_mem_slab_num_free_get(tx);
+		bufs = (int)atomic_get(&tx_data->avail_count);
+		if (pkts == snap->pkts && bufs == snap->bufs) {
+			break;
+		}
+
+		snap->pkts = pkts;
+		snap->bufs = bufs;
+	}
 }
 
 static void assert_tx_pool_restored(const struct tx_pool_snapshot *before)
@@ -1557,6 +1597,175 @@ ZTEST(net_ipv6, test_send_neighbor_discovery_nbr_rm_pending)
 	assert_tx_pool_restored(&before);
 }
 
+static K_SEM_DEFINE(nbr_rm_sender_done, 0, 1);
+static int nbr_rm_sender_ret;
+
+static void nbr_rm_sender(void *p1, void *p2, void *p3)
+{
+	ARG_UNUSED(p1);
+	ARG_UNUSED(p2);
+	ARG_UNUSED(p3);
+
+	nbr_rm_sender_ret = send_msg(&my_addr, &test_router_addr);
+	k_sem_give(&nbr_rm_sender_done);
+}
+
+K_THREAD_STACK_DEFINE(nbr_rm_sender_stack, 2048);
+static struct k_thread nbr_rm_sender_thread;
+
+/* The mutex the sender is blocked on, or NULL if it is not blocked on one. */
+static struct k_mutex *nbr_rm_sender_waits_on(void)
+{
+	if ((nbr_rm_sender_thread.base.thread_state & _THREAD_PENDING) == 0U ||
+	    nbr_rm_sender_thread.base.pended_on == NULL) {
+		return NULL;
+	}
+
+	return CONTAINER_OF(nbr_rm_sender_thread.base.pended_on, struct k_mutex, wait_q);
+}
+
+/* Earlier tests take the interface down and up, which restarts duplicate
+ * address detection. When it succeeds, dad_timeout() removes the neighbor
+ * entry for the address on the work queue running the stack's timers, and the
+ * neighbor lock it takes for that would be handed over ahead of the sender. Once no address
+ * is tentative, that work has run.
+ */
+static bool wait_for_dad_done(struct net_if *iface, int32_t timeout_ms)
+{
+	int64_t end = k_uptime_get() + timeout_ms;
+
+	while (k_uptime_get() <= end) {
+		bool tentative = false;
+
+		ARRAY_FOR_EACH(iface->config.ip.ipv6->unicast, i) {
+			if (iface->config.ip.ipv6->unicast[i].is_used &&
+			    iface->config.ip.ipv6->unicast[i].addr_state == NET_ADDR_TENTATIVE) {
+				tentative = true;
+			}
+		}
+
+		if (!tentative) {
+			return true;
+		}
+
+		k_sleep(K_MSEC(10));
+	}
+
+	return false;
+}
+
+/* For a link-local next hop net_ipv6_prepare_for_send() takes the interface
+ * from the neighbor cache. The neighbor is removed by a higher priority
+ * thread that was waiting for the neighbor lock, right after the sender's
+ * lookup released it. The sender must not use the entry it found: removal
+ * clears nbr->iface, and the packet must still go out through neighbor
+ * discovery on the interface it was sent on.
+ *
+ * The lock itself orders the threads. This thread, cooperative, holds it and
+ * lets the sender, preemptible and lowest, block on it inside the lookup.
+ * Releasing it hands it to the sender without running it, and the removal
+ * then blocks until the sender has done its lookup and released the lock.
+ * For a link-local destination that lookup is the first time the send path
+ * takes the neighbor lock.
+ */
+ZTEST(net_ipv6, test_send_neighbor_discovery_nbr_rm_after_lookup)
+{
+	static struct test_nd_count_context ctx = {
+		.exp_ns_addr = &test_router_addr,
+	};
+	static struct test_ns_handler handler = {
+		.fn = count_nd_ns,
+		.user_data = &ctx
+	};
+	static const uint8_t mac[] = { 0x00, 0x60, 0x97, 0x07, 0x69, 0xea };
+	struct tx_pool_snapshot before;
+	struct net_linkaddr lladdr;
+	struct k_mutex *lock = NULL;
+	struct net_nbr *nbr;
+
+	/* Priorities only order the threads that share a CPU. */
+	Z_TEST_SKIP_IFDEF(CONFIG_SMP);
+
+	(void)net_ipv6_nbr_rm(TEST_NET_IF, &test_router_addr);
+	zassert_true(wait_for_dad_done(TEST_NET_IF, 2 * WAIT_TIME_LONG),
+		     "Duplicate address detection did not finish");
+
+	zassert_false(net_if_ipv6_addr_onlink(NULL, &test_router_addr),
+		      "The neighbor is on-link by prefix");
+
+	/* Removing an entry with a known link address is what clears its
+	 * interface pointer.
+	 */
+	zassert_ok(net_linkaddr_set(&lladdr, mac, sizeof(mac)));
+	nbr = net_ipv6_nbr_add(TEST_NET_IF, &test_router_addr, &lladdr, false,
+			       NET_IPV6_NBR_STATE_STALE);
+	zassert_not_null(nbr, "Neighbor not added");
+	zassert_not_equal(nbr->idx, NET_NBR_LLADDR_UNKNOWN, "Link address not set");
+
+	atomic_clear(&ctx.ns_count);
+	ns_handler = &handler;
+	nbr_rm_sender_ret = -1;
+	k_sem_reset(&nbr_rm_sender_done);
+
+	tx_pool_snapshot(&before);
+
+	net_ipv6_nbr_lock();
+
+	k_thread_create(&nbr_rm_sender_thread, nbr_rm_sender_stack,
+			K_THREAD_STACK_SIZEOF(nbr_rm_sender_stack), nbr_rm_sender,
+			NULL, NULL, NULL, K_PRIO_PREEMPT(10), 0, K_NO_WAIT);
+
+	for (int i = 0; i < 100 && lock == NULL; i++) {
+		k_sleep(K_MSEC(10));
+		lock = nbr_rm_sender_waits_on();
+	}
+
+	if (lock == NULL || lock->owner != k_current_get()) {
+		/* The sender did not block on the neighbor lock, so the order
+		 * this test needs cannot be set up.
+		 */
+		TC_PRINT("sender did not block on the neighbor lock\n");
+		net_ipv6_nbr_unlock();
+		goto skip;
+	}
+
+	net_ipv6_nbr_unlock();
+
+	if (lock->owner != &nbr_rm_sender_thread) {
+		/* Another thread was waiting for the lock ahead of the sender
+		 * and got it.
+		 */
+		TC_PRINT("neighbor lock handed to %p, not to the sender\n", lock->owner);
+		goto skip;
+	}
+
+	zassert_true(net_ipv6_nbr_rm(TEST_NET_IF, &test_router_addr),
+		     "Neighbor not found.");
+	zassert_equal(k_sem_count_get(&nbr_rm_sender_done), 0,
+		      "The sender finished before the neighbor was removed");
+
+	zassert_ok(k_sem_take(&nbr_rm_sender_done, K_MSEC(WAIT_TIME)),
+		   "The sender did not finish");
+	k_thread_join(&nbr_rm_sender_thread, K_FOREVER);
+
+	zassert_equal(nbr_rm_sender_ret, 0, "Packet was dropped (%d)", nbr_rm_sender_ret);
+	zassert_true(wait_for_count(&ctx.ns_count, 1, WAIT_TIME),
+		     "No NS sent for the removed neighbor (%ld)", atomic_get(&ctx.ns_count));
+
+	zassert_true(net_ipv6_nbr_rm(TEST_NET_IF, &test_router_addr),
+		     "Neighbor not found.");
+
+	assert_tx_pool_restored(&before);
+	return;
+
+skip:
+	zassert_ok(k_sem_take(&nbr_rm_sender_done, K_MSEC(WAIT_TIME)),
+		   "The sender did not finish");
+	k_thread_join(&nbr_rm_sender_thread, K_FOREVER);
+	(void)net_ipv6_nbr_rm(TEST_NET_IF, &test_router_addr);
+	ztest_test_skip();
+}
+
 /**
  * @brief IPv6 prefix timeout
  */
@@ -1579,6 +1788,37 @@ ZTEST(net_ipv6, test_prefix_timeout)
 	prefix = net_if_ipv6_prefix_lookup(TEST_NET_IF, &addr, len);
 	zassert_is_null(prefix, "Prefix %s/%d should have expired",
 			net_sprint_ipv6_addr(&addr), len);
+}
+
+/* A prefix that expires after IPv6 was turned off on the interface must not
+ * leave the interface locked.
+ */
+ZTEST(net_ipv6, test_prefix_timeout_ipv6_off)
+{
+	struct net_if_ipv6_prefix *prefix;
+	struct net_in6_addr addr = { { { 0x20, 1, 0x0d, 0xb8, 44, 0, 0, 0,
+				     0, 0, 0, 0, 0, 0, 0, 0 } } };
+	struct net_if *iface = TEST_NET_IF;
+	uint32_t lifetime = 1U;
+	int len = 64;
+	int ret;
+
+	prefix = net_if_ipv6_prefix_add(iface, &addr, len, lifetime);
+	zassert_not_null(prefix, "Cannot get prefix");
+
+	net_if_ipv6_prefix_set_lf(prefix, false);
+	net_if_ipv6_prefix_set_timer(prefix, lifetime);
+
+	net_if_flag_clear(iface, NET_IF_IPV6);
+	k_sleep(K_SECONDS(lifetime * 2U));
+	net_if_flag_set(iface, NET_IF_IPV6);
+
+	ret = k_mutex_lock(&iface->lock, K_MSEC(100));
+	zassert_ok(ret, "Interface left locked after the prefix expired");
+	k_mutex_unlock(&iface->lock);
+
+	zexpect_is_null(net_if_ipv6_prefix_lookup(iface, &addr, len),
+			"Prefix %s/%d should have expired", net_sprint_ipv6_addr(&addr), len);
 }
 
 ZTEST(net_ipv6, test_prefix_timeout_long)
@@ -1864,6 +2104,51 @@ ZTEST(net_ipv6, test_rs_after_iface_up_carrier_delayed)
 ZTEST(net_ipv6, test_rs_after_carrier_toggle)
 {
 	verify_rs_on_iface_event(test_iface_carrier_off_on);
+}
+
+static bool rs_retry_tx(struct net_pkt *pkt, void *user_data)
+{
+	ARG_UNUSED(pkt);
+	ARG_UNUSED(user_data);
+
+	/* No router answers the solicitations. */
+	return true;
+}
+
+/* Router Solicitations started on two interfaces at the same time expire in
+ * the same timer run, and both interfaces must solicit again.
+ */
+ZTEST(net_ipv6, test_rs_retry_on_every_expired_iface)
+{
+	static struct test_tx_handler handler = {
+		.fn = rs_retry_tx,
+	};
+	struct net_if *ifaces[] = {
+		TEST_NET_IF,
+		net_if_lookup_by_dev(DEVICE_GET(eth_ipv6_net_dummy)),
+	};
+
+	tx_handler = &handler;
+
+	ARRAY_FOR_EACH(ifaces, i) {
+		zassert_not_null(ifaces[i], "Interface %zu not found", i);
+		zassert_not_null(ifaces[i]->config.ip.ipv6, "Interface %zu has no IPv6", i);
+
+		net_if_stop_rs(ifaces[i]);
+		ifaces[i]->config.ip.ipv6->rs_count = 0U;
+	}
+
+	ARRAY_FOR_EACH(ifaces, i) {
+		net_if_start_rs(ifaces[i]);
+	}
+
+	k_sleep(K_MSEC(CONFIG_NET_IPV6_RS_TIMEOUT * MSEC_PER_SEC + 100));
+
+	ARRAY_FOR_EACH(ifaces, i) {
+		zexpect_equal(ifaces[i]->config.ip.ipv6->rs_count, 1U,
+			      "Interface %zu did not solicit again", i);
+		net_if_stop_rs(ifaces[i]);
+	}
 }
 
 /**
@@ -2268,7 +2553,7 @@ ZTEST(net_ipv6, test_change_ll_addr)
 		     "Wrong link address 1");
 
 	/* As the net_ipv6_send_na() uses interface link address to
-	 * greate tllao, change the interface ll address here.
+	 * create tllao, change the interface ll address here.
 	 */
 	memcpy(ll_iface->addr, new_mac, sizeof(new_mac));
 

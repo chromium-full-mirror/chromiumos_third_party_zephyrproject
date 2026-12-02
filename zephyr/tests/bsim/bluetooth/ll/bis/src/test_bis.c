@@ -86,11 +86,11 @@ static struct bt_iso_chan bis_iso_chan = {
 };
 
 #define BIS_ISO_CHAN_COUNT 1
+#define SDU_SIZE           247U
 static struct bt_iso_chan *bis_channels[BIS_ISO_CHAN_COUNT] = { &bis_iso_chan };
 static uint16_t seq_num;
 
-NET_BUF_POOL_FIXED_DEFINE(bis_tx_pool, BIS_ISO_CHAN_COUNT,
-			  BT_ISO_SDU_BUF_SIZE(CONFIG_BT_ISO_TX_MTU),
+NET_BUF_POOL_FIXED_DEFINE(bis_tx_pool, BIS_ISO_CHAN_COUNT, BT_ISO_SDU_BUF_SIZE(SDU_SIZE),
 			  CONFIG_BT_CONN_TX_USER_DATA_SIZE, NULL);
 
 #if defined(CONFIG_BT_CTLR_ISO_VENDOR_DATA_PATH)
@@ -156,17 +156,16 @@ bool ll_data_path_sink_create(uint16_t handle, struct ll_iso_datapath *datapath,
 #define BUF_ALLOC_RETRY_TIMEOUT_US (1000) /* microseconds */
 #define BUF_ALLOC_RETRY_COUNT      (10U)
 
-NET_BUF_POOL_FIXED_DEFINE(tx_pool, CONFIG_BT_ISO_TX_BUF_COUNT,
-			  BT_ISO_SDU_BUF_SIZE(CONFIG_BT_ISO_TX_MTU),
+NET_BUF_POOL_FIXED_DEFINE(tx_pool, CONFIG_BT_ISO_TX_BUF_COUNT, BT_ISO_SDU_BUF_SIZE(SDU_SIZE),
 			  CONFIG_BT_CONN_TX_USER_DATA_SIZE, NULL);
 
 static struct k_work_delayable iso_send_work;
 
-BUILD_ASSERT(sizeof(seq_num) <= CONFIG_BT_ISO_TX_MTU);
+BUILD_ASSERT(sizeof(seq_num) <= SDU_SIZE);
 
 static void iso_send(struct k_work *work)
 {
-	static uint8_t iso_data[CONFIG_BT_ISO_TX_MTU];
+	static uint8_t iso_data[SDU_SIZE];
 	static bool data_initialized;
 	static uint8_t retry_yield_wq;
 	struct net_buf *buf;
@@ -201,7 +200,7 @@ static void iso_send(struct k_work *work)
 
 	net_buf_reserve(buf, BT_ISO_CHAN_SEND_RESERVE);
 	sys_put_le16(seq_num, iso_data);
-	iso_data_len = MAX(sizeof(seq_num), ((seq_num % CONFIG_BT_ISO_TX_MTU) + 1));
+	iso_data_len = MAX(sizeof(seq_num), ((seq_num % SDU_SIZE) + 1));
 	net_buf_add_mem(buf, iso_data, iso_data_len);
 
 	bs_trace_info_time(4, "ISO send: seq_num %u\n", seq_num);
@@ -352,7 +351,7 @@ static void create_big(struct bt_le_ext_adv *adv, struct bt_iso_big **big)
 				    BT_ISO_PACKING_INTERLEAVED :
 				    BT_ISO_PACKING_SEQUENTIAL);
 	big_create_param.framing = 0; /* 0 - unframed; 1 - framed */
-	iso_tx_qos.sdu = CONFIG_BT_ISO_TX_MTU; /* bytes */
+	iso_tx_qos.sdu = SDU_SIZE;    /* bytes */
 	iso_tx_qos.rtn = 2;
 	iso_tx_qos.phy = BT_GAP_LE_PHY_2M;
 	bis_iso_qos.tx = &iso_tx_qos;
@@ -1058,6 +1057,236 @@ static void test_iso_recv_main(void)
 	PASS("ISO recv test Passed\n");
 }
 
+#if !defined(CONFIG_TEST_LL_INTERFACE)
+#define RESYNC_COUNT           10U
+#define RESYNC_DURATION_MS     500U
+#define RESYNC_SDU_INTERVAL_MS 10U
+#define RESYNC_RELEASE_WAIT_MS 1000U
+
+static uint32_t volatile resync_valid_sdu_count;
+static int64_t volatile resync_connected_ms;
+static int64_t volatile resync_disconnected_ms;
+
+static void iso_resync_connected(struct bt_iso_chan *chan)
+{
+	resync_connected_ms = k_uptime_get();
+	iso_connected(chan);
+}
+
+static void iso_resync_disconnected(struct bt_iso_chan *chan, uint8_t reason)
+{
+	resync_disconnected_ms = k_uptime_get();
+	iso_disconnected(chan, reason);
+}
+
+static void iso_resync_recv(struct bt_iso_chan *chan, const struct bt_iso_recv_info *info,
+			    struct net_buf *buf)
+{
+	if ((info->flags & BT_ISO_FLAGS_VALID) != 0U) {
+		resync_valid_sdu_count++;
+	}
+}
+
+static uint8_t iso_rx_free_count(void)
+{
+	uint8_t count = 0U;
+
+	if (IS_ENABLED(CONFIG_BT_CTLR_SYNC_ISO)) {
+		while (ull_iso_pdu_rx_alloc_peek(count + 1U) != NULL) {
+			count++;
+		}
+	}
+
+	return count;
+}
+
+static struct bt_iso_chan_ops iso_resync_ops = {
+	.connected = iso_resync_connected,
+	.disconnected = iso_resync_disconnected,
+	.recv = iso_resync_recv,
+};
+
+static void test_iso_resync_main(void)
+{
+	struct bt_le_ext_adv *adv;
+	struct bt_iso_big *big;
+	int err;
+
+	printk("\n*ISO broadcast for re-sync test*\n");
+
+	err = bt_enable(NULL);
+	if (err != 0) {
+		FAIL("Could not init BT: %d\n", err);
+		return;
+	}
+
+	setup_ext_adv(&adv);
+
+	create_big(adv, &big);
+
+	k_work_init_delayable(&iso_send_work, iso_send);
+	err = k_work_schedule(&iso_send_work, K_NO_WAIT);
+	if (err < 0) {
+		FAIL("Could not schedule ISO send: %d\n", err);
+		return;
+	}
+
+	PASS("ISO broadcast for re-sync test Passed\n");
+}
+
+static void test_iso_recv_resync_main(void)
+{
+	struct bt_le_scan_param scan_param = {
+		.type = BT_LE_SCAN_TYPE_ACTIVE,
+		.options = BT_LE_SCAN_OPT_NONE,
+		.interval = 0x0004,
+		.window = 0x0004,
+	};
+	struct bt_le_per_adv_sync_param sync_create_param;
+	struct bt_iso_big_sync_param big_param = {0};
+	struct bt_le_per_adv_sync *sync = NULL;
+	struct bt_iso_big *big;
+	int err;
+
+	printk("\n*ISO receive re-sync test*\n");
+
+	err = bt_enable(NULL);
+	if (err != 0) {
+		FAIL("Could not init BT: %d\n", err);
+		return;
+	}
+
+	err = bt_le_scan_cb_register(&scan_callbacks);
+	if (err != 0) {
+		FAIL("Could not register scan callbacks: %d\n", err);
+		return;
+	}
+
+	err = bt_le_per_adv_sync_cb_register(&sync_cb);
+	if (err != 0) {
+		FAIL("Could not register PA sync callbacks: %d\n", err);
+		return;
+	}
+
+	is_periodic = false;
+	err = bt_le_scan_start(&scan_param, NULL);
+	if (err != 0) {
+		FAIL("Could not start scan: %d\n", err);
+		return;
+	}
+
+	while (!is_periodic) {
+		k_sleep(K_MSEC(100));
+	}
+
+	is_sync = false;
+	bt_addr_le_copy(&sync_create_param.addr, &per_addr);
+	sync_create_param.options = BT_LE_PER_ADV_SYNC_OPT_REPORTING_INITIALLY_DISABLED;
+	sync_create_param.sid = per_sid;
+	sync_create_param.skip = 0;
+	sync_create_param.timeout = 0xa;
+	err = bt_le_per_adv_sync_create(&sync_create_param, &sync);
+	if (err != 0) {
+		FAIL("Could not create sync: %d\n", err);
+		return;
+	}
+
+	while (!is_sync) {
+		k_sleep(K_MSEC(100));
+	}
+
+	err = bt_le_scan_stop();
+	if (err != 0) {
+		FAIL("Could not stop scan: %d\n", err);
+		return;
+	}
+
+	is_big_info = false;
+	while (!is_big_info) {
+		k_sleep(K_MSEC(100));
+	}
+
+	bis_iso_chan.ops = &iso_resync_ops;
+	bis_iso_qos.tx = NULL;
+	bis_iso_qos.rx = &iso_rx_qos;
+	big_param.bis_channels = bis_channels;
+	big_param.num_bis = BIS_ISO_CHAN_COUNT;
+	big_param.bis_bitfield = BT_ISO_BIS_INDEX_BIT(1); /* BIS 1 selected */
+	big_param.mse = 1;
+	big_param.sync_timeout = 100; /* 1000 ms */
+	big_param.encryption = false;
+
+	const uint8_t iso_rx_free = iso_rx_free_count();
+
+	for (uint8_t i = 0U; i < RESYNC_COUNT; i++) {
+		uint32_t expected;
+		uint32_t wait_ms;
+
+		is_iso_connected = false;
+		is_iso_disconnected = 0U;
+		resync_valid_sdu_count = 0U;
+		err = bt_iso_big_sync(sync, &big_param, &big);
+		if (err != 0) {
+			FAIL("Could not create BIG sync: %d\n", err);
+			return;
+		}
+
+		while (!is_iso_connected) {
+			k_sleep(K_MSEC(100));
+		}
+
+		k_sleep(K_MSEC(RESYNC_DURATION_MS));
+
+		err = bt_iso_big_terminate(big);
+		if (err != 0) {
+			FAIL("Could not terminate BIG sync: %d\n", err);
+			return;
+		}
+
+		while (is_iso_disconnected == 0U) {
+			k_sleep(K_MSEC(100));
+		}
+
+		if (is_iso_disconnected != BT_HCI_ERR_LOCALHOST_TERM_CONN) {
+			FAIL("Unexpected BIG sync termination reason 0x%02x\n",
+			     is_iso_disconnected);
+			return;
+		}
+
+		wait_ms = 0U;
+		while ((iso_rx_free_count() != iso_rx_free) && (wait_ms < RESYNC_RELEASE_WAIT_MS)) {
+			k_sleep(K_MSEC(10));
+			wait_ms += 10U;
+		}
+
+		if (iso_rx_free_count() != iso_rx_free) {
+			FAIL("BIG sync %u: %u of %u ISO Rx buffers free\n", i + 1U,
+			     iso_rx_free_count(), iso_rx_free);
+			return;
+		}
+
+		expected = (resync_disconnected_ms - resync_connected_ms) / RESYNC_SDU_INTERVAL_MS;
+
+		printk("BIG sync %u: received %u of %u SDUs\n", i + 1U, resync_valid_sdu_count,
+		       expected);
+		if (resync_valid_sdu_count < (expected - (expected / 10U))) {
+			FAIL("BIG sync %u: received %u of %u SDUs\n", i + 1U,
+			     resync_valid_sdu_count, expected);
+			return;
+		}
+	}
+
+	deleting_pa_sync = true;
+	err = bt_le_per_adv_sync_delete(sync);
+	if (err != 0) {
+		FAIL("Failed to delete periodic advertising sync (err %d)\n", err);
+		return;
+	}
+
+	PASS("ISO re-sync test Passed\n");
+}
+#endif /* !CONFIG_TEST_LL_INTERFACE */
+
 #if defined(CONFIG_BT_CTLR_ISO_VENDOR_DATA_PATH)
 static void test_iso_recv_vs_dp_main(void)
 {
@@ -1251,6 +1480,22 @@ static const struct bst_test_instance test_def[] = {
 		.test_tick_f = test_iso_tick,
 		.test_main_f = test_iso_recv_main
 	},
+#if !defined(CONFIG_TEST_LL_INTERFACE)
+	{
+		.test_id = "broadcast_resync",
+		.test_descr = "ISO broadcast for re-sync",
+		.test_pre_init_f = test_iso_init,
+		.test_tick_f = test_iso_tick,
+		.test_main_f = test_iso_resync_main
+	},
+	{
+		.test_id = "receive_resync",
+		.test_descr = "ISO receive, terminate and re-sync BIG repeatedly",
+		.test_pre_init_f = test_iso_init,
+		.test_tick_f = test_iso_tick,
+		.test_main_f = test_iso_recv_resync_main
+	},
+#endif /* !CONFIG_TEST_LL_INTERFACE */
 #if defined(CONFIG_BT_CTLR_ISO_VENDOR_DATA_PATH)
 	{
 		.test_id = "receive_vs_dp",

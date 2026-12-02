@@ -62,6 +62,9 @@ LOG_MODULE_REGISTER(adc_stm32);
 #define STM32_ADC_DECIMAL_NB_TO_CHANNEL	LL_ADC_DECIMAL_NB_TO_CHANNEL
 #define STM32_ADC_COMMON_INSTANCE	ADC_COMMON_INSTANCE
 #define STM32_IN_ADC_SINGLE_ENDED	LL_ADC_IN_SINGLE_ENDED
+#if defined(LL_ADC_IN_DIFFERENTIAL)
+#define STM32_IN_ADC_DIFFERENTIAL_ENDED	LL_ADC_IN_DIFFERENTIAL
+#endif /* LL_ADC_IN_DIFFERENTIAL */
 #define STM32_ADC_OVS_REG_CONTINUED	LL_ADC_OVS_REG_CONTINUED
 #else /* CONFIG_STM32_HAL2 */
 #define STM32_ADC_DECIMAL_NB_TO_CHANNEL	__LL_ADC_DECIMAL_NB_TO_CHANNEL
@@ -69,6 +72,9 @@ LOG_MODULE_REGISTER(adc_stm32);
 #if defined(LL_ADC_SINGLE_ENDED)
 #define STM32_IN_ADC_SINGLE_ENDED	LL_ADC_SINGLE_ENDED
 #endif /* LL_ADC_SINGLE_ENDED */
+#if defined(LL_ADC_DIFFERENTIAL_ENDED)
+#define STM32_IN_ADC_DIFFERENTIAL_ENDED	LL_ADC_DIFFERENTIAL_ENDED
+#endif /* LL_ADC_DIFFERENTIAL_ENDED */
 #if defined(LL_ADC_OVS_GRP_REGULAR_CONTINUED)
 #define STM32_ADC_OVS_REG_CONTINUED	LL_ADC_OVS_GRP_REGULAR_CONTINUED
 #endif /* LL_ADC_OVS_GRP_REGULAR_CONTINUED */
@@ -394,6 +400,22 @@ static const struct adc_stm32_clk_cfg *adc_stm32_get_clk_cfg(const struct adc_su
 		return config->clk_cfg;
 	} else {
 		return adc_stm32_get_parent_cfg(config)->clk_cfg;
+	}
+}
+
+static void adc_stm32_pm_policy_state_lock_get(void)
+{
+	pm_policy_state_lock_get(PM_STATE_SUSPEND_TO_IDLE, PM_ALL_SUBSTATES);
+	if (IS_ENABLED(CONFIG_PM_S2RAM)) {
+		pm_policy_state_lock_get(PM_STATE_SUSPEND_TO_RAM, PM_ALL_SUBSTATES);
+	}
+}
+
+static void adc_stm32_pm_policy_state_lock_put(void)
+{
+	pm_policy_state_lock_put(PM_STATE_SUSPEND_TO_IDLE, PM_ALL_SUBSTATES);
+	if (IS_ENABLED(CONFIG_PM_S2RAM)) {
+		pm_policy_state_lock_put(PM_STATE_SUSPEND_TO_RAM, PM_ALL_SUBSTATES);
 	}
 }
 
@@ -768,11 +790,13 @@ static void adc_stm32_calibration_start(const struct device *dev, __maybe_unused
 	__maybe_unused uint32_t calib_type;
 
 #if defined(STM32_IN_ADC_SINGLE_ENDED)
-#if defined(LL_ADC_DIFFERENTIAL_ENDED)
-	calib_type = single_ended ? STM32_IN_ADC_SINGLE_ENDED : LL_ADC_DIFFERENTIAL_ENDED;
-#else /* LL_ADC_DIFFERENTIAL_ENDED */
+#if defined(STM32_IN_ADC_DIFFERENTIAL_ENDED)
+	calib_type = single_ended
+		? STM32_IN_ADC_SINGLE_ENDED
+		: STM32_IN_ADC_DIFFERENTIAL_ENDED;
+#else /* STM32_IN_ADC_DIFFERENTIAL_ENDED */
 	calib_type = STM32_IN_ADC_SINGLE_ENDED;
-#endif /* LL_ADC_DIFFERENTIAL_ENDED */
+#endif /* STM32_IN_ADC_DIFFERENTIAL_ENDED */
 #endif /* STM32_IN_ADC_SINGLE_ENDED */
 
 #if defined(CONFIG_SOC_SERIES_STM32C5X) || \
@@ -782,7 +806,8 @@ static void adc_stm32_calibration_start(const struct device *dev, __maybe_unused
 	defined(CONFIG_SOC_SERIES_STM32H5X) || \
 	defined(CONFIG_SOC_SERIES_STM32H7RSX) || \
 	defined(CONFIG_SOC_SERIES_STM32WBX) || \
-	defined(CONFIG_SOC_SERIES_STM32G4X)
+	defined(CONFIG_SOC_SERIES_STM32G4X) || \
+	defined(CONFIG_SOC_SERIES_STM32G5X)
 	LL_ADC_StartCalibration(adc, calib_type);
 #elif defined(CONFIG_SOC_SERIES_STM32C0X) || \
 	defined(CONFIG_SOC_SERIES_STM32F0X) || \
@@ -1090,12 +1115,6 @@ static void dma_callback(const struct device *dev, void *user_data,
 			 * the address is in a non-cacheable SRAM region.
 			 */
 			adc_context_on_sampling_done(&data->ctx, dev);
-			pm_policy_state_lock_put(PM_STATE_SUSPEND_TO_IDLE,
-						 PM_ALL_SUBSTATES);
-			if (IS_ENABLED(CONFIG_PM_S2RAM)) {
-				pm_policy_state_lock_put(PM_STATE_SUSPEND_TO_RAM,
-							 PM_ALL_SUBSTATES);
-			}
 		} else if (status < 0) {
 			LOG_ERR("DMA sampling complete, but DMA reported error %d", status);
 			data->dma_error = status;
@@ -1316,6 +1335,7 @@ static int start_inj_read(const struct device *dev, const struct adc_sequence *s
 
 	LL_ADC_EnableIT_JEOS(adc);
 
+	adc_stm32_pm_policy_state_lock_get();
 	adc_context_start_read(&data->inj_ctx, sequence);
 
 	return adc_context_wait_for_completion(&data->inj_ctx);
@@ -1459,7 +1479,7 @@ static void adc_stm32_vrefint_enable_path(ADC_TypeDef *adc)
 				       path | LL_ADC_PATH_INTERNAL_VREFINT);
 
 #ifdef LL_ADC_DELAY_VREFINT_STAB_US
-	k_usleep(LL_ADC_DELAY_VREFINT_STAB_US);
+	k_busy_wait(LL_ADC_DELAY_VREFINT_STAB_US);
 #endif
 }
 
@@ -1652,6 +1672,7 @@ static int start_read(const struct device *dev, const struct adc_sequence *seque
 	adc_stm32_enable_eoc_it(adc);
 #endif /* CONFIG_ADC_STM32_DMA */
 
+	adc_stm32_pm_policy_state_lock_get();
 #ifdef CONFIG_ADC_STREAM
 	data->ctx.asynchronous = true;
 	adc_context_start_sampling(&data->ctx);
@@ -1734,11 +1755,6 @@ static void adc_stm32_isr(const struct device *dev)
 		}
 
 		adc_context_on_sampling_done(&data->inj_ctx, dev);
-		pm_policy_state_lock_put(PM_STATE_SUSPEND_TO_IDLE, PM_ALL_SUBSTATES);
-
-		if (IS_ENABLED(CONFIG_PM_S2RAM)) {
-			pm_policy_state_lock_put(PM_STATE_SUSPEND_TO_RAM, PM_ALL_SUBSTATES);
-		}
 	}
 #endif /* CONFIG_ADC_STM32_INJECTED_CHANNELS */
 
@@ -1750,29 +1766,27 @@ static void adc_stm32_isr(const struct device *dev)
 		if (++data->samples_count == data->channel_count) {
 			data->samples_count = 0;
 			adc_context_on_sampling_done(&data->ctx, dev);
-			pm_policy_state_lock_put(PM_STATE_SUSPEND_TO_IDLE,
-						 PM_ALL_SUBSTATES);
-			if (IS_ENABLED(CONFIG_PM_S2RAM)) {
-				pm_policy_state_lock_put(PM_STATE_SUSPEND_TO_RAM,
-							 PM_ALL_SUBSTATES);
-			}
 		}
 #else /* CONFIG_ADC_STREAM */
 		const struct adc_driver_api *api = DEVICE_API_GET(adc, dev);
+		const size_t read_size = sizeof(struct adc_stm32_rtio_data) +
+					 data->channel_count * sizeof(adc_data_size_t);
+		adc_data_size_t *read_buf;
+		uint8_t *buf;
+		uint32_t buf_len;
+
+		/* The ISR runs once per conversion and each one needs the buffer.
+		 * A mempool buffer is held by the iodev_sqe, not by the sqe, so it
+		 * cannot be read back from sqe.rx.buf later.
+		 */
+		if (rtio_sqe_rx_buf(data->sqe, read_size, read_size, &buf, &buf_len) != 0) {
+			rtio_iodev_sqe_err(data->sqe, -ENOMEM);
+			return;
+		}
 
 		if (data->samples_count == 0U) {
-			uint8_t *buf;
-			uint32_t buf_len;
-			const size_t read_size = sizeof(struct adc_stm32_rtio_data) +
-						 data->channel_count * sizeof(adc_data_size_t);
-			struct adc_stm32_rtio_data *hdr;
+			struct adc_stm32_rtio_data *hdr = (struct adc_stm32_rtio_data *)buf;
 
-			if (rtio_sqe_rx_buf(data->sqe, read_size, read_size, &buf, &buf_len) != 0) {
-				rtio_iodev_sqe_err(data->sqe, -ENOMEM);
-				return;
-			}
-
-			hdr = (struct adc_stm32_rtio_data *)buf;
 			hdr->timestamp = k_ticks_to_ns_floor64(k_uptime_ticks());
 #ifdef CONFIG_ADC_STM32_VREFINT_CALIBRATE
 			/* ISR: do not take stm32_adc_vref_lock. */
@@ -1784,9 +1798,8 @@ static void adc_stm32_isr(const struct device *dev)
 			hdr->channel_count = data->channel_count;
 		}
 
-		adc_data_size_t *read_buf = (adc_data_size_t *)(data->sqe->sqe.rx.buf +
-					    sizeof(struct adc_stm32_rtio_data) +
-					    data->samples_count * sizeof(adc_data_size_t));
+		read_buf = (adc_data_size_t *)(buf + sizeof(struct adc_stm32_rtio_data) +
+					       data->samples_count * sizeof(adc_data_size_t));
 
 		*read_buf = LL_ADC_REG_ReadConversionData32(adc);
 
@@ -1810,6 +1823,9 @@ static void adc_context_on_complete(struct adc_context *ctx, int status)
 	__maybe_unused ADC_TypeDef *adc = config->base;
 
 	ARG_UNUSED(status);
+
+	/* Put policy lock taken when the read started and held across all of its samplings */
+	adc_stm32_pm_policy_state_lock_put();
 
 #ifndef CONFIG_ADC_STM32_INJECTED_CHANNELS
 	/* Reset acquisition time used for the sequence */
@@ -1864,10 +1880,6 @@ static int adc_stm32_read(const struct device *dev,
 #endif /* CONFIG_ADC_STM32_INJECTED_CHANNELS */
 
 	adc_context_lock(ctx, asynchronous, async_sig);
-	pm_policy_state_lock_get(PM_STATE_SUSPEND_TO_IDLE, PM_ALL_SUBSTATES);
-	if (IS_ENABLED(CONFIG_PM_S2RAM)) {
-		pm_policy_state_lock_get(PM_STATE_SUSPEND_TO_RAM, PM_ALL_SUBSTATES);
-	}
 	error = read_fn(dev, sequence);
 	adc_context_release(ctx, error);
 
@@ -2010,7 +2022,9 @@ static int adc_stm32_sampling_time_setup(const struct device *dev, uint8_t id,
 #if ADC_STM32_DT_ANY_INST_HAS_DIFFERENTIAL_SUPPORT
 static int set_channel_differential_mode(ADC_TypeDef *adc, uint8_t channel_id, bool differential)
 {
-	const uint32_t mode = differential ? LL_ADC_DIFFERENTIAL_ENDED : STM32_IN_ADC_SINGLE_ENDED;
+	const uint32_t mode = differential
+		? STM32_IN_ADC_DIFFERENTIAL_ENDED
+		: STM32_IN_ADC_SINGLE_ENDED;
 	const uint32_t channel = STM32_ADC_DECIMAL_NB_TO_CHANNEL(channel_id);
 	uint32_t current_mode = LL_ADC_GetChannelSingleDiff(adc, channel);
 	int err;
@@ -2019,7 +2033,7 @@ static int set_channel_differential_mode(ADC_TypeDef *adc, uint8_t channel_id, b
 	 * disable / re-enable cycle can take some time, so avoid doing this if the channel is
 	 * already set to the correct mode.
 	 */
-	if ((current_mode != 0U && mode == LL_ADC_DIFFERENTIAL_ENDED) ||
+	if ((current_mode != 0U && mode == STM32_IN_ADC_DIFFERENTIAL_ENDED) ||
 	    (current_mode == 0U && mode == STM32_IN_ADC_SINGLE_ENDED)) {
 		return 0;
 	}
@@ -2320,10 +2334,6 @@ static int adc_stm32_set_clock(const struct adc_stm32_clk_cfg *clk_cfg)
 {
 	const struct device *const clk = DEVICE_DT_GET(STM32_CLOCK_CONTROL_NODE);
 
-	if (clock_control_on(clk, (clock_control_subsys_t)&clk_cfg->pclken) != 0) {
-		return -EIO;
-	}
-
 	/* Enable ADC clock source if applicable */
 	if (clk_cfg->has_pclken_ker &&
 	    clock_control_configure(clk, (clock_control_subsys_t)&clk_cfg->pclken_ker, NULL) != 0) {
@@ -2333,6 +2343,10 @@ static int adc_stm32_set_clock(const struct adc_stm32_clk_cfg *clk_cfg)
 	/* Configure ADC prescaler (at RCC level) if applicable */
 	if (clk_cfg->has_pclken_pre &&
 	    clock_control_configure(clk, (clock_control_subsys_t)&clk_cfg->pclken_pre, NULL) != 0) {
+		return -EIO;
+	}
+
+	if (clock_control_on(clk, (clock_control_subsys_t)&clk_cfg->pclken) != 0) {
 		return -EIO;
 	}
 
@@ -2581,9 +2595,17 @@ static int adc_stm32_suspend_setup(const struct device *dev)
 static int adc_stm32_pm_action(const struct device *dev,
 			       enum pm_device_action action)
 {
+	const struct adc_sub_stm32_cfg *config = dev->config;
+	int err;
+
 	switch (action) {
 	case PM_DEVICE_ACTION_RESUME:
-		return adc_stm32_init(dev);
+		err = adc_stm32_init(config->parent);
+		if (err != 0) {
+			return err;
+		}
+
+		return adc_sub_stm32_init(dev);
 	case PM_DEVICE_ACTION_SUSPEND:
 		return adc_stm32_suspend_setup(dev);
 	default:

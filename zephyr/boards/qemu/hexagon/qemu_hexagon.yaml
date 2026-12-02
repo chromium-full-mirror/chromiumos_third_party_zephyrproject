@@ -6,8 +6,9 @@ simulation:
     exec: qemu-system-hexagon
 arch: hexagon
 toolchain:
-  - host
   - hexagon
+env:
+  - HEXAGON_TOOLCHAIN_PATH
 preferred_toolchain: hexagon
 ram: 16384
 testing:
@@ -20,6 +21,7 @@ testing:
   only_tags:
     - cbprintf
     - cmsis_rtos
+    - coredump
     - heap
     - introduction
     - log_api

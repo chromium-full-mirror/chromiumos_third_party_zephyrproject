@@ -14,6 +14,8 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -409,11 +411,20 @@ static int sockaddr_to_nsos_mid(const struct sockaddr *addr, socklen_t addrlen,
 		struct nsos_mid_sockaddr_un *addr_un_mid =
 			(struct nsos_mid_sockaddr_un *)addr_mid;
 		const struct sockaddr_un *addr_un = (const struct sockaddr_un *)addr;
+		size_t path_len = 0;
+
+		/* The host writes only the bytes addrlen covers; the rest is stale. */
+		if (addrlen > offsetof(struct sockaddr_un, sun_path)) {
+			path_len = addrlen - offsetof(struct sockaddr_un, sun_path);
+		}
+		if (path_len > sizeof(addr_un_mid->sun_path)) {
+			path_len = sizeof(addr_un_mid->sun_path);
+		}
 
 		if (addr_un_mid) {
 			addr_un_mid->sun_family = NSOS_MID_AF_UNIX;
-			memcpy(addr_un_mid->sun_path, addr_un->sun_path,
-			       sizeof(addr_un_mid->sun_path));
+			memset(addr_un_mid->sun_path, 0, sizeof(addr_un_mid->sun_path));
+			memcpy(addr_un_mid->sun_path, addr_un->sun_path, path_len);
 		}
 
 		if (addrlen_mid) {
@@ -431,6 +442,11 @@ static int sockaddr_to_nsos_mid(const struct sockaddr *addr, socklen_t addrlen,
 			addr_ll_mid->sll_family = NSOS_MID_AF_PACKET;
 			addr_ll_mid->sll_protocol = addr_ll->sll_protocol;
 			addr_ll_mid->sll_ifindex = addr_ll->sll_ifindex;
+			addr_ll_mid->sll_hatype = addr_ll->sll_hatype;
+			addr_ll_mid->sll_pkttype = addr_ll->sll_pkttype;
+			addr_ll_mid->sll_halen = addr_ll->sll_halen;
+			memcpy(addr_ll_mid->sll_addr, addr_ll->sll_addr,
+			       sizeof(addr_ll_mid->sll_addr));
 		}
 
 		if (addrlen_mid) {
@@ -444,6 +460,126 @@ static int sockaddr_to_nsos_mid(const struct sockaddr *addr, socklen_t addrlen,
 	nsi_print_warning("%s: socket family %d not supported\n", __func__, addr->sa_family);
 
 	return -NSI_ERRNO_MID_EINVAL;
+}
+
+/* Find the egress interface for a family: ask the kernel which source address
+ * it would use to reach a routable destination. connect() on a UDP socket only
+ * runs the route lookup no packet is sent.
+ */
+static unsigned int get_default_ifindex_by_family(int family)
+{
+	union {
+		struct sockaddr sa;
+		struct sockaddr_in in;
+		struct sockaddr_in6 in6;
+	} dst = {0}, src = {0};
+	struct ifaddrs *ifap;
+	socklen_t dstlen;
+	socklen_t srclen = sizeof(src);
+	unsigned int ifindex = 0;
+	int sock;
+
+	if (family == AF_INET) {
+		dst.in.sin_family = AF_INET;
+		dst.in.sin_port = htons(9);
+		dst.in.sin_addr.s_addr = htonl(0xc0000201u); /* 192.0.2.1, RFC 5737 */
+		dstlen = sizeof(dst.in);
+	} else if (family == AF_INET6) {
+		dst.in6.sin6_family = AF_INET6;
+		dst.in6.sin6_port = htons(9);
+		/* 2001:db8::1, RFC 3849 documentation prefix */
+		dst.in6.sin6_addr.s6_addr[0] = 0x20;
+		dst.in6.sin6_addr.s6_addr[1] = 0x01;
+		dst.in6.sin6_addr.s6_addr[2] = 0x0d;
+		dst.in6.sin6_addr.s6_addr[3] = 0xb8;
+		dst.in6.sin6_addr.s6_addr[15] = 0x01;
+		dstlen = sizeof(dst.in6);
+	} else {
+		return 0;
+	}
+
+	sock = socket(family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (sock < 0) {
+		return 0;
+	}
+
+	if (connect(sock, &dst.sa, dstlen) < 0 || getsockname(sock, &src.sa, &srclen) < 0) {
+		close(sock);
+		return 0;
+	}
+
+	close(sock);
+
+	if (getifaddrs(&ifap) < 0) {
+		return 0;
+	}
+
+	/* Map the kernel-chosen source address back to a host interface. */
+	for (struct ifaddrs *ifa = ifap; ifa != NULL; ifa = ifa->ifa_next) {
+		if (ifa->ifa_addr == NULL || ifa->ifa_addr->sa_family != family) {
+			continue;
+		}
+
+		if (family == AF_INET) {
+			struct sockaddr_in *a = (struct sockaddr_in *)ifa->ifa_addr;
+
+			if (a->sin_addr.s_addr != src.in.sin_addr.s_addr) {
+				continue;
+			}
+		} else {
+			struct sockaddr_in6 *a = (struct sockaddr_in6 *)ifa->ifa_addr;
+
+			if (memcmp(&a->sin6_addr, &src.in6.sin6_addr, sizeof(a->sin6_addr)) != 0) {
+				continue;
+			}
+		}
+
+		ifindex = if_nametoindex(ifa->ifa_name);
+		break;
+	}
+
+	freeifaddrs(ifap);
+
+	return ifindex;
+}
+
+/* Pick the host interface the offloaded iface represents when none is
+ * configured: the default-route interface, preferring IPv4 when the two
+ * families' default routes point to different interfaces.
+ */
+static unsigned int nsos_adapt_auto_ifindex(void)
+{
+	unsigned int ipv4_idx = get_default_ifindex_by_family(AF_INET);
+	unsigned int ipv6_idx = get_default_ifindex_by_family(AF_INET6);
+
+	if (ipv4_idx != 0 && ipv6_idx != 0 && ipv4_idx != ipv6_idx) {
+		nsi_print_warning("IPv4 and IPv6 default routes differ; using IPv4\n");
+	}
+
+	return (ipv4_idx != 0) ? ipv4_idx : ipv6_idx;
+}
+
+/* Resolve the represented host interface index (negative mid-errno on failure).
+ * 'name' is the configured interface name; empty auto-picks the default-route
+ * interface.
+ */
+int nsos_adapt_host_ifindex(const char *name)
+{
+	unsigned int ifindex;
+
+	if (name != NULL && name[0] != '\0') {
+		errno = 0;
+		ifindex = if_nametoindex(name);
+		if (ifindex == 0) {
+			return -nsi_errno_to_mid(errno != 0 ? errno : ENODEV);
+		}
+	} else {
+		ifindex = nsos_adapt_auto_ifindex();
+		if (ifindex == 0) {
+			return -nsi_errno_to_mid(ENODEV);
+		}
+	}
+	return (int)ifindex;
 }
 
 int nsos_adapt_bind(int fd, const struct nsos_mid_sockaddr *addr_mid, size_t addrlen_mid)
@@ -604,7 +740,6 @@ int nsos_adapt_recvfrom(int fd, void *buf, size_t len, int flags_mid,
 	socklen_t addrlen = sizeof(addr_storage);
 	int flags;
 	int ret;
-	int err;
 
 	flags = socket_flags_from_nsos_mid(flags_mid);
 	if (flags < 0) {
@@ -617,10 +752,70 @@ int nsos_adapt_recvfrom(int fd, void *buf, size_t len, int flags_mid,
 		return -nsi_errno_to_mid(errno);
 	}
 
-	err = sockaddr_to_nsos_mid(addr, addrlen, addr_mid, addrlen_mid);
-	if (err) {
-		return err;
+	/* The datagram is already consumed: an address the adapter cannot convert is
+	 * reported as no address rather than as an error.
+	 */
+	if (sockaddr_to_nsos_mid(addr, addrlen, addr_mid, addrlen_mid) != 0) {
+		*addrlen_mid = 0;
 	}
+
+	return ret;
+}
+
+int nsos_adapt_recvmsg(int fd, struct nsos_mid_msghdr *msg_mid, int flags_mid)
+{
+	struct sockaddr_storage addr_storage;
+	struct sockaddr *addr = (struct sockaddr *)&addr_storage;
+	struct msghdr msg;
+	struct iovec *msg_iov;
+	int flags;
+	int ret;
+
+	flags = socket_flags_from_nsos_mid(flags_mid);
+	if (flags < 0) {
+		return flags;
+	}
+
+	msg_iov = calloc(msg_mid->msg_iovlen, sizeof(*msg_iov));
+	if (msg_iov == NULL) {
+		return -NSI_ERRNO_MID_ENOMEM;
+	}
+
+	for (size_t i = 0; i < msg_mid->msg_iovlen; i++) {
+		msg_iov[i].iov_base = msg_mid->msg_iov[i].iov_base;
+		msg_iov[i].iov_len = msg_mid->msg_iov[i].iov_len;
+	}
+
+	/* Ancillary data is not translated: none is delivered. */
+	msg.msg_name = (msg_mid->msg_name != NULL) ? addr : NULL;
+	msg.msg_namelen = (msg_mid->msg_name != NULL) ? sizeof(addr_storage) : 0U;
+	msg.msg_iov = msg_iov;
+	msg.msg_iovlen = msg_mid->msg_iovlen;
+	msg.msg_control = NULL;
+	msg.msg_controllen = 0;
+	msg.msg_flags = 0;
+
+	ret = recvmsg(fd, &msg, flags);
+	if (ret < 0) {
+		ret = -nsi_errno_to_mid(errno);
+		goto free_msg_iov;
+	}
+
+	/* The datagram is already consumed: an address the adapter cannot convert is
+	 * reported as no address rather than as an error.
+	 */
+	if (msg_mid->msg_name != NULL) {
+		if (sockaddr_to_nsos_mid(addr, msg.msg_namelen, msg_mid->msg_name,
+					 &msg_mid->msg_namelen) != 0) {
+			msg_mid->msg_namelen = 0;
+		}
+	}
+
+	msg_mid->msg_controllen = 0;
+	msg_mid->msg_flags = ((msg.msg_flags & MSG_TRUNC) != 0) ? NSOS_MID_MSG_TRUNC : 0;
+
+free_msg_iov:
+	free(msg_iov);
 
 	return ret;
 }
@@ -727,6 +922,9 @@ int nsos_adapt_getsockopt(int fd, int nsos_mid_level, int nsos_mid_optname,
 		case NSOS_MID_SO_REUSEPORT:
 			return nsos_adapt_getsockopt_int(fd, SOL_SOCKET, SO_REUSEPORT,
 							 nsos_mid_optval, nsos_mid_optlen);
+		case NSOS_MID_SO_BROADCAST:
+			return nsos_adapt_getsockopt_int(fd, SOL_SOCKET, SO_BROADCAST,
+							 nsos_mid_optval, nsos_mid_optlen);
 		case NSOS_MID_SO_LINGER:
 			return nsos_adapt_getsockopt_int(fd, SOL_SOCKET, SO_LINGER,
 							 nsos_mid_optval, nsos_mid_optlen);
@@ -765,8 +963,8 @@ int nsos_adapt_getsockopt(int fd, int nsos_mid_level, int nsos_mid_optname,
 	return -NSI_ERRNO_MID_EOPNOTSUPP;
 }
 
-static int nsos_adapt_setsockopt_int(int fd, int level, int optname,
-				     const void *optval, size_t optlen)
+static int nsos_adapt_setsockopt_raw(int fd, int level, int optname, const void *optval,
+				     size_t optlen)
 {
 	int ret;
 
@@ -776,6 +974,48 @@ static int nsos_adapt_setsockopt_int(int fd, int level, int optname,
 	}
 
 	return 0;
+}
+
+static int nsos_adapt_setsockopt_int(int fd, int level, int optname, const void *optval,
+				     size_t optlen)
+{
+	if (optlen != sizeof(int)) {
+		return -NSI_ERRNO_MID_EINVAL;
+	}
+
+	return nsos_adapt_setsockopt_raw(fd, level, optname, optval, optlen);
+}
+
+static int nsos_adapt_setsockopt_ip_mreqn(int fd, int optname, const void *optval, size_t optlen)
+{
+	const struct nsos_mid_ip_mreqn *mid = optval;
+	struct ip_mreqn mreqn = {0};
+
+	if (optlen != sizeof(*mid)) {
+		return -NSI_ERRNO_MID_EINVAL;
+	}
+
+	memcpy(&mreqn.imr_multiaddr, mid->imr_multiaddr, sizeof(mreqn.imr_multiaddr));
+	memcpy(&mreqn.imr_address, mid->imr_address, sizeof(mreqn.imr_address));
+	mreqn.imr_ifindex = mid->imr_ifindex;
+
+	return nsos_adapt_setsockopt_raw(fd, IPPROTO_IP, optname, &mreqn, sizeof(mreqn));
+}
+
+static int nsos_adapt_setsockopt_ipv6_mreq(int fd, const void *optval, size_t optlen)
+{
+	const struct nsos_mid_ipv6_mreq *mid = optval;
+	struct ipv6_mreq mreq = {0};
+
+	if (optlen != sizeof(*mid)) {
+		return -NSI_ERRNO_MID_EINVAL;
+	}
+
+	memcpy(&mreq.ipv6mr_multiaddr, mid->ipv6mr_multiaddr, sizeof(mreq.ipv6mr_multiaddr));
+	mreq.ipv6mr_interface = mid->ipv6mr_ifindex;
+
+	return nsos_adapt_setsockopt_raw(fd, IPPROTO_IPV6, IPV6_ADD_MEMBERSHIP, &mreq,
+					 sizeof(mreq));
 }
 
 int nsos_adapt_setsockopt(int fd, int nsos_mid_level, int nsos_mid_optname,
@@ -832,6 +1072,9 @@ int nsos_adapt_setsockopt(int fd, int nsos_mid_level, int nsos_mid_optname,
 		case NSOS_MID_SO_REUSEPORT:
 			return nsos_adapt_setsockopt_int(fd, SOL_SOCKET, SO_REUSEPORT,
 							 nsos_mid_optval, nsos_mid_optlen);
+		case NSOS_MID_SO_BROADCAST:
+			return nsos_adapt_setsockopt_int(fd, SOL_SOCKET, SO_BROADCAST,
+							 nsos_mid_optval, nsos_mid_optlen);
 		case NSOS_MID_SO_LINGER:
 			return nsos_adapt_setsockopt_int(fd, SOL_SOCKET, SO_LINGER,
 							 nsos_mid_optval, nsos_mid_optlen);
@@ -858,8 +1101,37 @@ int nsos_adapt_setsockopt(int fd, int nsos_mid_level, int nsos_mid_optname,
 		}
 		break;
 
+	case NSOS_MID_IPPROTO_IP:
+		switch (nsos_mid_optname) {
+		case NSOS_MID_IP_MULTICAST_TTL:
+			return nsos_adapt_setsockopt_int(fd, IPPROTO_IP, IP_MULTICAST_TTL,
+							 nsos_mid_optval, nsos_mid_optlen);
+		case NSOS_MID_IP_MULTICAST_LOOP:
+			return nsos_adapt_setsockopt_int(fd, IPPROTO_IP, IP_MULTICAST_LOOP,
+							 nsos_mid_optval, nsos_mid_optlen);
+		case NSOS_MID_IP_ADD_MEMBERSHIP:
+			return nsos_adapt_setsockopt_ip_mreqn(fd, IP_ADD_MEMBERSHIP,
+							      nsos_mid_optval, nsos_mid_optlen);
+		case NSOS_MID_IP_MULTICAST_IF:
+			return nsos_adapt_setsockopt_ip_mreqn(fd, IP_MULTICAST_IF, nsos_mid_optval,
+							      nsos_mid_optlen);
+		}
+		break;
+
 	case NSOS_MID_IPPROTO_IPV6:
 		switch (nsos_mid_optname) {
+		case NSOS_MID_IPV6_MULTICAST_HOPS:
+			return nsos_adapt_setsockopt_int(fd, IPPROTO_IPV6, IPV6_MULTICAST_HOPS,
+							 nsos_mid_optval, nsos_mid_optlen);
+		case NSOS_MID_IPV6_MULTICAST_LOOP:
+			return nsos_adapt_setsockopt_int(fd, IPPROTO_IPV6, IPV6_MULTICAST_LOOP,
+							 nsos_mid_optval, nsos_mid_optlen);
+		case NSOS_MID_IPV6_ADD_MEMBERSHIP:
+			return nsos_adapt_setsockopt_ipv6_mreq(fd, nsos_mid_optval,
+							       nsos_mid_optlen);
+		case NSOS_MID_IPV6_MULTICAST_IF:
+			return nsos_adapt_setsockopt_int(fd, IPPROTO_IPV6, IPV6_MULTICAST_IF,
+							 nsos_mid_optval, nsos_mid_optlen);
 		case NSOS_MID_IPV6_V6ONLY:
 			return nsos_adapt_setsockopt_int(fd, IPPROTO_IPV6, IPV6_V6ONLY,
 							 nsos_mid_optval, nsos_mid_optlen);
@@ -1135,6 +1407,87 @@ void nsos_adapt_freeaddrinfo(struct nsos_mid_addrinfo *res_mid)
 
 	freeaddrinfo(wrap->addrinfo);
 	free(wrap);
+}
+
+/* Counts set bits, assuming the host netmask is contiguous (always true for a
+ * real interface netmask).
+ */
+static uint8_t netmask_to_prefix(const uint8_t *mask, size_t len)
+{
+	uint8_t prefix = 0;
+
+	for (size_t i = 0; i < len; i++) {
+		prefix += __builtin_popcount(mask[i]);
+	}
+
+	return prefix;
+}
+
+int nsos_adapt_get_ifaddrs(int ifindex, struct nsos_mid_ifaddr *addrs, size_t *count)
+{
+	struct ifaddrs *ifap;
+	size_t capacity = *count;
+	size_t stored = 0;
+	size_t total = 0;
+
+	if (ifindex <= 0) {
+		*count = 0;
+		return -NSI_ERRNO_MID_EINVAL;
+	}
+
+	if (getifaddrs(&ifap) < 0) {
+		return -nsi_errno_to_mid(errno);
+	}
+
+	/* Mirror only the represented host interface, and only up to capacity so
+	 * the caller can detect and report truncation.
+	 */
+	for (struct ifaddrs *ifa = ifap; ifa != NULL; ifa = ifa->ifa_next) {
+		struct nsos_mid_ifaddr entry;
+
+		if (ifa->ifa_addr == NULL) {
+			continue;
+		}
+
+		if (if_nametoindex(ifa->ifa_name) != (unsigned int)ifindex ||
+		    !(ifa->ifa_flags & IFF_UP)) {
+			continue;
+		}
+
+		if (ifa->ifa_addr->sa_family == AF_INET) {
+			struct sockaddr_in *addr = (struct sockaddr_in *)ifa->ifa_addr;
+			struct sockaddr_in *nm = (struct sockaddr_in *)ifa->ifa_netmask;
+
+			entry.family = NSOS_MID_AF_INET;
+			memcpy(entry.addr, &addr->sin_addr, 4);
+			entry.prefix_len = nm ? netmask_to_prefix((uint8_t *)&nm->sin_addr, 4) : 32;
+		} else if (ifa->ifa_addr->sa_family == AF_INET6) {
+			struct sockaddr_in6 *addr = (struct sockaddr_in6 *)ifa->ifa_addr;
+			struct sockaddr_in6 *nm = (struct sockaddr_in6 *)ifa->ifa_netmask;
+
+			/* Link-local addresses need a scope the Zephyr stack cannot map. */
+			if (IN6_IS_ADDR_LINKLOCAL(&addr->sin6_addr)) {
+				continue;
+			}
+
+			entry.family = NSOS_MID_AF_INET6;
+			memcpy(entry.addr, &addr->sin6_addr, 16);
+			entry.prefix_len = nm ? netmask_to_prefix(nm->sin6_addr.s6_addr, 16) : 128;
+		} else {
+			continue;
+		}
+
+		total++;
+
+		if (stored < capacity) {
+			addrs[stored++] = entry;
+		}
+	}
+
+	freeifaddrs(ifap);
+	*count = total;
+
+	return 0;
 }
 
 int nsos_adapt_fcntl_getfl(int fd)

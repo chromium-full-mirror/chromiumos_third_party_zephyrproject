@@ -13,7 +13,7 @@ static bool process_msg_from_buffer(const struct shell *sh);
 
 int z_shell_log_backend_output_func(uint8_t *data, size_t length, void *ctx)
 {
-	z_shell_print_stream(ctx, data, length);
+	z_shell_print_stream(ctx, (const char *)data, length);
 	return length;
 }
 
@@ -201,7 +201,7 @@ static void process_log_msg(const struct shell *sh,
 		if (readline_active) {
 			z_cursor_restore(sh);
 			z_clear_eos(sh);
-		} else if (!z_flag_cmd_ctx_get(sh)) {
+		} else if (!z_flag_cmd_ctx_get(sh) && !sh->ctx->bypass) {
 			z_shell_cmd_line_erase(sh);
 		}
 	}
@@ -217,7 +217,7 @@ static void process_log_msg(const struct shell *sh,
 			}
 			z_shell_print_cmd(sh);
 			z_shell_op_cursor_position_synchronize(sh);
-		} else if (!z_flag_cmd_ctx_get(sh)) {
+		} else if (!z_flag_cmd_ctx_get(sh) && !sh->ctx->bypass) {
 			z_shell_print_prompt_and_cmd(sh);
 		}
 		if (k_is_in_isr()) {
@@ -276,8 +276,7 @@ static void process(const struct log_backend *const backend,
 
 		break;
 	case SHELL_LOG_BACKEND_PANIC:
-		z_shell_cmd_line_erase(sh);
-		process_log_msg(sh, log_output, msg, true, colors);
+		process_log_msg(sh, log_output, msg, false, colors);
 
 		break;
 

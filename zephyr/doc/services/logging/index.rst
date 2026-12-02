@@ -20,7 +20,8 @@ Summary of the logging features:
 - Deferred logging reduces the time needed to log a message by shifting time
   consuming operations to a known context, instead of processing and sending
   the log message when called.
-- Multiple backends supported (up to 9 backends).
+- Multiple backends supported (up to 9 backends with runtime filtering, 8 if a
+  frontend is also used, and up to 32 backends without runtime filtering).
 - Custom frontend support, which can work together with standard backends.
 - Compile time filtering on module level.
 - Independent runtime filtering for each backend.
@@ -470,6 +471,13 @@ When :c:func:`log_panic` is called, a *panic* notification is sent to all active
 backends. Once all backends are notified, all buffered messages are flushed. From
 that moment forward, all logs are processed in a blocking way.
 
+On SMP, a message that a thread is processing on another CPU is finished first, and no
+other message is processed there during the flush. A thread that was switched out in the
+middle of a message can still resume during the flush and mix its output with it. A
+caller that stops the other CPUs before the flush prevents that: it calls
+:c:func:`log_panic_prepare`, stops the other CPUs, and only then calls
+:c:func:`log_panic`. The default fatal error handler does so.
+
 .. _logging_printk:
 
 Printk
@@ -535,11 +543,9 @@ A log message has the following format:
 |                  +----------------------------------------------------+
 |                  | 3 bits: Level                                      |
 |                  +----------------------------------------------------+
-|                  | 10 bits: Cbprintf Package Length                   |
+|                  | 11 bits: Cbprintf Package Length                   |
 |                  +----------------------------------------------------+
 |                  | 12 bits: Data length                               |
-|                  +----------------------------------------------------+
-|                  | 1 bit: Reserved                                    |
 |                  +----------------------------------------------------+
 |                  | pointer: Pointer to the source descriptor [#l0]_   |
 |                  +----------------------------------------------------+
@@ -949,6 +955,14 @@ Consider the following recommendations:
 
 * Enable :kconfig:option:`CONFIG_LOG_SPEED` to slightly speed up deferred logging at the
   cost of a slight increase in memory footprint.
+* Enable :kconfig:option:`CONFIG_LOG_ALWAYS_RUNTIME` in builds that feed a static analyzer or an IDE
+  parser. With static message creation a two-argument ``LOG_*`` call can expand to roughly 80 KB of
+  preprocessed source (measured with GCC), mostly ``_Generic`` selections from the cbprintf
+  packaging, which is what makes analyzers that evaluate every branch slow. With runtime message
+  creation the same call expands to roughly 1 KB and the compile-time format string check is kept.
+  For tools that can be given the build configuration this replaces the ``__CDT_PARSER__`` and
+  ``__JETBRAINS_IDE__`` guard in :zephyr_file:`include/zephyr/logging/log.h`, which hides the
+  ``LOG_*`` macros from the parser entirely.
 * It is recommended to cast a pointer to ``const char *`` when it is used with a ``%s``
   format specifier and it points to a constant string.
 * It is recommended to cast a pointer to ``char *`` when it is used with a ``%s``

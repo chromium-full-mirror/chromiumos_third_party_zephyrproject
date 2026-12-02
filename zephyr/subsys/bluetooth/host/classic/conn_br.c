@@ -120,7 +120,7 @@ int bt_hci_connect_br_cancel(struct bt_conn *conn)
 	cp = net_buf_add(buf, sizeof(*cp));
 	memcpy(&cp->bdaddr, &conn->br.dst, sizeof(cp->bdaddr));
 
-	err = bt_hci_cmd_send_sync(BT_HCI_OP_CONNECT_CANCEL, buf, &rsp);
+	err = bt_hci_cmd_send_sync(BT_HCI_OP_CONNECT_CANCEL, net_buf_take_plain(&buf), &rsp);
 	if (err) {
 		return err;
 	}
@@ -149,33 +149,75 @@ const bt_addr_t *bt_conn_get_dst_br(const struct bt_conn *conn)
 	return &conn->br.dst;
 }
 
+/* ACL buffer referenced by each view in acl_views, indexed by net_buf_id() */
+static struct net_buf *acl_view_parent[CONFIG_BT_BR_ACL_RX_VIEW_COUNT];
+
+static void acl_view_destroy(struct net_buf *view)
+{
+	struct net_buf *parent = acl_view_parent[net_buf_id(view)];
+
+	net_buf_destroy(view);
+	net_buf_unref(parent);
+}
+
+/* Views for all but the last L2CAP PDU of an HCI ACL packet that carries
+ * several. A receiver may keep a PDU's buffer after bt_l2cap_recv() returns
+ * (e.g. an RFCOMM recv() returning -EINPROGRESS), so it must not share the
+ * cursor that moves on to the next PDU.
+ */
+NET_BUF_POOL_FIXED_DEFINE(acl_views, CONFIG_BT_BR_ACL_RX_VIEW_COUNT, 0, 0, acl_view_destroy);
+
 void bt_br_acl_recv(struct bt_conn *conn, struct net_buf *buf, bool complete)
 {
 	uint16_t acl_total_len;
 	struct bt_l2cap_hdr *hdr;
 	struct net_buf_simple_state state;
+	struct net_buf *view;
 
-	do {
-		net_buf_simple_save(&buf->b, &state);
+	while (true) {
+		if (buf->len < sizeof(*hdr)) {
+			LOG_WRN("Too short L2CAP PDU (%u < %zu)", buf->len, sizeof(*hdr));
+			break;
+		}
 
 		hdr = (void *)buf->data;
 		if (u16_add_overflow(sys_le16_to_cpu(hdr->len),
 				     sizeof(*hdr), &acl_total_len)) {
-			LOG_ERR("L2CAP PDU length overflow");
+			LOG_WRN("L2CAP PDU length overflow");
 			break;
 		}
-		if (buf->len > acl_total_len) {
-			LOG_DBG("Multiple L2CAP packet (%u > %u)", buf->len, acl_total_len);
-			buf->len = acl_total_len;
-		} else if (buf->len < acl_total_len) {
-			LOG_ERR("Short packet (%u < %u)", buf->len, acl_total_len);
+		if (buf->len < acl_total_len) {
+			LOG_WRN("Short packet (%u < %u)", buf->len, acl_total_len);
 			break;
 		}
-		bt_l2cap_recv(conn, net_buf_ref(buf), complete);
+		if (buf->len == acl_total_len) {
+			/* The last PDU takes over the reference to buf */
+			bt_l2cap_recv(conn, buf, complete);
+			return;
+		}
 
-		net_buf_simple_restore(&buf->b, &state);
+		LOG_DBG("Multiple L2CAP packet (%u > %u)", buf->len, acl_total_len);
+
+		view = net_buf_alloc_with_data(&acl_views, buf->data, acl_total_len, K_NO_WAIT);
+		if (view == NULL) {
+			/* Dropping the PDU would lose data the peer has spent
+			 * flow control credits on, so share the cursor instead:
+			 * only a receiver keeping this PDU sees it move.
+			 */
+			LOG_ERR("No view for L2CAP PDU, increase CONFIG_BT_BR_ACL_RX_VIEW_COUNT");
+			net_buf_simple_save(&buf->b, &state);
+			buf->len = acl_total_len;
+			bt_l2cap_recv(conn, net_buf_ref(buf), complete);
+			net_buf_simple_restore(&buf->b, &state);
+			net_buf_pull(buf, acl_total_len);
+			continue;
+		}
+
+		acl_view_parent[net_buf_id(view)] = net_buf_ref(buf);
+
 		net_buf_pull(buf, acl_total_len);
-	} while (buf->len > 0);
+		bt_l2cap_recv(conn, view, complete);
+	}
 
 	net_buf_unref(buf);
 }
@@ -204,7 +246,7 @@ int bt_conn_br_switch_role(const struct bt_conn *conn, uint8_t role)
 	bt_addr_copy(&cp->bdaddr, &conn->br.dst);
 	cp->role = role;
 
-	return bt_hci_cmd_send_sync(BT_HCI_OP_SWITCH_ROLE, buf, NULL);
+	return bt_hci_cmd_send_sync(BT_HCI_OP_SWITCH_ROLE, net_buf_take_plain(&buf), NULL);
 }
 
 static int bt_conn_br_read_link_policy_settings(const struct bt_conn *conn,
@@ -224,7 +266,8 @@ static int bt_conn_br_read_link_policy_settings(const struct bt_conn *conn,
 	cp = net_buf_add(buf, sizeof(*cp));
 	cp->handle = sys_cpu_to_le16(conn->handle);
 
-	err = bt_hci_cmd_send_sync(BT_HCI_OP_READ_LINK_POLICY_SETTINGS, buf, &rsp);
+	err = bt_hci_cmd_send_sync(BT_HCI_OP_READ_LINK_POLICY_SETTINGS, net_buf_take_plain(&buf),
+				   &rsp);
 	if (!err) {
 		rp = (void *)rsp->data;
 		*link_policy_settings = rp->link_policy_settings;
@@ -248,7 +291,8 @@ static int bt_conn_br_write_link_policy_settings(const struct bt_conn *conn,
 	cp->handle = sys_cpu_to_le16(conn->handle);
 	cp->link_policy_settings = link_policy_settings;
 
-	return bt_hci_cmd_send_sync(BT_HCI_OP_WRITE_LINK_POLICY_SETTINGS, buf, NULL);
+	return bt_hci_cmd_send_sync(BT_HCI_OP_WRITE_LINK_POLICY_SETTINGS, net_buf_take_plain(&buf),
+				    NULL);
 }
 
 int bt_conn_br_set_role_switch_enable(const struct bt_conn *conn, bool enable)
@@ -316,7 +360,8 @@ int bt_conn_br_get_supervision_timeout(struct bt_conn *conn, uint16_t *timeout)
 	cp = net_buf_add(buf, sizeof(*cp));
 	cp->handle = sys_cpu_to_le16(conn->handle);
 
-	err = bt_hci_cmd_send_sync(BT_HCI_OP_READ_LINK_SUPERVISION_TIMEOUT, buf, &rsp);
+	err = bt_hci_cmd_send_sync(BT_HCI_OP_READ_LINK_SUPERVISION_TIMEOUT,
+				   net_buf_take_plain(&buf), &rsp);
 	if (err != 0) {
 		return err;
 	}
@@ -357,7 +402,33 @@ int bt_conn_br_set_supervision_timeout(struct bt_conn *conn, uint16_t timeout)
 	cp->handle = sys_cpu_to_le16(conn->handle);
 	cp->timeout = sys_cpu_to_le16(timeout);
 
-	return bt_hci_cmd_send_sync(BT_HCI_OP_WRITE_LINK_SUPERVISION_TIMEOUT, buf, NULL);
+	return bt_hci_cmd_send_sync(BT_HCI_OP_WRITE_LINK_SUPERVISION_TIMEOUT,
+				    net_buf_take_plain(&buf), NULL);
+}
+
+int bt_conn_br_set_auto_flush_timeout(struct bt_conn *conn, uint16_t timeout)
+{
+	struct bt_hci_cp_write_auto_flush_timeout *cp;
+	struct net_buf *buf;
+
+	if (conn == NULL || !bt_conn_is_type(conn, BT_CONN_TYPE_BR)) {
+		return -EINVAL;
+	}
+
+	if (timeout > BT_HCI_AUTO_FLUSH_TIMEOUT_MAX) {
+		return -EINVAL;
+	}
+
+	buf = bt_hci_cmd_alloc(K_FOREVER);
+	if (buf == NULL) {
+		return -ENOBUFS;
+	}
+
+	cp = net_buf_add(buf, sizeof(*cp));
+	cp->handle = sys_cpu_to_le16(conn->handle);
+	cp->timeout = sys_cpu_to_le16(timeout);
+
+	return bt_hci_cmd_send_sync(BT_HCI_OP_WRITE_AUTO_FLUSH_TIMEOUT, buf, NULL);
 }
 
 int bt_conn_br_change_packet_type(const struct bt_conn *conn, uint16_t packet_type)
@@ -389,5 +460,6 @@ int bt_conn_br_change_packet_type(const struct bt_conn *conn, uint16_t packet_ty
 	cp->handle = sys_cpu_to_le16(conn->handle);
 	cp->packet_type = sys_cpu_to_le16(packet_type);
 
-	return bt_hci_cmd_send_sync(BT_HCI_OP_CHANGE_CONN_PACKET_TYPE, buf, NULL);
+	return bt_hci_cmd_send_sync(BT_HCI_OP_CHANGE_CONN_PACKET_TYPE, net_buf_take_plain(&buf),
+				    NULL);
 }

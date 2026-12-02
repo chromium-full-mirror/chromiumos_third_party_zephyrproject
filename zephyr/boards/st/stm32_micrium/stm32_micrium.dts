@@ -8,8 +8,8 @@
 #include <st/f1/stm32f107v(b-c)tx-pinctrl.dtsi>
 
 / {
-	model = "STMicroelectronics STM32-MICRIUM evaluation board";
 	compatible = "st,stm32-micrium";
+	model = "STMicroelectronics STM32-MICRIUM evaluation board";
 
 	chosen {
 		zephyr,console = &usart2;
@@ -43,7 +43,6 @@
 		led1 = &orange_led_2;
 		led2 = &red_led_3;
 		ambient-temp0 = &stlm75;
-		rtc = &rtc;
 		sdhc0 = &sdhc0;
 		watchdog0 = &iwdg;
 	};
@@ -148,7 +147,9 @@
 		     &eth_rxd0_remap1_pd9
 		     &eth_rxd1_remap1_pd10
 		     &eth_rxd2_remap1_pd11
-		     &eth_rxd3_remap1_pd12>;
+		     &eth_rxd3_remap1_pd12
+		     &eth_mdio_pa2
+		     &eth_mdc_pc1>;
 	pinctrl-names = "default";
 	phy-connection-type = "mii";
 	phy-handle = <&eth_phy>;
@@ -156,8 +157,6 @@
 };
 
 &mdio {
-	pinctrl-0 = <&eth_mdio_pa2 &eth_mdc_pc1>;
-	pinctrl-names = "default";
 	status = "okay";
 
 	eth_phy: ethernet-phy@1 {
@@ -170,12 +169,6 @@ zephyr_udc0: &usbotg_fs {
 	pinctrl-0 = <&usb_otg_fs_dm_pa11 &usb_otg_fs_dp_pa12
 		     &usb_otg_fs_id_pa10 &usb_otg_fs_vbus_pa9>;
 	pinctrl-names = "default";
-	status = "okay";
-};
-
-&rtc {
-	clocks = <&rcc STM32_CLOCK(APB1, 28)>,
-		 <&rcc STM32_SRC_LSE RTC_SEL(1)>;
 	status = "okay";
 };
 

@@ -40,6 +40,11 @@ struct flash_stm32_priv {
 	/* as flash node property 'write-block-size' */
 #endif
 
+/* Let's wait for double the max erase time to be sure that the operation is
+ * completed.
+ */
+#define STM32_FLASH_TIMEOUT (2 * DT_PROP(DT_INST(0, st_stm32_nv_flash), max_erase_time))
+
 #if defined(CONFIG_SOC_SERIES_STM32H5X)
 /* FLASH register names differ for this series */
 #define FLASH_NSSR_BSY FLASH_SR_BSY
@@ -74,11 +79,11 @@ struct flash_stm32_priv {
 					 *  secured or non-secured mode
 					 */
 #define FLASH_STM32_SR		SR
-#if defined(CONFIG_SOC_SERIES_STM32C5X)
+#if defined(CONFIG_SOC_SERIES_STM32C5X) || defined(CONFIG_SOC_SERIES_STM32G5X)
 #define FLASH_STM32_CCR		CCR
-#else /* CONFIG_SOC_SERIES_STM32C5X */
+#else /* CONFIG_SOC_SERIES_STM32C5X || CONFIG_SOC_SERIES_STM32G5X */
 #define FLASH_STM32_CCR		FLASH_STM32_SR
-#endif /* CONFIG_SOC_SERIES_STM32C5X */
+#endif /* CONFIG_SOC_SERIES_STM32C5X || CONFIG_SOC_SERIES_STM32G5X */
 #endif
 
 #define FLASH_STM32_PRIV(dev) ((struct flash_stm32_priv *)((dev)->data))
@@ -266,9 +271,9 @@ struct flash_stm32_priv {
 
 #endif /* !defined(CONFIG_SOC_SERIES_STM32G0X) */
 
-#if defined(CONFIG_SOC_SERIES_STM32C5X)
+#if defined(CONFIG_SOC_SERIES_STM32C5X) || defined(CONFIG_SOC_SERIES_STM32G5X)
 #define FLASH_STM32_SR_ERRORS	LL_FLASH_FLAG_ERRORS_ALL
-#else /* CONFIG_SOC_SERIES_STM32C5X */
+#else /* CONFIG_SOC_SERIES_STM32C5X || CONFIG_SOC_SERIES_STM32G5X */
 #define FLASH_STM32_SR_ERRORS  (FLASH_STM32_SR_OPERR |			\
 				FLASH_STM32_SR_PGERR |			\
 				FLASH_STM32_SR_PROGERR |		\
@@ -280,7 +285,7 @@ struct flash_stm32_priv {
 				FLASH_STM32_SR_FASTERR |		\
 				FLASH_STM32_SR_RDERR |			\
 				FLASH_STM32_SR_PGPERR)
-#endif /* CONFIG_SOC_SERIES_STM32C5X */
+#endif /* CONFIG_SOC_SERIES_STM32C5X || CONFIG_SOC_SERIES_STM32G5X */
 
 #define FLASH_STM32_RDP0 0xAA
 #define FLASH_STM32_RDP2 0xCC

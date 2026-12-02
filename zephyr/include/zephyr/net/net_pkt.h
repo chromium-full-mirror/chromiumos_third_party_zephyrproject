@@ -262,8 +262,9 @@ struct net_pkt {
 	uint8_t l2_processed : 1; /* Set to 1 if this packet has already been
 				   * processed by the L2
 				   */
-	uint8_t chksum_done : 1; /* Checksum has already been computed for
-				  * the packet.
+	uint8_t chksum_done : 1; /* The transport layer checksum is already
+				  * in the packet, see
+				  * net_pkt_is_chksum_done().
 				  */
 	uint8_t loopback : 1; /* Packet is a loop back packet. */
 #if defined(CONFIG_NET_IP_FRAGMENT)
@@ -332,7 +333,12 @@ struct net_pkt {
 	uint16_t ipv6_prev_hdr_start;
 
 	uint8_t ipv6_ext_opt_len; /* IPv6 ND option length */
-	uint8_t ipv6_next_hdr;	/* What is the very first next header */
+
+	/* Next header value. For a packet to send, the extension header that
+	 * follows the IPv6 header. For a received packet, the upper layer
+	 * protocol.
+	 */
+	uint8_t ipv6_next_hdr;
 #endif /* CONFIG_NET_IPV6 */
 
 #if defined(CONFIG_NET_IP_DSCP_ECN)
@@ -619,6 +625,23 @@ static inline void net_pkt_set_l2_processed(struct net_pkt *pkt,
 	pkt->l2_processed = is_l2_processed;
 }
 
+/**
+ * @brief Check whether the transport layer checksum is already in the packet
+ *
+ * True when the stack computed the TCP, UDP or ICMP checksum in software,
+ * or when the packet is forwarded, by IP forwarding or by an Ethernet
+ * bridge, with the checksum its sender put in. The IPv4 header checksum is
+ * not covered.
+ *
+ * A driver that requests checksum insertion per frame then requests the
+ * IPv4 header checksum only. Some hardware computes over the checksum field
+ * as it is and expects it to be zero, so inserting into a field that already
+ * holds the checksum gives a wrong one.
+ *
+ * @param pkt Network packet
+ *
+ * @return true if the transport layer checksum is in the packet.
+ */
 static inline bool net_pkt_is_chksum_done(struct net_pkt *pkt)
 {
 	return !!(pkt->chksum_done);
@@ -2396,6 +2419,35 @@ int net_pkt_copy(struct net_pkt *pkt_dst,
 		 struct net_pkt *pkt_src,
 		 size_t length);
 
+/** @cond INTERNAL_HIDDEN */
+
+#if defined(NET_PKT_DEBUG_ENABLED)
+
+struct net_pkt *net_pkt_clone_debug(struct net_pkt *pkt, k_timeout_t timeout,
+				    const char *caller, int line);
+#define net_pkt_clone(_pkt, _timeout)					\
+	net_pkt_clone_debug(_pkt, _timeout, __func__, __LINE__)
+
+struct net_pkt *net_pkt_rx_clone_debug(struct net_pkt *pkt, k_timeout_t timeout,
+				       const char *caller, int line);
+#define net_pkt_rx_clone(_pkt, _timeout)				\
+	net_pkt_rx_clone_debug(_pkt, _timeout, __func__, __LINE__)
+
+struct net_pkt *net_pkt_tx_clone_debug(struct net_pkt *pkt, struct net_if *iface,
+				       k_timeout_t timeout, const char *caller, int line);
+#define net_pkt_tx_clone(_pkt, _iface, _timeout)			\
+	net_pkt_tx_clone_debug(_pkt, _iface, _timeout, __func__, __LINE__)
+
+struct net_pkt *net_pkt_tx_clone_raw_debug(struct net_pkt *pkt, struct net_if *iface,
+					   k_timeout_t timeout, const char *caller,
+					   int line);
+#define net_pkt_tx_clone_raw(_pkt, _iface, _timeout)			\
+	net_pkt_tx_clone_raw_debug(_pkt, _iface, _timeout, __func__, __LINE__)
+
+#endif /* NET_PKT_DEBUG_ENABLED */
+/** @endcond */
+
+#if !defined(NET_PKT_DEBUG_ENABLED)
 /**
  * @brief Clone pkt and its buffer. The cloned packet will be allocated on
  *        the same pool as the original one.
@@ -2406,7 +2458,9 @@ int net_pkt_copy(struct net_pkt *pkt_dst,
  * @return NULL if error, cloned packet otherwise.
  */
 struct net_pkt *net_pkt_clone(struct net_pkt *pkt, k_timeout_t timeout);
+#endif
 
+#if !defined(NET_PKT_DEBUG_ENABLED)
 /**
  * @brief Clone pkt and its buffer. The cloned packet will be allocated on
  *        the RX packet poll.
@@ -2417,6 +2471,45 @@ struct net_pkt *net_pkt_clone(struct net_pkt *pkt, k_timeout_t timeout);
  * @return NULL if error, cloned packet otherwise.
  */
 struct net_pkt *net_pkt_rx_clone(struct net_pkt *pkt, k_timeout_t timeout);
+#endif
+
+#if !defined(NET_PKT_DEBUG_ENABLED)
+/**
+ * @brief Clone pkt and its buffer on the TX packet pool for transmission
+ *        on @p iface.
+ *
+ * The clone is allocated on @p iface, so the L2 of that interface reserves
+ * its link layer header space as it does for a packet allocated with
+ * net_pkt_alloc_with_buffer(). Use this to re-send a received packet whose
+ * link layer header has been removed, for example when forwarding it.
+ *
+ * @param pkt Original pkt to be cloned
+ * @param iface Interface the clone is sent on
+ * @param timeout Timeout to wait for free buffer
+ *
+ * @return NULL if error, cloned packet otherwise.
+ */
+struct net_pkt *net_pkt_tx_clone(struct net_pkt *pkt, struct net_if *iface, k_timeout_t timeout);
+#endif
+
+#if !defined(NET_PKT_DEBUG_ENABLED)
+/**
+ * @brief Clone pkt and its buffer on the TX packet pool for transmission
+ *        on @p iface without reserving link layer header space.
+ *
+ * The buffer of the clone is a plain copy of the original. Use this for
+ * packets that already carry their link layer header, for example frames
+ * forwarded by the Ethernet bridge.
+ *
+ * @param pkt Original pkt to be cloned
+ * @param iface Interface the clone is sent on
+ * @param timeout Timeout to wait for free buffer
+ *
+ * @return NULL if error, cloned packet otherwise.
+ */
+struct net_pkt *net_pkt_tx_clone_raw(struct net_pkt *pkt, struct net_if *iface,
+				     k_timeout_t timeout);
+#endif
 
 /**
  * @brief Clone pkt and increase the refcount of its buffer.

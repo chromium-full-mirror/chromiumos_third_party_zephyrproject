@@ -43,6 +43,7 @@ In the Zephyr console, zperf can be executed as follows:
 
    zperf udp upload 2001:db8::2 5001 10 1K 1M
 
+A UDP baud rate of ``0`` sends as fast as possible, the same as ``iperf -b 0``.
 
 For TCP the zperf command would look like this:
 
@@ -149,7 +150,7 @@ Points to keep in mind when comparing with iPerf 2:
 * A test takes a control connection and a data stream on each end, and closed connections linger
   in TIME_WAIT for a while after each test. Allow for them in
   :kconfig:option:`CONFIG_NET_MAX_CONTEXTS` and :kconfig:option:`CONFIG_NET_MAX_CONN`, as the
-  sample's ``overlay-iperf3.conf`` does.
+  sample's ``iperf3.conf`` does.
 
 Session Management
 ******************
@@ -338,7 +339,7 @@ Where:
 - ``header_hex``: User-provided header as hex string (vendor metadata + frame header)
 - ``duration_sec``: Test duration in seconds (default: 1)
 - ``packet_size``: Total packet size including header (default: 256)
-- ``rate_kbps``: Target rate in Kbps, supports K/M suffixes (default: 10)
+- ``rate_kbps``: Target rate in Kbps, supports K/M suffixes (default: 10). ``0`` sends as fast as possible.
 
 Example for sending raw 802.11 frames with vendor metadata:
 

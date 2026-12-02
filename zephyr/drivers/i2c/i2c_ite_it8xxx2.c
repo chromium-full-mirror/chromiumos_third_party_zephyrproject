@@ -1067,6 +1067,8 @@ static int i2c_it8xxx2_transfer(const struct device *dev, struct i2c_msg *msgs,
 	ret = i2c_parsing_return_value(dev);
 
 done:
+	/* Discard completion tokens before allowing the next transfer. */
+	k_sem_reset(&data->device_sync_sem);
 	/* Permit to enter power policy. */
 	pm_policy_state_lock_put(PM_STATE_STANDBY, PM_ALL_SUBSTATES);
 	/* Unlock mutex of i2c controller */
@@ -1079,6 +1081,8 @@ static void i2c_it8xxx2_isr(const struct device *dev)
 {
 	struct i2c_it8xxx2_data *data = dev->data;
 	const struct i2c_it8xxx2_config *config = dev->config;
+	uint8_t *base = config->base;
+	uint8_t __unused read_unused;
 
 #ifdef CONFIG_I2C_IT8XXX2_FIFO_MODE
 	volatile uint8_t *reg_mstfctrl = config->reg_mstfctrl;
@@ -1086,12 +1090,22 @@ static void i2c_it8xxx2_isr(const struct device *dev)
 	/* If done doing work, wake up the task waiting for the transfer. */
 	if (config->fifo_enable && (*reg_mstfctrl & IT8XXX2_SMB_FFEN)) {
 		if (i2c_fifo_transaction(dev)) {
+			/*
+			 * Read back HOSTA to synchronize preceding SMBus register writes
+			 * before returning from the ISR.
+			 */
+			read_unused = IT8XXX2_SMB_HOSTA(base);
 			return;
 		}
 	} else
 #endif
 	{
 		if (i2c_pio_transaction(dev)) {
+			/*
+			 * Read back HOSTA to synchronize preceding SMBus register writes
+			 * before returning from the ISR.
+			 */
+			read_unused = IT8XXX2_SMB_HOSTA(base);
 			return;
 		}
 	}

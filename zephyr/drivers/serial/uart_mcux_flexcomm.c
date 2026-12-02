@@ -1,5 +1,5 @@
 /*
- * Copyright 2017, 2022-2025 NXP
+ * Copyright 2017, 2022-2026 NXP
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/uart.h>
+#include <zephyr/drivers/wuc.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/pm/policy.h>
 #include <zephyr/pm/pm.h>
@@ -59,7 +60,7 @@ struct mcux_flexcomm_config {
 #endif
 #if FC_UART_IS_WAKEUP
 	struct pm_state_constraints lp_states;
-	void (*wakeup_cfg)(void);
+	int (*wakeup_cfg)(void);
 	clock_control_subsys_t lp_clock_subsys;
 #endif
 };
@@ -438,6 +439,9 @@ static int mcux_flexcomm_uart_configure(const struct device *dev, const struct u
 		return -ENOTSUP;
 	}
 
+	/* USART_Deinit() disables the FIFO interrupts */
+	uint32_t int_mask = USART_GetEnabledInterrupts(config->base);
+
 	/* Wait for USART to finish transmission and turn off */
 	USART_Deinit(config->base);
 
@@ -450,6 +454,8 @@ static int mcux_flexcomm_uart_configure(const struct device *dev, const struct u
 
 	/* Reconfigure UART */
 	USART_Init(config->base, &usart_config, clock_freq);
+
+	USART_EnableInterrupts(config->base, int_mask);
 
 	/* Update driver device data */
 	uart_config->parity = cfg->parity;
@@ -863,31 +869,60 @@ static void mcux_flexcomm_uart_dma_rx_callback(const struct device *dma_device, 
 	/* Cancel timeout now that the transfer is complete */
 	(void)k_work_cancel_delayable(&data->rx_data.timeout_work);
 
-	/* Update user with received RX data if needed */
-	flexcomm_uart_rx_update(dev);
-
-	/* Release current buffer */
-	struct uart_event current_buffer_release_event = {
-		.type = UART_RX_BUF_RELEASED,
-		.data.rx_buf.buf = data->rx_data.xfer_buf,
-	};
-
-	async_user_callback(dev, &current_buffer_release_event);
-
 	if (data->rx_data.next_xfer_buf) {
-		/* Replace buffer in driver data */
+		/* A next buffer is ready. Save the completed-buffer state,
+		 * switch to the new buffer and restart DMA immediately, before
+		 * any user callbacks. This keeps the window during which only
+		 * the UART RX FIFO protects against overrun as short as
+		 * possible.
+		 */
+		uint8_t *old_buf = data->rx_data.xfer_buf;
+		/* At DMA completion pending_length == 0, so all bytes beyond
+		 * the last reported offset were received into this buffer.
+		 */
+		size_t old_offset = data->rx_data.offset;
+		size_t received = data->rx_data.xfer_len - old_offset;
+
+		/* Promote next buffer to current and clear next slot */
 		data->rx_data.xfer_buf = data->rx_data.next_xfer_buf;
 		data->rx_data.xfer_len = data->rx_data.next_xfer_len;
 		data->rx_data.next_xfer_buf = NULL;
 		data->rx_data.next_xfer_len = 0;
+		data->rx_data.count = 0;
+		data->rx_data.offset = 0;
 
-		/* Reload DMA channel with new buffer */
+		/* Reload and start DMA on the new buffer before calling back
+		 * into user code so that bytes arriving during the callbacks
+		 * are captured by DMA rather than stalling in the RX FIFO.
+		 */
 		data->rx_data.active_block.block_size = data->rx_data.xfer_len;
 		data->rx_data.active_block.dest_address = (uint32_t) data->rx_data.xfer_buf;
 		dma_reload(config->rx_dma.dev, config->rx_dma.channel,
 				data->rx_data.active_block.source_address,
 				data->rx_data.active_block.dest_address,
 				data->rx_data.active_block.block_size);
+
+		dma_start(config->rx_dma.dev, config->rx_dma.channel);
+
+		/* Notify user of data received in the completed buffer */
+		if (received > 0) {
+			struct uart_event rx_rdy_event = {
+				.type = UART_RX_RDY,
+				.data.rx.buf = old_buf,
+				.data.rx.len = received,
+				.data.rx.offset = old_offset,
+			};
+
+			async_user_callback(dev, &rx_rdy_event);
+		}
+
+		/* Release the completed buffer */
+		struct uart_event current_buffer_release_event = {
+			.type = UART_RX_BUF_RELEASED,
+			.data.rx_buf.buf = old_buf,
+		};
+
+		async_user_callback(dev, &current_buffer_release_event);
 
 		/* Request next buffer */
 		struct uart_event rx_buf_request = {
@@ -896,17 +931,10 @@ static void mcux_flexcomm_uart_dma_rx_callback(const struct device *dma_device, 
 
 		async_user_callback(dev, &rx_buf_request);
 
-		/* Start the new transfer */
-		dma_start(config->rx_dma.dev, config->rx_dma.channel);
-
 	} else {
 		/* If there is no next available buffer then disable DMA */
 		mcux_flexcomm_uart_rx_disable(dev);
 	}
-
-	/* Now that this transfer was finished, reset tracking variables */
-	data->rx_data.count = 0;
-	data->rx_data.offset = 0;
 }
 
 #if defined(CONFIG_SOC_SERIES_IMXRT5XX) || defined(CONFIG_SOC_SERIES_IMXRT6XX)
@@ -1257,7 +1285,11 @@ static int mcux_flexcomm_init(const struct device *dev)
 #endif
 
 #if FC_UART_IS_WAKEUP
-	config->wakeup_cfg();
+	int ret = config->wakeup_cfg();
+
+	if (ret != 0) {
+		return ret;
+	}
 	pm_notifier_register(&data->pm_handles);
 #endif
 
@@ -1397,15 +1429,19 @@ DT_INST_FOREACH_STATUS_OKAY(UART_MCUX_FLEXCOMM_RX_TIMEOUT_FUNC);
 
 #if FC_UART_IS_WAKEUP
 
-#define UART_MCUX_FLEXCOMM_WAKEUP_CFG_DEFINE(n)					\
-static void serial_mcux_flexcomm_##n##_wakeup_cfg(void)				\
-{										\
-	IF_ENABLED(DT_INST_PROP(n, wakeup_source), (				\
-		NXP_ENABLE_WAKEUP_SIGNAL(DT_INST_IRQN(n));			\
-	))									\
-}
-#define UART_MCUX_FLEXCOMM_WAKEUP_CFG_BIND(n)					\
-		.wakeup_cfg = serial_mcux_flexcomm_##n##_wakeup_cfg,
+#define UART_MCUX_FLEXCOMM_WAKEUP_CFG_DEFINE(n)                                                    \
+	static int serial_mcux_flexcomm_##n##_wakeup_cfg(void)                                     \
+	{                                                                                          \
+		IF_ENABLED(DT_INST_PROP(n, wakeup_source), (                                       \
+			COND_CODE_1(DT_INST_NODE_HAS_PROP(n, wakeup_ctrls), (                      \
+				const struct wuc_dt_spec wakeup = WUC_DT_SPEC_INST_GET(n);         \
+				return device_is_ready(wakeup.dev) ?                               \
+					wuc_enable_wakeup_source_dt(&wakeup) : -ENODEV;            \
+			), (NXP_ENABLE_WAKEUP_SIGNAL(DT_INST_IRQN(n));))                           \
+		))                                                                                 \
+		return 0;                                                                          \
+	}
+#define UART_MCUX_FLEXCOMM_WAKEUP_CFG_BIND(n) .wakeup_cfg = serial_mcux_flexcomm_##n##_wakeup_cfg,
 
 #define UART_MCUX_FLEXCOMM_LP_STATES_DEFINE(n)	\
 	PM_STATE_CONSTRAINTS_LIST_DEFINE(DT_DRV_INST(n), low_power_states);	\
