@@ -43,6 +43,7 @@ struct dma_rpi_pico_channel {
 	void *source_address;
 	void *dest_address;
 	size_t block_size;
+	uint32_t source_data_size;
 };
 
 struct dma_rpi_pico_data {
@@ -195,8 +196,20 @@ static int dma_rpi_pico_config(const struct device *dev, uint32_t channel,
 	channel_config_set_high_priority(&data->channels[channel].config,
 					 !!(dma_cfg->channel_priority));
 
+	/*
+	 * Additional channel configuration flags are encoded into unused
+	 * dma_cfg fields:
+	 * - Byte swap: half_complete_callback_en
+	 * - Quiet IRQ: complete_callback_en
+	 */
+	channel_config_set_bswap(&data->channels[channel].config,
+				dma_cfg->half_complete_callback_en);
+	channel_config_set_irq_quiet(&data->channels[channel].config,
+				dma_cfg->complete_callback_en);
+
 	data->channels[channel].callback = dma_cfg->dma_callback;
 	data->channels[channel].user_data = dma_cfg->user_data;
+	data->channels[channel].source_data_size = dma_cfg->source_data_size;
 	data->channels[channel].direction = dma_cfg->channel_direction;
 
 	return 0;
@@ -217,11 +230,15 @@ static int dma_rpi_pico_reload(const struct device *dev, uint32_t ch, uint32_t s
 		return -EBUSY;
 	}
 
+	dma_irqn_acknowledge_channel(dma_rpi_pico_channel_irq(dev, ch), ch);
+	dma_irqn_set_channel_enabled(dma_rpi_pico_channel_irq(dev, ch), ch, true);
+
 	data->channels[ch].source_address = (void *)src;
 	data->channels[ch].dest_address = (void *)dst;
 	data->channels[ch].block_size = size;
 	dma_channel_configure(ch, &data->channels[ch].config, data->channels[ch].dest_address,
-			      data->channels[ch].source_address, data->channels[ch].block_size,
+			      data->channels[ch].source_address,
+			      data->channels[ch].block_size / data->channels[ch].source_data_size,
 			      true);
 
 	return 0;
@@ -237,11 +254,16 @@ static int dma_rpi_pico_start(const struct device *dev, uint32_t ch)
 		return -EINVAL;
 	}
 
+	if (dma_channel_is_busy(ch)) {
+		return 0;
+	}
+
 	dma_irqn_acknowledge_channel(dma_rpi_pico_channel_irq(dev, ch), ch);
 	dma_irqn_set_channel_enabled(dma_rpi_pico_channel_irq(dev, ch), ch, true);
 
 	dma_channel_configure(ch, &data->channels[ch].config, data->channels[ch].dest_address,
-			      data->channels[ch].source_address, data->channels[ch].block_size,
+			      data->channels[ch].source_address,
+			      data->channels[ch].block_size / data->channels[ch].source_data_size,
 			      true);
 
 	return 0;
@@ -315,9 +337,10 @@ static void dma_rpi_pico_isr(const struct device *dev)
 {
 	const struct dma_rpi_pico_config *cfg = dev->config;
 	struct dma_rpi_pico_data *data = dev->data;
-	int err = 0;
 
 	for (uint32_t i = 0; i < cfg->channels; i++) {
+		int err = 0;
+
 		if (!dma_irqn_get_channel_status(dma_rpi_pico_channel_irq(dev, i), i)) {
 			continue;
 		}

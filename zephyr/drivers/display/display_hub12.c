@@ -253,19 +253,23 @@ static int hub12_set_contrast(const struct device *dev, const uint8_t contrast)
 	return -ENOTSUP;
 }
 
+static const pixel_format_t hub12_supported_pixel_formats[] = {
+	PIXEL_FORMAT_MONO01,
+	0,
+};
+
 static void hub12_get_capabilities(const struct device *dev, struct display_capabilities *caps)
 {
 	const struct hub12_config *config = dev->config;
 
-	memset(caps, 0, sizeof(*caps));
 	caps->x_resolution = config->width;
 	caps->y_resolution = config->height;
-	caps->supported_pixel_formats = PIXEL_FORMAT_MONO01;
+	caps->supported_pixel_formats = hub12_supported_pixel_formats;
 	caps->current_pixel_format = PIXEL_FORMAT_MONO01;
 	caps->screen_info = SCREEN_INFO_MONO_MSB_FIRST;
 }
 
-static int hub12_set_pixel_format(const struct device *dev, const enum display_pixel_format pf)
+static int hub12_set_pixel_format(const struct device *dev, const pixel_format_t pf)
 {
 	if (pf == PIXEL_FORMAT_MONO01) {
 		return 0;
@@ -284,7 +288,7 @@ static int hub12_set_orientation(const struct device *dev,
 	return -ENOTSUP;
 }
 
-static const struct display_driver_api hub12_api = {
+static DEVICE_API(display, hub12_api) = {
 	.blanking_on = hub12_blanking_on,
 	.blanking_off = hub12_blanking_off,
 	.write = hub12_write,
@@ -379,7 +383,7 @@ static int hub12_init(const struct device *dev)
 		.pb = GPIO_DT_SPEC_INST_GET(inst, pb_gpios),                                       \
 		.pe = GPIO_DT_SPEC_INST_GET(inst, pe_gpios),                                       \
 		.plat = GPIO_DT_SPEC_INST_GET(inst, plat_gpios),                                   \
-		.spi = SPI_DT_SPEC_INST_GET(inst, SPI_OP_MODE_MASTER | SPI_WORD_SET(8)),           \
+		.spi = SPI_DT_SPEC_INST_GET(inst, SPI_OP_MODE_CONTROLLER | SPI_WORD_SET(8)),       \
 		.width = DT_INST_PROP(inst, width),                                                \
 		.height = DT_INST_PROP(inst, height),                                              \
 		.num_panels = DT_INST_PROP(inst, width) / HUB12_PANEL_WIDTH,                       \

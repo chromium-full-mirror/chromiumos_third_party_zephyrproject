@@ -34,6 +34,9 @@ GDATA(z_arm_undef_stack)
 #if defined(CONFIG_SOC_RESET_HOOK)
 GTEXT(soc_reset_hook)
 #endif
+#if defined(CONFIG_SOC_EARLY_RESET_HOOK)
+GTEXT(soc_early_reset_hook)
+#endif
 
 /**
  *
@@ -47,8 +50,58 @@ GTEXT(soc_reset_hook)
  * setting up the system for running C code.
  *
  */
+#if defined(CONFIG_AARCH32_ARMV8_R)
+/*
+ * ARMv8-R AArch32 cores use RVBAR (Reset Vector Base Address Register) to
+ * determine the CPU start address on reset.  RVBAR only stores bits [31:5];
+ * bits [4:0] are RES0.  This means the reset
+ * vector address is implicitly rounded down to a 32-byte boundary.
+ *
+ * If __start is not 32-byte aligned, any firmware or boot-loader that
+ * programs RVBAR from the ELF entry point will silently truncate the
+ * address, causing the CPU to begin executing at the wrong location.
+ */
+	.section .text._reset_section, "ax"
+	.align 5
+z_arm_reset:
+__start:
+#else
 SECTION_SUBSEC_FUNC(TEXT, _reset_section, z_arm_reset)
 SECTION_SUBSEC_FUNC(TEXT, _reset_section, __start)
+#endif
+#if defined(CONFIG_SOC_EARLY_RESET_HOOK)
+    /* Runs in the reset mode, without a stack and before any RAM access. */
+    bl soc_early_reset_hook
+#endif
+#if defined(CONFIG_AARCH32_ARMV8_A_MONITOR_INIT)
+    /*
+     * ARMv8-A AArch32 Monitor mode (EL3 AArch32) initialization.
+     * Analogous to z_arm64_el3_init() in the arm64 port.
+     *
+     * On bare-metal ARMv8-A AArch32 platforms the core resets into
+     * Secure SVC mode. Registers accessible only from Monitor mode
+     * must be configured before Zephyr starts. Switch to Monitor mode
+     * briefly, configure the required registers, then return to
+     * Secure SVC mode.
+     */
+
+    /* Switch to Monitor mode */
+    cps #MODE_MON
+    isb
+
+#if defined(CONFIG_GIC_V3)
+    /* Configure ICC_MSRE: enable GICv3 system register interface at lower levels */
+    mrc p15, 6, r0, c12, c12, 5    /* Read ICC_MSRE */
+    orr r0, r0, #ICC_MSRE_INIT
+    mcr p15, 6, r0, c12, c12, 5    /* Write ICC_MSRE */
+    isb
+#endif /* CONFIG_GIC_V3 */
+
+    /* Return to Secure SVC mode */
+    cps #MODE_SVC
+    isb
+#endif /* CONFIG_AARCH32_ARMV8_A_MONITOR_INIT */
+
 #if defined(CONFIG_AARCH32_ARMV8_R)
     /* Check if we are starting in HYP mode */
     mrs r0, cpsr
@@ -222,6 +275,36 @@ EL1_Reset_Handler:
      */
     get_cpu_logic_id r1, r2, r3, r4 // r1: MPID, r2: logic id
 
+#if defined(CONFIG_XIP)
+    /*
+     * When executing in place, arm_cpu_boot_params is initialized only by
+     * z_prep_c(), so it cannot hold the voting lock. The first CPU in the
+     * devicetree is the primary; the others wait for arch_cpu_start() to
+     * publish their MPID. With CONFIG_PM_CPU_OPS, the CPU that runs at
+     * reset must therefore be the first CPU in the devicetree.
+     */
+    cmp r2, #0
+    beq _primary_core
+#if !defined(CONFIG_PM_CPU_OPS)
+    /*
+     * Until z_prep_c() initializes it, mpid holds whatever the RAM held,
+     * possibly the MPID of a secondary from the previous boot. Wait for
+     * the -1 that the initialization stores before waiting for our MPID.
+     * That store reaches memory without cache maintenance: the Cortex-R52
+     * data cache is write-through, and Cortex-A data accesses are
+     * non-cacheable until the MMU is enabled. The -1 lasts only until
+     * arch_cpu_start() publishes the first secondary, so the secondaries
+     * must leave reset with the primary; a SoC that releases them later
+     * needs CONFIG_PM_CPU_OPS, with which they are powered on only after
+     * that initialization.
+     */
+3:  dmb
+    ldr r3, [r0, #BOOT_PARAM_MPID_OFFSET]
+    cmn r3, #1
+    bne 3b
+#endif /* !CONFIG_PM_CPU_OPS */
+    b _secondary_core
+#else
     add r4, r0, #BOOT_PARAM_VOTING_OFFSET
 
     /* signal our desire to vote */
@@ -257,6 +340,7 @@ EL1_Reset_Handler:
     cmp r3, r1
     beq _primary_core
     /* fallthrough secondary */
+#endif /* CONFIG_XIP */
 
     /* loop until our turn comes */
 _secondary_core:

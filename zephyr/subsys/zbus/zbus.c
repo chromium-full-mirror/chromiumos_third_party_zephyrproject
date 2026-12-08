@@ -11,12 +11,22 @@
 #include <zephyr/sys/iterable_sections.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/zbus/zbus.h>
+
+#include "zbus_private.h"
+
 LOG_MODULE_REGISTER(zbus, CONFIG_ZBUS_LOG_LEVEL);
 
 #if defined(CONFIG_ZBUS_PRIORITY_BOOST)
 /* Available only when the priority boost is enabled */
 static struct k_spinlock _zbus_chan_slock;
 #endif /* CONFIG_ZBUS_PRIORITY_BOOST */
+
+#if defined(CONFIG_ZBUS_RUNTIME_CHANNEL_REGISTRATION)
+
+static struct k_spinlock runtime_channel_slock;
+static sys_slist_t runtime_channels;
+
+#endif /* CONFIG_ZBUS_RUNTIME_CHANNEL_REGISTRATION */
 
 static struct k_spinlock obs_slock;
 
@@ -104,6 +114,116 @@ int _zbus_init(void)
 }
 SYS_INIT(_zbus_init, APPLICATION, CONFIG_ZBUS_CHANNELS_SYS_INIT_PRIORITY);
 
+#if defined(CONFIG_ZBUS_RUNTIME_CHANNEL_REGISTRATION)
+
+static bool zbus_runtime_channel_already_registered(const struct zbus_runtime_channel *chan)
+{
+	struct zbus_runtime_channel *runtime_chan;
+
+#if defined(CONFIG_ZBUS_CHANNEL_ID)
+	STRUCT_SECTION_FOREACH(zbus_channel, static_chan) {
+		/* Check for duplicate channel IDs */
+		if ((chan->channel.id != ZBUS_CHAN_ID_INVALID) &&
+		    (static_chan->id == chan->channel.id)) {
+			return true;
+		}
+	}
+#endif /* CONFIG_ZBUS_CHANNEL_ID */
+
+	SYS_SLIST_FOR_EACH_CONTAINER(&runtime_channels, runtime_chan, _node) {
+		if (runtime_chan == chan) {
+			return true;
+		}
+#if defined(CONFIG_ZBUS_CHANNEL_ID)
+		/* Check for duplicate channel IDs */
+		if ((chan->channel.id != ZBUS_CHAN_ID_INVALID) &&
+		    (runtime_chan->channel.id == chan->channel.id)) {
+			return true;
+		}
+#endif /* CONFIG_ZBUS_CHANNEL_ID */
+	}
+
+	return false;
+}
+
+int zbus_runtime_channel_register(struct zbus_runtime_channel *chan)
+{
+	int result = -EEXIST;
+
+	_ZBUS_ASSERT(chan != NULL, "chan is required");
+	_ZBUS_ASSERT(chan->channel.message != NULL, "chan->channel.message is required");
+	_ZBUS_ASSERT(chan->channel.data != NULL, "chan->channel.data is required");
+
+	K_SPINLOCK(&runtime_channel_slock) {
+		if (!zbus_runtime_channel_already_registered(chan)) {
+			sys_slist_append(&runtime_channels, &chan->_node);
+			result = 0;
+		}
+	}
+	return result;
+}
+
+int zbus_runtime_channel_unregister(struct zbus_runtime_channel *chan)
+{
+	int result = -ENODATA;
+
+	_ZBUS_ASSERT(chan != NULL, "chan is required");
+
+	K_SPINLOCK(&runtime_channel_slock) {
+		if (sys_slist_find_and_remove(&runtime_channels, &chan->_node)) {
+			result = 0;
+		}
+	}
+
+	return result;
+}
+
+bool zbus_runtime_iterate_over_channels(bool (*iterator_func)(const struct zbus_channel *chan))
+{
+	bool result = true;
+
+	K_SPINLOCK(&runtime_channel_slock) {
+		struct zbus_runtime_channel *runtime_chan;
+
+		SYS_SLIST_FOR_EACH_CONTAINER(&runtime_channels, runtime_chan, _node) {
+			if (!(*iterator_func)(&runtime_chan->channel)) {
+				result = false;
+				break;
+			}
+		}
+	}
+	return result;
+}
+
+bool zbus_runtime_iterate_over_channels_with_user_data(
+	bool (*iterator_func)(const struct zbus_channel *chan, void *user_data), void *user_data)
+{
+	bool result = true;
+
+	K_SPINLOCK(&runtime_channel_slock) {
+		struct zbus_runtime_channel *runtime_chan;
+
+		SYS_SLIST_FOR_EACH_CONTAINER(&runtime_channels, runtime_chan, _node) {
+			if (!(*iterator_func)(&runtime_chan->channel, user_data)) {
+				result = false;
+				break;
+			}
+		}
+	}
+	return result;
+}
+
+#if defined(CONFIG_ZTEST)
+
+void zbus_runtime_channel_unregister_all(void)
+{
+	sys_slist_init(&runtime_channels);
+}
+
+#endif /* CONFIG_ZTEST */
+
+#endif /* CONFIG_ZBUS_RUNTIME_CHANNEL_REGISTRATION */
+
 #if defined(CONFIG_ZBUS_ASYNC_LISTENER)
 void async_listener_work_handler(struct k_work *item)
 {
@@ -130,7 +250,11 @@ void async_listener_work_handler(struct k_work *item)
 
 		__ASSERT_NO_MSG(*chan != NULL);
 
+		SYS_PORT_TRACING_OBJ_FUNC_ENTER(zbus, async_listener, async_listener->obs, *chan);
+
 		async_listener->callback(*chan, net_buf_remove_mem(buf, zbus_chan_msg_size(*chan)));
+
+		SYS_PORT_TRACING_OBJ_FUNC_EXIT(zbus, async_listener, async_listener->obs, *chan);
 
 		net_buf_unref(buf);
 	}
@@ -150,8 +274,25 @@ const struct zbus_channel *zbus_chan_from_id(uint32_t channel_id)
 			return chan;
 		}
 	}
+#if defined(CONFIG_ZBUS_RUNTIME_CHANNEL_REGISTRATION)
+	struct zbus_channel *found = NULL;
+
+	K_SPINLOCK(&runtime_channel_slock) {
+		struct zbus_runtime_channel *chan;
+
+		SYS_SLIST_FOR_EACH_CONTAINER(&runtime_channels, chan, _node) {
+			if (chan->channel.id == channel_id) {
+				/* Found matching channel */
+				found = &chan->channel;
+				break;
+			}
+		}
+	}
+	return found;
+#else
 	/* No matching channel exists */
 	return NULL;
+#endif /* CONFIG_ZBUS_RUNTIME_CHANNEL_REGISTRATION */
 }
 
 #endif /* CONFIG_ZBUS_CHANNEL_ID */
@@ -170,8 +311,25 @@ const struct zbus_channel *zbus_chan_from_name(const char *name)
 			return chan;
 		}
 	}
+#if defined(CONFIG_ZBUS_RUNTIME_CHANNEL_REGISTRATION)
+	struct zbus_channel *found = NULL;
+
+	K_SPINLOCK(&runtime_channel_slock) {
+		struct zbus_runtime_channel *chan;
+
+		SYS_SLIST_FOR_EACH_CONTAINER(&runtime_channels, chan, _node) {
+			if ((chan->channel.name != NULL) && strcmp(chan->channel.name, name) == 0) {
+				/* Found matching channel */
+				found = &chan->channel;
+				break;
+			}
+		}
+	}
+	return found;
+#else
 	/* No matching channel exists */
 	return NULL;
+#endif /* CONFIG_ZBUS_RUNTIME_CHANNEL_REGISTRATION */
 }
 
 #endif /* CONFIG_ZBUS_CHANNEL_NAME */
@@ -243,21 +401,31 @@ static inline int _zbus_vded_exec(const struct zbus_channel *chan, k_timepoint_t
 	struct zbus_channel_observation_mask *observation_mask;
 
 #if defined(CONFIG_ZBUS_MSG_SUBSCRIBER)
-	struct net_buf_pool *pool =
-		COND_CODE_1(CONFIG_ZBUS_MSG_SUBSCRIBER_NET_BUF_POOL_ISOLATION,
-			    (chan->data->msg_subscriber_pool), (&_zbus_msg_subscribers_pool));
+	/* Always the common subscriber pool */
+	struct net_buf_pool *pool = &_zbus_msg_subscribers_pool;
+
+#if defined(CONFIG_ZBUS_MSG_SUBSCRIBER_NET_BUF_POOL_ISOLATION)
+	/* Channel specific pool if set, otherwise common pool */
+	if (chan->data->msg_subscriber_pool != NULL) {
+		pool = chan->data->msg_subscriber_pool;
+	}
+#endif
 
 	buf = _zbus_create_net_buf(pool, zbus_chan_msg_size(chan), sys_timepoint_timeout(end_time));
 
 	_ZBUS_ASSERT(buf != NULL, "net_buf zbus_msg_subscribers_pool is "
 				  "unavailable or heap is full");
 
+	if (buf == NULL) {
+		return -ENOMEM;
+	}
+
 	memcpy(net_buf_user_data(buf), &chan, sizeof(struct zbus_channel *));
 
 	net_buf_add_mem(buf, zbus_chan_msg(chan), zbus_chan_msg_size(chan));
 #endif /* CONFIG_ZBUS_MSG_SUBSCRIBER */
 
-	LOG_DBG("Notifing %s's observers. Starting VDED:", _ZBUS_CHAN_NAME(chan));
+	LOG_DBG("Notifying %s's observers. Starting VDED:", _ZBUS_CHAN_NAME(chan));
 
 	int __maybe_unused index = 0;
 
@@ -274,7 +442,11 @@ static inline int _zbus_vded_exec(const struct zbus_channel *chan, k_timepoint_t
 			continue;
 		}
 
+		SYS_PORT_TRACING_OBJ_FUNC_ENTER(zbus, obs_notify, obs, chan);
+
 		err = _zbus_notify_observer(chan, obs, end_time, buf);
+
+		SYS_PORT_TRACING_OBJ_FUNC_EXIT(zbus, obs_notify, obs, chan, err);
 
 		if (err) {
 			last_error = err;
@@ -302,7 +474,11 @@ static inline int _zbus_vded_exec(const struct zbus_channel *chan, k_timepoint_t
 			continue;
 		}
 
+		SYS_PORT_TRACING_OBJ_FUNC_ENTER(zbus, obs_notify, obs, chan);
+
 		err = _zbus_notify_observer(chan, obs, end_time, buf);
+
+		SYS_PORT_TRACING_OBJ_FUNC_EXIT(zbus, obs_notify, obs, chan, err);
 
 		if (err) {
 			last_error = err;
@@ -465,9 +641,12 @@ int zbus_chan_pub(const struct zbus_channel *chan, const void *msg, k_timeout_t 
 		timeout = K_NO_WAIT;
 	}
 
+	SYS_PORT_TRACING_OBJ_FUNC_ENTER(zbus, chan_pub, chan, timeout);
+
 	k_timepoint_t end_time = sys_timepoint_calc(timeout);
 
 	if (chan->validator != NULL && !chan->validator(msg, chan->message_size)) {
+		SYS_PORT_TRACING_OBJ_FUNC_EXIT(zbus, chan_pub, chan, timeout, -ENOMSG);
 		return -ENOMSG;
 	}
 
@@ -475,6 +654,7 @@ int zbus_chan_pub(const struct zbus_channel *chan, const void *msg, k_timeout_t 
 
 	err = chan_lock(chan, timeout, &context_priority);
 	if (err) {
+		SYS_PORT_TRACING_OBJ_FUNC_EXIT(zbus, chan_pub, chan, timeout, err);
 		return err;
 	}
 
@@ -488,6 +668,8 @@ int zbus_chan_pub(const struct zbus_channel *chan, const void *msg, k_timeout_t 
 	err = _zbus_vded_exec(chan, end_time);
 
 	chan_unlock(chan, context_priority);
+
+	SYS_PORT_TRACING_OBJ_FUNC_EXIT(zbus, chan_pub, chan, timeout, err);
 
 	return err;
 }
@@ -503,14 +685,19 @@ int zbus_chan_read(const struct zbus_channel *chan, void *msg, k_timeout_t timeo
 		timeout = K_NO_WAIT;
 	}
 
+	SYS_PORT_TRACING_OBJ_FUNC_ENTER(zbus, chan_read, chan, timeout);
+
 	int err = k_sem_take(&chan->data->sem, timeout);
 	if (err) {
+		SYS_PORT_TRACING_OBJ_FUNC_EXIT(zbus, chan_read, chan, timeout, err);
 		return err;
 	}
 
 	memcpy(msg, chan->message, chan->message_size);
 
 	k_sem_give(&chan->data->sem);
+
+	SYS_PORT_TRACING_OBJ_FUNC_EXIT(zbus, chan_read, chan, timeout, 0);
 
 	return 0;
 }
@@ -527,18 +714,23 @@ int zbus_chan_notify(const struct zbus_channel *chan, k_timeout_t timeout)
 		timeout = K_NO_WAIT;
 	}
 
+	SYS_PORT_TRACING_OBJ_FUNC_ENTER(zbus, chan_notify, chan, timeout);
+
 	k_timepoint_t end_time = sys_timepoint_calc(timeout);
 
 	int context_priority = ZBUS_MIN_THREAD_PRIORITY;
 
 	err = chan_lock(chan, timeout, &context_priority);
 	if (err) {
+		SYS_PORT_TRACING_OBJ_FUNC_EXIT(zbus, chan_notify, chan, timeout, err);
 		return err;
 	}
 
 	err = _zbus_vded_exec(chan, end_time);
 
 	chan_unlock(chan, context_priority);
+
+	SYS_PORT_TRACING_OBJ_FUNC_EXIT(zbus, chan_notify, chan, timeout, err);
 
 	return err;
 }
@@ -553,7 +745,11 @@ int zbus_chan_claim(const struct zbus_channel *chan, k_timeout_t timeout)
 		timeout = K_NO_WAIT;
 	}
 
+	SYS_PORT_TRACING_OBJ_FUNC_ENTER(zbus, chan_claim, chan, timeout);
+
 	int err = k_sem_take(&chan->data->sem, timeout);
+
+	SYS_PORT_TRACING_OBJ_FUNC_EXIT(zbus, chan_claim, chan, timeout, err);
 
 	if (err) {
 		return err;
@@ -566,7 +762,11 @@ int zbus_chan_finish(const struct zbus_channel *chan)
 {
 	_ZBUS_ASSERT(chan != NULL, "chan is required");
 
+	SYS_PORT_TRACING_OBJ_FUNC_ENTER(zbus, chan_finish, chan);
+
 	k_sem_give(&chan->data->sem);
+
+	SYS_PORT_TRACING_OBJ_FUNC_EXIT(zbus, chan_finish, chan, 0);
 
 	return 0;
 }
@@ -580,7 +780,13 @@ int zbus_sub_wait(const struct zbus_observer *sub, const struct zbus_channel **c
 	_ZBUS_ASSERT(sub->queue != NULL, "sub queue is required");
 	_ZBUS_ASSERT(chan != NULL, "chan is required");
 
-	return k_msgq_get(sub->queue, chan, timeout);
+	SYS_PORT_TRACING_OBJ_FUNC_ENTER(zbus, sub_wait, sub, timeout);
+
+	int err = k_msgq_get(sub->queue, chan, timeout);
+
+	SYS_PORT_TRACING_OBJ_FUNC_EXIT(zbus, sub_wait, sub, timeout, err == 0 ? *chan : NULL, err);
+
+	return err;
 }
 
 #if defined(CONFIG_ZBUS_MSG_SUBSCRIBER)
@@ -596,9 +802,12 @@ int zbus_sub_wait_msg(const struct zbus_observer *sub, const struct zbus_channel
 	_ZBUS_ASSERT(chan != NULL, "chan is required");
 	_ZBUS_ASSERT(msg != NULL, "msg is required");
 
+	SYS_PORT_TRACING_OBJ_FUNC_ENTER(zbus, sub_wait_msg, sub, timeout);
+
 	struct net_buf *buf = k_fifo_get(sub->message_fifo, timeout);
 
 	if (buf == NULL) {
+		SYS_PORT_TRACING_OBJ_FUNC_EXIT(zbus, sub_wait_msg, sub, timeout, NULL, -ENOMSG);
 		return -ENOMSG;
 	}
 
@@ -607,6 +816,8 @@ int zbus_sub_wait_msg(const struct zbus_observer *sub, const struct zbus_channel
 	memcpy(msg, net_buf_remove_mem(buf, zbus_chan_msg_size(*chan)), zbus_chan_msg_size(*chan));
 
 	net_buf_unref(buf);
+
+	SYS_PORT_TRACING_OBJ_FUNC_EXIT(zbus, sub_wait_msg, sub, timeout, *chan, 0);
 
 	return 0;
 }

@@ -16,7 +16,7 @@
 /**
  * @defgroup i2s_interface I2S
  * @since 1.9
- * @version 1.0.0
+ * @version 2.1.0
  * @ingroup io_interfaces
  * @brief Interfaces for Inter-IC Sound (I2S) controllers.
  *
@@ -145,6 +145,17 @@ typedef uint8_t i2s_fmt_t;
  */
 #define I2S_FMT_DATA_FORMAT_RIGHT_JUSTIFIED (4 << I2S_FMT_DATA_FORMAT_SHIFT)
 
+/**
+ * @brief Pulse Density Modulation Data Format.
+ *
+ * Memory blocks hold PCM samples in two's complement, laid out as for the
+ * other formats. The controller converts them to a 1-bit pulse density
+ * modulated stream on the SD line. @ref i2s_config.frame_clk_freq is the PCM
+ * sample rate. The PDM bit clock rate, the WS signal and the support for
+ * transmit and receive directions depend on the controller.
+ */
+#define I2S_FMT_DATA_FORMAT_PDM (5 << I2S_FMT_DATA_FORMAT_SHIFT)
+
 /** Send MSB first */
 #define I2S_FMT_DATA_ORDER_MSB              (0 << 3)
 /** Send LSB first */
@@ -178,14 +189,14 @@ typedef uint8_t i2s_opt_t;
 #define I2S_OPT_BIT_CLK_CONT                (0 << 0)
 /** Run bit clock when sending data only */
 #define I2S_OPT_BIT_CLK_GATED               BIT(0)
-/** I2S driver is bit clock master */
-#define I2S_OPT_BIT_CLK_MASTER              (0 << 1)
-/** I2S driver is bit clock slave */
-#define I2S_OPT_BIT_CLK_SLAVE               BIT(1)
-/** I2S driver is frame clock master */
-#define I2S_OPT_FRAME_CLK_MASTER            (0 << 2)
-/** I2S driver is frame clock slave */
-#define I2S_OPT_FRAME_CLK_SLAVE             BIT(2)
+/** I2S driver is bit clock controller */
+#define I2S_OPT_BIT_CLK_CONTROLLER          (0 << 1)
+/** I2S driver is bit clock target */
+#define I2S_OPT_BIT_CLK_TARGET              BIT(1)
+/** I2S driver is frame clock controller */
+#define I2S_OPT_FRAME_CLK_CONTROLLER        (0 << 2)
+/** I2S driver is frame clock target */
+#define I2S_OPT_FRAME_CLK_TARGET            BIT(2)
 
 /** @brief Loop back mode.
  *
@@ -205,7 +216,7 @@ typedef uint8_t i2s_opt_t;
 #define I2S_OPT_PINGPONG                    BIT(6)
 
 /**
- * @brief I2C Direction
+ * @brief I2S Direction
  */
 enum i2s_dir {
 	/** Receive data */
@@ -233,6 +244,8 @@ enum i2s_state {
 	I2S_STATE_STOPPING,
 	/** TX buffer underrun or RX buffer overrun has occurred. */
 	I2S_STATE_ERROR,
+	/** State cannot be determined. */
+	I2S_STATE_UNKNOWN,
 };
 
 /** Trigger command */
@@ -309,29 +322,59 @@ struct i2s_config {
 	/** Size of one RX/TX memory block (buffer) in bytes. */
 	size_t block_size;
 	/** Read/Write timeout. Number of milliseconds to wait in case TX queue
-	 * is full or RX queue is empty, or 0, or SYS_FOREVER_MS.
+	 * is full or RX queue is empty, or 0, or SYS_FOREVER_MS. i2s_buf_write()
+	 * also applies it to the transmit block allocation.
 	 */
 	int32_t timeout;
 };
 
 /**
- * @cond INTERNAL_HIDDEN
- *
- * For internal use only, skip these in public documentation.
+ * @def_driverbackendgroup{I2S,i2s_interface}
+ * @ingroup i2s_interface
+ * @{
+ */
+
+/**
+ * @driver_ops{I2S}
  */
 __subsystem struct i2s_driver_api {
+	/**
+	 * @driver_ops_mandatory @copybrief i2s_configure
+	 * See i2s_configure() for arguments description.
+	 */
 	int (*configure)(const struct device *dev, enum i2s_dir dir,
 			 const struct i2s_config *cfg);
+	/**
+	 * @driver_ops_mandatory @copybrief i2s_config_get
+	 * See i2s_config_get() for arguments description.
+	 */
 	const struct i2s_config *(*config_get)(const struct device *dev,
 				  enum i2s_dir dir);
+	/**
+	 * @driver_ops_mandatory @copybrief i2s_read
+	 * See i2s_read() for arguments description.
+	 */
 	int (*read)(const struct device *dev, void **mem_block, size_t *size);
+	/**
+	 * @driver_ops_mandatory @copybrief i2s_write
+	 * See i2s_write() for arguments description.
+	 */
 	int (*write)(const struct device *dev, void *mem_block, size_t size);
+	/**
+	 * @driver_ops_mandatory @copybrief i2s_trigger
+	 * See i2s_trigger() for arguments description.
+	 */
 	int (*trigger)(const struct device *dev, enum i2s_dir dir,
 		       enum i2s_trigger_cmd cmd);
+	/**
+	 * @driver_ops_optional @copybrief i2s_get_state
+	 * See i2s_get_state() for arguments description.
+	 */
+	enum i2s_state (*get_state)(const struct device *dev, enum i2s_dir dir);
 };
-/**
- * @endcond
- */
+
+/** @} */
+
 
 /**
  * @brief Configure operation of a host I2S controller.
@@ -351,7 +394,7 @@ __subsystem struct i2s_driver_api {
  *            For those, the RX and TX streams need to be configured separately.
  * @param cfg Pointer to the structure containing configuration parameters.
  *
- * @retval 0 If successful.
+ * @retval 0 on success.
  * @retval -EINVAL Invalid argument.
  * @retval -ENOSYS I2S_DIR_BOTH value is not supported.
  */
@@ -362,10 +405,7 @@ static inline int z_impl_i2s_configure(const struct device *dev,
 				       enum i2s_dir dir,
 				       const struct i2s_config *cfg)
 {
-	const struct i2s_driver_api *api =
-		(const struct i2s_driver_api *)dev->api;
-
-	return api->configure(dev, dir, cfg);
+	return DEVICE_API_GET(i2s, dev)->configure(dev, dir, cfg);
 }
 
 /**
@@ -379,10 +419,7 @@ static inline int z_impl_i2s_configure(const struct device *dev,
 static inline const struct i2s_config *i2s_config_get(const struct device *dev,
 						      enum i2s_dir dir)
 {
-	const struct i2s_driver_api *api =
-		(const struct i2s_driver_api *)dev->api;
-
-	return api->config_get(dev, dir);
+	return DEVICE_API_GET(i2s, dev)->config_get(dev, dir);
 }
 
 /**
@@ -410,7 +447,7 @@ static inline const struct i2s_config *i2s_config_get(const struct device *dev,
  * @param mem_block Pointer to the RX memory block containing received data.
  * @param size Pointer to the variable storing the number of bytes read.
  *
- * @retval 0 If successful.
+ * @retval 0 on success.
  * @retval -EIO The interface is in NOT_READY or ERROR state and there are no
  *         more data blocks in the RX queue.
  * @retval -EBUSY Returned without waiting.
@@ -419,10 +456,7 @@ static inline const struct i2s_config *i2s_config_get(const struct device *dev,
 static inline int i2s_read(const struct device *dev, void **mem_block,
 				 size_t *size)
 {
-	const struct i2s_driver_api *api =
-		(const struct i2s_driver_api *)dev->api;
-
-	return api->read(dev, mem_block, size);
+	return DEVICE_API_GET(i2s, dev)->read(dev, mem_block, size);
 }
 
 /**
@@ -443,7 +477,7 @@ static inline int i2s_read(const struct device *dev, void **mem_block,
  *            as large as the configured memory block size for the RX channel.
  * @param size Pointer to the variable storing the number of bytes read.
  *
- * @retval 0 If successful.
+ * @retval 0 on success.
  * @retval -EIO The interface is in NOT_READY or ERROR state and there are no
  *         more data blocks in the RX queue.
  * @retval -EBUSY Returned without waiting.
@@ -472,7 +506,7 @@ __syscall int i2s_buf_read(const struct device *dev, void *buf, size_t *size);
  * @param size Number of bytes to write. This value has to be equal or smaller
  *        than the size of the memory block.
  *
- * @retval 0 If successful.
+ * @retval 0 on success.
  * @retval -EIO The interface is not in READY or RUNNING state.
  * @retval -EBUSY Returned without waiting.
  * @retval -EAGAIN Waiting period timed out.
@@ -480,10 +514,7 @@ __syscall int i2s_buf_read(const struct device *dev, void *buf, size_t *size);
 static inline int i2s_write(const struct device *dev, void *mem_block,
 			    size_t size)
 {
-	const struct i2s_driver_api *api =
-		(const struct i2s_driver_api *)dev->api;
-
-	return api->write(dev, mem_block, size);
+	return DEVICE_API_GET(i2s, dev)->write(dev, mem_block, size);
 }
 
 /**
@@ -493,12 +524,16 @@ static inline int i2s_write(const struct device *dev, void *mem_block,
  * and copies the provided data buffer into it. It is otherwise equivalent
  * to i2s_write().
  *
+ * The timeout configured in @ref i2s_config applies independently to acquiring
+ * the memory block and to enqueueing it, so in the worst case this call can
+ * block for twice that period rather than once.
+ *
  * @param dev Pointer to the device structure for the driver instance.
  * @param buf Pointer to a buffer containing the data to transmit.
  * @param size Number of bytes to write. This value has to be equal or smaller
  *        than the size of the channel's TX memory block configuration.
  *
- * @retval 0 If successful.
+ * @retval 0 on success.
  * @retval -EIO The interface is not in READY or RUNNING state.
  * @retval -EBUSY Returned without waiting.
  * @retval -EAGAIN Waiting period timed out.
@@ -517,7 +552,7 @@ __syscall int i2s_buf_write(const struct device *dev, void *buf, size_t size);
  *            and TX streams.
  * @param cmd Trigger command.
  *
- * @retval 0 If successful.
+ * @retval 0 on success.
  * @retval -EINVAL Invalid argument.
  * @retval -EIO The trigger cannot be executed in the current state or a DMA
  *         channel cannot be allocated.
@@ -531,10 +566,49 @@ static inline int z_impl_i2s_trigger(const struct device *dev,
 				     enum i2s_dir dir,
 				     enum i2s_trigger_cmd cmd)
 {
-	const struct i2s_driver_api *api =
-		(const struct i2s_driver_api *)dev->api;
+	return DEVICE_API_GET(i2s, dev)->trigger(dev, dir, cmd);
+}
 
-	return api->trigger(dev, dir, cmd);
+/**
+ * @brief Get current I2S interface state.
+ *
+ * Retrieves the current state of the I2S controller as reported by the driver.
+ * The state reflects the last successful operation (configure, trigger, or
+ * error condition) and is maintained internally by the driver implementation.
+ *
+ * The returned value is a snapshot. The driver can change the state at any
+ * time from its own context, e.g. from RUNNING to ERROR on an underrun or
+ * overrun, or from STOPPING to READY once DRAIN or STOP completes, so the state
+ * can differ by the time a subsequent i2s_trigger() call is made. The return
+ * value of i2s_trigger() remains authoritative for whether a command was
+ * accepted.
+ *
+ * @param dev Pointer to the device structure for the driver instance.
+ * @param dir Stream direction: RX or TX as defined by I2S_DIR_*.
+ *            I2S_DIR_BOTH is not a valid option for this parameter,
+ *            since the API returns a single stream state value.
+ *
+ * @return Current I2S interface state.
+ *
+ * @retval I2S_STATE_NOT_READY  Interface is not configured.
+ * @retval I2S_STATE_READY      Interface is ready to transmit/receive data.
+ * @retval I2S_STATE_RUNNING    Interface is actively transmitting/receiving.
+ * @retval I2S_STATE_STOPPING   Stream is stopping after a STOP or DRAIN trigger.
+ * @retval I2S_STATE_ERROR      An underrun or overrun error occurred.
+ * @retval I2S_STATE_UNKNOWN    Driver does not support state reporting, or
+ *                              the requested direction is not available on
+ *                              this device.
+ */
+__syscall enum i2s_state i2s_get_state(const struct device *dev, enum i2s_dir dir);
+
+static inline enum i2s_state z_impl_i2s_get_state(const struct device *dev, enum i2s_dir dir)
+{
+	if ((DEVICE_API_GET(i2s, dev)->get_state == NULL) ||
+	    ((dir != I2S_DIR_RX) && (dir != I2S_DIR_TX))) {
+		return I2S_STATE_UNKNOWN;
+	}
+
+	return DEVICE_API_GET(i2s, dev)->get_state(dev, dir);
 }
 
 /**

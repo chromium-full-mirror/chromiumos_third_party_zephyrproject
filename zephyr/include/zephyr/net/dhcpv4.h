@@ -44,6 +44,7 @@ enum net_dhcpv4_state {
 	NET_DHCPV4_REBINDING,
 	NET_DHCPV4_BOUND,
 	NET_DHCPV4_DECLINE,
+	NET_DHCPV4_V6ONLY_WAIT,
 } __packed;
 
 /** @endcond */
@@ -51,10 +52,10 @@ enum net_dhcpv4_state {
 /**
  * @brief DHCPv4 message types
  *
- * These enumerations represent RFC2131 defined msy type codes, hence
- * they should not be renumbered.
+ * These enumerations represent the message type codes defined in
+ * @rfc{2132,section-9.6}, hence they should not be renumbered.
  *
- * Additions, removald and reorders in this definition must be reflected
+ * Additions, removals and reorders in this definition must be reflected
  * within corresponding changes to net_dhcpv4_msg_type_name.
  */
 enum net_dhcpv4_msg_type {
@@ -69,6 +70,7 @@ enum net_dhcpv4_msg_type {
 };
 
 struct net_dhcpv4_option_callback;
+struct net_in_addr;
 
 /**
  * @typedef net_dhcpv4_option_callback_handler_t
@@ -233,6 +235,52 @@ void net_dhcpv4_stop(struct net_if *iface);
  *  @param iface A valid pointer on an interface
  */
 void net_dhcpv4_restart(struct net_if *iface);
+
+/**
+ * @brief Set the address requested in INIT-REBOOT.
+ *
+ * @details Seed the DHCPv4 client with a previously leased address, for
+ * example one restored from non-volatile storage, so that the next
+ * @ref net_dhcpv4_start begins in INIT-REBOOT state and requests it
+ * directly instead of performing a full discovery. Must be called while
+ * the DHCPv4 client is stopped. Requires
+ * @kconfig{CONFIG_NET_DHCPV4_INIT_REBOOT}.
+ *
+ * @param iface DHCPv4 interface.
+ * @param requested_ip Address to request, or an unspecified address to clear
+ *                     the hint.
+ *
+ * @retval 0 On success.
+ * @retval -EINVAL Invalid argument.
+ * @retval -EBUSY DHCPv4 client is active.
+ * @retval -ENOTSUP INIT-REBOOT support is disabled.
+ */
+int net_dhcpv4_set_reboot_hint(struct net_if *iface,
+			       const struct net_in_addr *requested_ip);
+
+/**
+ * @brief Set whether an interface can run without IPv4.
+ *
+ * @details An IPv6-only capable interface asks for the IPv6-Only Preferred
+ * option (RFC 8925). When the server answers with it, the client requests no
+ * IPv4 address, raises @ref NET_EVENT_IPV4_DHCP_V6ONLY and starts again after
+ * the time the server gives, or after the interface comes up again or the
+ * client is restarted, whichever happens first. The change applies to the
+ * next DHCPDISCOVER or DHCPREQUEST the client sends. Making the interface
+ * not capable also ends a wait in progress, and the client ignores the
+ * option in replies from then on. An interface with IPv6 disabled is never
+ * IPv6-only capable. With @kconfig{CONFIG_NET_DHCPV4_OPTION_IPV6_ONLY_PREFERRED}
+ * enabled, every interface is capable by default.
+ *
+ * @kconfig_dep{CONFIG_NET_DHCPV4_OPTION_IPV6_ONLY_PREFERRED}
+ *
+ * @param iface DHCPv4 interface.
+ * @param capable True if the interface works with no IPv4 address.
+ *
+ * @retval 0 On success.
+ * @retval -ENOTSUP IPv6-Only Preferred option support is disabled.
+ */
+int net_dhcpv4_set_ipv6_only_capable(struct net_if *iface, bool capable);
 
 /** @cond INTERNAL_HIDDEN */
 

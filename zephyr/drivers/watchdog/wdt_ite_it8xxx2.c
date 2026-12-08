@@ -39,6 +39,8 @@ struct wdt_it8xxx2_data {
 static int wdt_it8xxx2_install_timeout(const struct device *dev,
 					  const struct wdt_timeout_cfg *config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_it8xxx2_config *const wdt_config = dev->config;
 	struct wdt_it8xxx2_data *data = dev->data;
 	struct wdt_it8xxx2_regs *const inst = wdt_config->base;
@@ -71,6 +73,8 @@ static int wdt_it8xxx2_install_timeout(const struct device *dev,
 
 static int wdt_it8xxx2_setup(const struct device *dev, uint8_t options)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_it8xxx2_config *const wdt_config = dev->config;
 	struct wdt_it8xxx2_data *data = dev->data;
 	struct wdt_it8xxx2_regs *const inst = wdt_config->base;
@@ -141,6 +145,8 @@ static int wdt_it8xxx2_setup(const struct device *dev, uint8_t options)
  */
 static int wdt_it8xxx2_feed(const struct device *dev, int channel_id)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_it8xxx2_config *const wdt_config = dev->config;
 	struct wdt_it8xxx2_data *data = dev->data;
 	struct wdt_it8xxx2_regs *const inst = wdt_config->base;
@@ -176,6 +182,8 @@ static int wdt_it8xxx2_feed(const struct device *dev, int channel_id)
 
 static int wdt_it8xxx2_disable(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_it8xxx2_config *const wdt_config = dev->config;
 	struct wdt_it8xxx2_data *data = dev->data;
 	struct wdt_it8xxx2_regs *const inst = wdt_config->base;
@@ -199,6 +207,8 @@ static int wdt_it8xxx2_disable(const struct device *dev)
 
 static void wdt_it8xxx2_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_it8xxx2_config *const wdt_config = dev->config;
 	struct wdt_it8xxx2_data *data = dev->data;
 	struct wdt_it8xxx2_regs *const inst = wdt_config->base;
@@ -217,11 +227,12 @@ static void wdt_it8xxx2_isr(const struct device *dev)
 	if (IS_ENABLED(CONFIG_WDT_ITE_REDUCE_WARNING_LEADING_TIME)) {
 		/*
 		 * Once warning timer triggered: if watchdog timer isn't reloaded,
-		 * then we will reduce interval of warning timer to 30ms to print
-		 * more warning messages before watchdog reset.
+		 * then we will reduce interval of warning timer to CONFIG_ value
+		 * for printing more warning messages before watchdog reset.
 		 */
 		if (!wdt_warning_fired) {
-			uint16_t cnt0 = WARNING_TIMER_PERIOD_MS_TO_1024HZ_COUNT(30);
+			uint16_t cnt0 = WARNING_TIMER_PERIOD_MS_TO_1024HZ_COUNT((
+					CONFIG_WDT_ITE_PRINT_WARNING_MSG_TIME_MS));
 
 			/* pre-warning timer1 is 16-bit counter down timer */
 			inst->ET1CNTLHR = (cnt0 >> 8) & 0xff;
@@ -245,6 +256,8 @@ static DEVICE_API(wdt, wdt_it8xxx2_api) = {
 
 static int wdt_it8xxx2_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_it8xxx2_config *const wdt_config = dev->config;
 	struct wdt_it8xxx2_regs *const inst = wdt_config->base;
 

@@ -45,12 +45,10 @@ FUNC_NORETURN void z_prep_c(void)
 	 */
 	sys_cache_data_flush_and_invd_all();
 
-#if !defined(CONFIG_SCHED_CPU_MASK_PIN_ONLY)
 	/* Our cache top stash location might have junk in it from a
 	 * pre-boot environment.  Must be zero or valid!
 	 */
 	XTENSA_WSR(ZSR_FLUSH_STR, 0);
-#endif
 #endif
 
 	cpu0->nested = 0;
@@ -63,6 +61,8 @@ FUNC_NORETURN void z_prep_c(void)
 	 * win.
 	 */
 	XTENSA_WSR(ZSR_CPU_STR, cpu0);
+
+	xtensa_cp_sharing_cpu_init();
 
 #ifdef CONFIG_INIT_STACKS
 	char *stack_start = K_KERNEL_STACK_BUFFER(z_interrupt_stacks[0]);
@@ -79,8 +79,20 @@ FUNC_NORETURN void z_prep_c(void)
 	 */
 	if (((uintptr_t)sp < (uintptr_t)stack_start) ||
 	    ((uintptr_t)sp >= (uintptr_t)stack_end)) {
-		memset(stack_start, 0xAA, stack_sz);
+		arch_early_memset(stack_start, 0xAA, stack_sz);
 	}
+
+#ifdef CONFIG_SMP
+	/* Initialize secondary CPU interrupt stacks. Unlike CPU0, secondary CPUs
+	 * are not yet running, so their stacks can be safely cleared without
+	 * checking the current SP.
+	 */
+	for (int i = 1; i < arch_num_cpus(); i++) {
+		stack_start = K_KERNEL_STACK_BUFFER(z_interrupt_stacks[i]);
+		stack_sz = K_KERNEL_STACK_SIZEOF(z_interrupt_stacks[i]);
+		arch_early_memset(stack_start, 0xAA, stack_sz);
+	}
+#endif
 #endif
 #if CONFIG_ARCH_CACHE
 	arch_cache_init();

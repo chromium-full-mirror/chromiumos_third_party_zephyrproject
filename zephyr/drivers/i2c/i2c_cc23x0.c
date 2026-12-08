@@ -175,13 +175,11 @@ recv_error_stop:
 static int i2c_cc23x0_transfer(const struct device *dev, struct i2c_msg *msgs, uint8_t num_msgs,
 			       uint16_t addr)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct i2c_cc23x0_data *data = dev->data;
 	const struct i2c_cc23x0_config *config = dev->config;
 	int ret = 0;
-
-	if (num_msgs == 0) {
-		return 0;
-	}
 
 	k_sem_take(&data->lock, K_FOREVER);
 
@@ -219,6 +217,8 @@ static int i2c_cc23x0_transfer(const struct device *dev, struct i2c_msg *msgs, u
 #define CPU_FREQ DT_PROP(DT_PATH(cpus, cpu_0), clock_frequency)
 static int i2c_cc23x0_configure(const struct device *dev, uint32_t dev_config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct i2c_cc23x0_config *config = dev->config;
 	bool fast;
 
@@ -234,9 +234,9 @@ static int i2c_cc23x0_configure(const struct device *dev, uint32_t dev_config)
 		return -EIO;
 	}
 
-	/* Support for slave mode has not been implemented */
+	/* Support for target mode has not been implemented */
 	if (!(dev_config & I2C_MODE_CONTROLLER)) {
-		LOG_ERR("Slave mode is not supported");
+		LOG_ERR("Target mode is not supported");
 		return -EIO;
 	}
 
@@ -246,7 +246,7 @@ static int i2c_cc23x0_configure(const struct device *dev, uint32_t dev_config)
 		return -EIO;
 	}
 
-	/* Enables and configures I2C master */
+	/* Enables and configures I2C controller */
 	I2CControllerInitExpClk(config->base, fast);
 
 	CLKCTLEnable(CLKCTL_BASE, CLKCTL_I2C0);
@@ -283,6 +283,8 @@ static int i2c_cc23x0_pm_action(const struct device *dev, enum pm_device_action 
 
 static void i2c_cc23x0_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct i2c_cc23x0_config *config = dev->config;
 	struct i2c_cc23x0_data *data = dev->data;
 	const uint32_t base = config->base;
@@ -300,8 +302,8 @@ static void i2c_cc23x0_isr(const struct device *dev)
 	}
 }
 
-static const struct i2c_driver_api i2c_cc23x0_driver_api = {.configure = i2c_cc23x0_configure,
-							    .transfer = i2c_cc23x0_transfer};
+static DEVICE_API(i2c, i2c_cc23x0_driver_api) = {.configure = i2c_cc23x0_configure,
+						 .transfer = i2c_cc23x0_transfer};
 
 #define I2C_CC23X0_INIT_FUNC(id)                                                                   \
 	static int i2c_cc23x0_init##id(const struct device *dev)                                   \

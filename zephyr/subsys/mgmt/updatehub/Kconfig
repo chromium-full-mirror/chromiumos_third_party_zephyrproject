@@ -16,7 +16,7 @@ menuconfig UPDATEHUB
 	depends on HWINFO
 	select REQUIRES_FULL_LIBC
 	select IMG_ENABLE_IMAGE_CHECK
-	select MPU_ALLOW_FLASH_WRITE
+	select MPU_ALLOW_FLASH_WRITE if ARM_MPU
 	select PSA_CRYPTO
 	select PSA_WANT_ALG_SHA_256
 	help
@@ -76,6 +76,7 @@ config UPDATEHUB_DTLS
 	select MBEDTLS_ENABLE_HEAP
 	select NET_SOCKETS_SOCKOPT_TLS
 	select NET_SOCKETS_ENABLE_DTLS
+	select MBEDTLS_SSL_CLI_C if NET_NATIVE
 	help
 	  Enables DTLS communication between the UpdateHub
 	  client and the server

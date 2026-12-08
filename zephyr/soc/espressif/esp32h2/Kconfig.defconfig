@@ -6,11 +6,15 @@ if SOC_SERIES_ESP32H2
 config NUM_IRQS
 	default 32
 
-config FLASH_SIZE
-	default $(dt_node_reg_size_int,/soc/flash-controller@60002000/flash@0,0)
+config PMP_SLOTS
+	default 16
 
-config FLASH_BASE_ADDRESS
-	default $(dt_node_reg_addr_hex,/soc/flash-controller@60002000/flash@0)
+# The core does not implement mstatus.MPRV, so unlocked PMP entries never
+# apply to machine mode. The global entries stay locked to protect the
+# kernel's text and rodata. The whole-address-space NAPOT entry used for
+# data execution prevention does not match on this core, so it is off.
+config PMP_DATA_EXECUTION_PREVENTION
+	default n
 
 config MAIN_STACK_SIZE
 	default 2048

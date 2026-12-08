@@ -77,9 +77,11 @@ extern "C" {
 #define IPSO_OBJECT_HUMIDITY_SENSOR_ID      3304 /**< IPSO Humidity Sensor object */
 #define IPSO_OBJECT_LIGHT_CONTROL_ID        3311 /**< IPSO Light Control object */
 #define IPSO_OBJECT_ACCELEROMETER_ID        3313 /**< IPSO Accelerometer object */
+#define IPSO_OBJECT_MAGNETOMETER_ID         3314 /**< IPSO Magnetometer object */
 #define IPSO_OBJECT_VOLTAGE_SENSOR_ID       3316 /**< IPSO Voltage Sensor object */
 #define IPSO_OBJECT_CURRENT_SENSOR_ID       3317 /**< IPSO Current Sensor object */
 #define IPSO_OBJECT_PRESSURE_ID             3323 /**< IPSO Pressure Sensor object */
+#define IPSO_OBJECT_TIME_ID                 3333 /**< IPSO Time object */
 #define IPSO_OBJECT_BUZZER_ID               3338 /**< IPSO Buzzer object */
 #define IPSO_OBJECT_TIMER_ID                3340 /**< IPSO Timer object */
 #define IPSO_OBJECT_ONOFF_SWITCH_ID         3342 /**< IPSO On/Off Switch object */
@@ -201,19 +203,49 @@ enum lwm2m_socket_states {
 	LWM2M_SOCKET_STATE_NO_DATA,	 /**< No more data is expected. */
 };
 
+/** @cond INTERNAL_HIDDEN */
+/** Largest response stored for deduplication. Responses without a payload
+ *  need at most 17 bytes: a 4-byte CoAP header, an 8-byte token and a
+ *  5-byte Block1 option. The remaining bytes keep the entry 4-byte aligned.
+ */
+#define LWM2M_COAP_DEDUP_RESPONSE_SIZE 20
+
+/** A handled Confirmable request, remembered to answer its retransmissions. */
+struct lwm2m_coap_dedup_entry {
+	uint32_t timestamp;
+	uint16_t mid;
+	bool in_use;
+	/** The request got an empty ACK and its response went out separately. */
+	bool acknowledged;
+	/** Length of the stored response, 0 when it did not fit. */
+	uint8_t response_len;
+	uint8_t response[LWM2M_COAP_DEDUP_RESPONSE_SIZE];
+};
+/** @endcond */
+
 /**
  * @brief LwM2M context structure to maintain information for a single
  * LwM2M connection.
  */
 struct lwm2m_ctx {
 	/** Destination address storage */
-	struct net_sockaddr remote_addr;
+	union {
+		/** Destination address */
+		struct net_sockaddr_storage remote_addr_storage;
+/** @cond INTERNAL_HIDDEN */
+		/* Use remote_addr_storage instead of remote_addr */
+		struct net_sockaddr remote_addr;
+/** @endcond */
+	};
 
 	/** @cond INTERNAL_HIDDEN
 	 * Private CoAP and networking structures + 1 is for RD Client own message
 	 */
 	struct coap_pending pendings[CONFIG_LWM2M_ENGINE_MAX_PENDING + 1];
 	struct coap_reply replies[CONFIG_LWM2M_ENGINE_MAX_REPLIES + 1];
+#if CONFIG_LWM2M_COAP_DEDUP_CACHE_SIZE > 0
+	struct lwm2m_coap_dedup_entry dedup_cache[CONFIG_LWM2M_COAP_DEDUP_CACHE_SIZE];
+#endif
 	sys_slist_t pending_sends;
 #if defined(CONFIG_LWM2M_QUEUE_MODE_ENABLED)
 	sys_slist_t queued_messages;
@@ -527,7 +559,7 @@ int lwm2m_device_add_err(uint8_t error_code);
 
 
 /**
- * @name LWM2M Firmware Update object states
+ * @name LwM2M Firmware Update object states
  *
  * An LwM2M client or the LwM2M Firmware Update object use the following codes
  * to represent the LwM2M Firmware Update state (5/0/3).
@@ -554,7 +586,7 @@ int lwm2m_device_add_err(uint8_t error_code);
 /** @} */
 
 /**
- * @name LWM2M Firmware Update object result codes
+ * @name LwM2M Firmware Update object result codes
  *
  * After processing a firmware update, the client sets the result via one of
  * the following codes via lwm2m_set_u8("5/0/5", [result code])
@@ -689,7 +721,7 @@ lwm2m_engine_execute_cb_t lwm2m_firmware_get_update_cb_inst(uint16_t obj_inst_id
 /**
  * @brief Set callback to handle software activation requests
  *
- * The callback will be executed when the LWM2M execute operation gets called
+ * The callback will be executed when the LwM2M execute operation gets called
  * on the corresponding object's Activate resource instance.
  *
  * @param[in] obj_inst_id The instance number to set the callback for.
@@ -702,7 +734,7 @@ int lwm2m_swmgmt_set_activate_cb(uint16_t obj_inst_id, lwm2m_engine_execute_cb_t
 /**
  * @brief Set callback to handle software deactivation requests
  *
- * The callback will be executed when the LWM2M execute operation gets called
+ * The callback will be executed when the LwM2M execute operation gets called
  * on the corresponding object's Deactivate resource instance.
  *
  * @param[in] obj_inst_id The instance number to set the callback for.
@@ -715,7 +747,7 @@ int lwm2m_swmgmt_set_deactivate_cb(uint16_t obj_inst_id, lwm2m_engine_execute_cb
 /**
  * @brief Set callback to handle software install requests
  *
- * The callback will be executed when the LWM2M execute operation gets called
+ * The callback will be executed when the LwM2M execute operation gets called
  * on the corresponding object's Install resource instance.
  *
  * @param[in] obj_inst_id The instance number to set the callback for.
@@ -728,7 +760,7 @@ int lwm2m_swmgmt_set_install_package_cb(uint16_t obj_inst_id, lwm2m_engine_execu
 /**
  * @brief Set callback to handle software uninstall requests
  *
- * The callback will be executed when the LWM2M execute operation gets called
+ * The callback will be executed when the LwM2M execute operation gets called
  * on the corresponding object's Uninstall resource instance.
  *
  * @param[in] obj_inst_id The instance number to set the callback for.
@@ -741,7 +773,7 @@ int lwm2m_swmgmt_set_delete_package_cb(uint16_t obj_inst_id, lwm2m_engine_execut
 /**
  * @brief Set callback to read software package
  *
- * The callback will be executed when the LWM2M read operation gets called
+ * The callback will be executed when the LwM2M read operation gets called
  * on the corresponding object.
  *
  * @param[in] obj_inst_id The instance number to set the callback for.
@@ -754,7 +786,7 @@ int lwm2m_swmgmt_set_read_package_version_cb(uint16_t obj_inst_id, lwm2m_engine_
 /**
  * @brief Set data callback for software management block transfer.
  *
- * The callback will be executed when the LWM2M block write operation gets called
+ * The callback will be executed when the LwM2M block write operation gets called
  * on the corresponding object's resource instance.
  *
  * @param[in] obj_inst_id The instance number to set the callback for.
@@ -772,7 +804,7 @@ int lwm2m_swmgmt_set_write_package_cb(uint16_t obj_inst_id, lwm2m_engine_set_dat
  * @param[in] error_code The result code of the operation. Zero on success
  * otherwise it should be a negative integer.
  *
- * return 0 on success, otherwise a negative integer.
+ * @return 0 on success, otherwise a negative integer.
  */
 int lwm2m_swmgmt_install_completed(uint16_t obj_inst_id, int error_code);
 
@@ -783,7 +815,7 @@ int lwm2m_swmgmt_install_completed(uint16_t obj_inst_id, int error_code);
 /**
  * @brief Set callback to read log data
  *
- * The callback will be executed when the LWM2M read operation gets called
+ * The callback will be executed when the LwM2M read operation gets called
  * on the corresponding object.
  *
  * @param[in] cb A callback function for handling the read event.
@@ -798,7 +830,7 @@ void lwm2m_event_log_set_read_log_data_cb(lwm2m_engine_get_data_cb_t cb);
 #define LWM2M_OBJLNK_MAX_ID USHRT_MAX
 
 /**
- * @brief LWM2M Objlnk resource type structure
+ * @brief LwM2M Objlnk resource type structure
  */
 struct lwm2m_objlnk {
 	uint16_t obj_id;     /**< Object ID */
@@ -1319,7 +1351,12 @@ int lwm2m_register_delete_callback(uint16_t obj_id,
  * @brief Set data buffer for a resource
  *
  * Use this function to set the data buffer and flags for the specified LwM2M
- * resource.
+ * resource. The buffer replaces the storage the object provides and stays in
+ * use until it is replaced by another call, or until the resource instance or
+ * the object instance is deleted. A resource instance given a buffer other than
+ * the one it currently holds counts as application-supplied from then on, even
+ * if the object's own storage is set again later, and lwm2m_delete_res_inst()
+ * releases whatever buffer it holds.
  *
  * @param[in] path LwM2M path as a struct
  * @param[in] buffer_ptr Data buffer pointer
@@ -1382,7 +1419,14 @@ int lwm2m_create_res_inst(const struct lwm2m_obj_path *path);
 /**
  * @brief Delete a resource instance
  *
- * Use this function to remove an existing resource instance
+ * Use this function to remove an existing resource instance.
+ *
+ * The storage the object provides for the instance is kept and serves the next
+ * resource instance created in its place. A buffer set with lwm2m_set_res_buf()
+ * is released together with the data flags, so an instance created afterwards
+ * needs a new buffer before it can be written. A server Write that creates an
+ * instance in such a slot fails unless a pre-write callback supplies the
+ * buffer.
  *
  * @param[in] path LwM2M path as a struct
  *

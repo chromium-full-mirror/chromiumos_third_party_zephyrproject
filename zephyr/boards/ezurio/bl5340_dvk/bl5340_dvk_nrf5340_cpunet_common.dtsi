@@ -31,37 +31,33 @@
 };
 
 &flash1 {
-	/*
-	 * For more information, see:
-	 * http://docs.zephyrproject.org/latest/guides/dts/index.html#flash-partitions
-	 */
 	partitions {
-		compatible = "fixed-partitions";
+		ranges;
 		#address-cells = <1>;
 		#size-cells = <1>;
 
-		/* 48K */
 		boot_partition: partition@0 {
-			label = "mcuboot";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x00000000 0xc000>;
+			label = "mcuboot";
 		};
 
-		/* 88K */
 		slot0_partition: partition@c000 {
+			compatible = "zephyr,mapped-partition";
+			reg = <0x0000c000 0x16000>;
 			label = "image-0";
-			reg = <0x0000C000 0x16000>;
 		};
 
-		/* 88K */
 		slot1_partition: partition@22000 {
-			label = "image-1";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x00022000 0x16000>;
+			label = "image-1";
 		};
 
-		/* 32K */
 		storage_partition: partition@38000 {
-			label = "storage";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x00038000 0x8000>;
+			label = "storage";
 		};
 	};
 };

@@ -23,12 +23,13 @@
 #include <zephyr/types.h>
 #include <zephyr/sys/ring_buffer.h>
 #include <zephyr/sys/atomic.h>
+#include <zephyr/sys/util.h>
 
 #include <zephyr/modem/pipe.h>
 #include <zephyr/modem/stats.h>
 
-#ifndef ZEPHYR_MODEM_CMUX_
-#define ZEPHYR_MODEM_CMUX_
+#ifndef ZEPHYR_INCLUDE_MODEM_CMUX_H_
+#define ZEPHYR_INCLUDE_MODEM_CMUX_H_
 
 #ifdef __cplusplus
 extern "C" {
@@ -38,7 +39,7 @@ extern "C" {
  * @brief Modem CMUX
  * @defgroup modem_cmux Modem CMUX
  * @since 3.5
- * @version 1.0.0
+ * @version 1.1.0
  * @ingroup modem
  * @{
  */
@@ -73,6 +74,8 @@ struct modem_cmux_config {
 	bool enable_runtime_power_management;
 	/** Close pipe on power save */
 	bool close_pipe_on_power_save;
+	/** Skip the in-band power-save handshake on both entry and exit */
+	bool no_powersave_handshake;
 	/** Idle timeout for power save */
 	k_timeout_t idle_timeout;
 };
@@ -87,10 +90,16 @@ struct modem_cmux_config {
 #define MODEM_CMUX_HEADER_SIZE			6
 #endif
 
+/* Minimum required size for CMUX RX buffers */
+#define MODEM_CMUX_RX_BUFFER_SIZE_MIN		126
 
-/* Total size of the CMUX work buffers */
-#define MODEM_CMUX_WORK_BUFFER_SIZE (CONFIG_MODEM_CMUX_MTU + MODEM_CMUX_HEADER_SIZE + \
-				     CONFIG_MODEM_CMUX_WORK_BUFFER_SIZE_EXTRA)
+/* Total size of the CMUX work buffers from the MTU */
+#define MODEM_CMUX_WORK_BUFFER_FROM_MTU (CONFIG_MODEM_CMUX_MTU + MODEM_CMUX_HEADER_SIZE + \
+					 CONFIG_MODEM_CMUX_WORK_BUFFER_SIZE_EXTRA)
+
+/* Enforce the minimum size required by CMUX */
+#define MODEM_CMUX_WORK_BUFFER_SIZE MAX(MODEM_CMUX_WORK_BUFFER_FROM_MTU, \
+					MODEM_CMUX_RX_BUFFER_SIZE_MIN)
 
 enum modem_cmux_state {
 	MODEM_CMUX_STATE_DISCONNECTED = 0,
@@ -112,6 +121,7 @@ enum modem_cmux_receive_state {
 	MODEM_CMUX_RECEIVE_STATE_LENGTH,
 	MODEM_CMUX_RECEIVE_STATE_LENGTH_CONT,
 	MODEM_CMUX_RECEIVE_STATE_DATA,
+	MODEM_CMUX_RECEIVE_STATE_DATA_CONT,
 	MODEM_CMUX_RECEIVE_STATE_FCS,
 	MODEM_CMUX_RECEIVE_STATE_EOF,
 };
@@ -140,9 +150,11 @@ struct modem_cmux_dlci {
 	/* Work */
 	struct k_work_delayable open_work;
 	struct k_work_delayable close_work;
+	struct k_work rx_resume_work;
 
 	/* State */
 	enum modem_cmux_dlci_state state;
+	uint8_t retry_count;
 
 	/* Statistics */
 #if CONFIG_MODEM_STATS
@@ -160,7 +172,9 @@ struct modem_cmux_frame {
 	bool pf;
 	uint8_t type;
 	const uint8_t *data;
+	const uint8_t *tx_extra;
 	uint16_t data_len;
+	uint16_t tx_extra_len;
 };
 
 struct modem_cmux_work {
@@ -187,9 +201,7 @@ struct modem_cmux {
 
 	/* Receive state*/
 	enum modem_cmux_receive_state receive_state;
-	uint16_t receive_buf_len;
-
-	uint8_t work_buf[MODEM_CMUX_WORK_BUFFER_SIZE];
+	int receive_buf_len;
 
 	/* Transmit buffer */
 	struct ring_buf transmit_rb;
@@ -197,7 +209,7 @@ struct modem_cmux {
 
 	/* Received frame */
 	struct modem_cmux_frame frame;
-	uint8_t frame_header[5];
+	int frame_start;
 	uint16_t frame_header_len;
 
 	/* Work */
@@ -211,6 +223,11 @@ struct modem_cmux {
 	struct k_event event;
 	k_timepoint_t t3_timepoint;
 	k_timepoint_t idle_timepoint;
+
+	/* Received frames dropped as malformed (bad FCS, length or closing flag) */
+	uint32_t frames_dropped;
+	/* Received bytes dropped because a DLCI receive buffer was full */
+	uint32_t receive_dropped;
 
 	/* Statistics */
 #if CONFIG_MODEM_STATS
@@ -322,6 +339,29 @@ int modem_cmux_disconnect_async(struct modem_cmux *cmux);
 void modem_cmux_release(struct modem_cmux *cmux);
 
 /**
+ * @brief Get the number of received frames dropped as malformed
+ *
+ * @details A frame is malformed when its FCS, length or closing flag is wrong,
+ * which happens when bytes are lost or corrupted on the bus, e.g. by a UART
+ * receive overrun.
+ *
+ * @param cmux CMUX instance
+ * @returns Frames dropped since the CMUX instance was initialized
+ */
+uint32_t modem_cmux_get_frames_dropped(const struct modem_cmux *cmux);
+
+/**
+ * @brief Get the number of received bytes dropped because a DLCI buffer was full
+ *
+ * @details Bytes are dropped when a DLCI pipe user does not read its received
+ * data fast enough.
+ *
+ * @param cmux CMUX instance
+ * @returns Bytes dropped since the CMUX instance was initialized, all DLCIs
+ */
+uint32_t modem_cmux_get_receive_dropped(const struct modem_cmux *cmux);
+
+/**
  * @}
  */
 
@@ -329,4 +369,4 @@ void modem_cmux_release(struct modem_cmux *cmux);
 }
 #endif
 
-#endif /* ZEPHYR_MODEM_CMUX_ */
+#endif /* ZEPHYR_INCLUDE_MODEM_CMUX_H_ */

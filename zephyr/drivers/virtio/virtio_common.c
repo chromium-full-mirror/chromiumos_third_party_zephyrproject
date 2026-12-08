@@ -21,12 +21,21 @@ void virtio_isr(const struct device *dev, uint8_t isr_status, uint16_t virtqueue
 
 			while (vq->last_used_idx != used_idx) {
 				uint16_t idx = vq->last_used_idx % vq->num;
-				uint16_t idx_le = sys_cpu_to_le16(idx);
-				uint16_t chain_head_le = vq->used->ring[idx_le].id;
-				uint16_t chain_head = sys_le16_to_cpu(chain_head_le);
-				uint32_t used_len = sys_le32_to_cpu(
-					vq->used->ring[idx_le].len
-				);
+				uint32_t chain_head = sys_le32_to_cpu(vq->used->ring[idx].id);
+				uint32_t used_len = sys_le32_to_cpu(vq->used->ring[idx].len);
+
+				/*
+				 * The used ring is written by the (untrusted) device.
+				 * A descriptor id beyond the queue size would index
+				 * recv_cbs[]/desc[] out of bounds and lead to an
+				 * arbitrary callback pointer being invoked below.
+				 */
+				if (chain_head >= vq->num) {
+					LOG_ERR("invalid used ring id %u (num %u)",
+						chain_head, vq->num);
+					vq->last_used_idx++;
+					continue;
+				}
 
 				/*
 				 * We are making a copy here, because chain will be
@@ -50,10 +59,10 @@ void virtio_isr(const struct device *dev, uint8_t isr_status, uint16_t virtqueue
 				 */
 				while (!last) {
 					uint16_t curr = next;
-					uint16_t curr_le = sys_cpu_to_le16(curr);
 
-					next = vq->desc[curr_le].next;
-					last = !(vq->desc[curr_le].flags & VIRTQ_DESC_F_NEXT);
+					next = sys_le16_to_cpu(vq->desc[curr].next);
+					last = (sys_le16_to_cpu(vq->desc[curr].flags) &
+						VIRTQ_DESC_F_NEXT) == 0U;
 					virtq_add_free_desc(vq, curr);
 				}
 

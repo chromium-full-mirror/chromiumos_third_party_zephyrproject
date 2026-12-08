@@ -12,7 +12,7 @@
  * @brief Public LoRaWAN APIs
  * @defgroup lorawan_api LoRaWAN APIs
  * @since 2.5
- * @version 0.1.0
+ * @version 0.3.0
  * @ingroup connectivity
  * @{
  */
@@ -107,7 +107,9 @@ enum lorawan_message_type {
  * @brief  LoRaWAN downlink flags.
  */
 enum lorawan_dl_flags {
+	/** The network server has more downlink data queued */
 	LORAWAN_DATA_PENDING = BIT(0),
+	/** The network time was updated from the network server */
 	LORAWAN_TIME_UPDATED = BIT(1),
 };
 
@@ -295,6 +297,29 @@ void lorawan_register_link_check_ans_callback(lorawan_link_check_ans_cb_t cb);
 int lorawan_join(const struct lorawan_join_config *config);
 
 /**
+ * @brief Query the airtime of a join request
+ *
+ * @retval >=0 Airtime of join request in milliseconds
+ * @retval -EPERM Stack not started
+ * @retval <0 Other negative errno code on failure
+ */
+int lorawan_join_airtime(void);
+
+/**
+ * @brief Determine how long to wait until the next join request
+ *
+ * The backoff delay must be run *before* calling @ref lorawan_join in order to
+ * prevent a constantly rebooting device from violating duty cycle limits.
+ *
+ * @note See LoRaWAN 1.0.4 Specification Sections 6.2.5 and 7.
+ *
+ * @param join_airtime Airtime of a single join request, in milliseconds
+ *
+ * @return uint32_t Duration to wait until next join request, in milliseconds
+ */
+uint32_t lorawan_join_backoff(uint16_t join_airtime);
+
+/**
  * @brief Start the LoRaWAN stack
  *
  * This function need to be called before joining the network.
@@ -334,11 +359,25 @@ int lorawan_send(uint8_t port, uint8_t *data, uint8_t len, enum lorawan_message_
 int lorawan_set_class(enum lorawan_class dev_class);
 
 /**
+ * @brief Get the current device class
+ *
+ * @param dev_class Pointer to store the device class currently in use
+ *
+ * @retval 0 Success
+ * @retval -EINVAL dev_class is NULL or the stack reports an unknown class
+ */
+int lorawan_get_class(enum lorawan_class *dev_class);
+
+/**
  * @brief Set the number of tries used for transmissions
+ *
+ * This function must be called after lorawan_start().
  *
  * @param tries Number of tries to be used
  *
- * @return 0 if successful, negative errno code if failure
+ * @retval 0 successful
+ * @retval -EPERM LoRaWAN stack has not been started
+ * @retval -EINVAL tries is out of range
  */
 int lorawan_set_conf_msg_tries(uint8_t tries);
 
@@ -351,6 +390,13 @@ int lorawan_set_conf_msg_tries(uint8_t tries);
  * be enabled for devices with stable RF conditions (i.e., devices in a mostly
  * static location).
  *
+ * Enabling ADR does not reset the current data rate; a value previously set
+ * via lorawan_set_datarate() remains in use until the network adjusts it
+ * through a LinkADRReq.
+ *
+ * This function must be called after lorawan_start(). Calls before start are
+ * ignored.
+ *
  * @param enable Enable or Disable adaptive data rate.
  */
 void lorawan_enable_adr(bool enable);
@@ -362,10 +408,16 @@ void lorawan_enable_adr(bool enable);
  * can be used for data transmission. Some Network Servers don't use all the channels,
  * in this case, the channels mask must be provided.
  *
+ * This function must be called after lorawan_start(), once the regional
+ * channel plan has been initialized. If called before lorawan_join(), the mask
+ * is used for join channel selection. Join-Accept CFList processing or later
+ * LinkADRReq commands may update the channel state after join.
+ *
  * @param channels_mask Buffer with channels mask to be used.
  * @param channels_mask_size Size of channels mask buffer.
  *
  * @retval 0 successful
+ * @retval -EPERM LoRaWAN stack has not been started
  * @retval -EINVAL channels mask or channels mask size is wrong
  */
 int lorawan_set_channels_mask(uint16_t *channels_mask, size_t channels_mask_size);
@@ -375,9 +427,13 @@ int lorawan_set_channels_mask(uint16_t *channels_mask, size_t channels_mask_size
  *
  * Change the default data rate.
  *
+ * This function must be called after lorawan_start().
+ *
  * @param dr Data rate used for transmissions
  *
- * @return 0 if successful, negative errno code if failure
+ * @retval 0 successful
+ * @retval -EPERM LoRaWAN stack has not been started
+ * @retval -EINVAL data rate is invalid for the active region or ADR is already enabled
  */
 int lorawan_set_datarate(enum lorawan_datarate dr);
 

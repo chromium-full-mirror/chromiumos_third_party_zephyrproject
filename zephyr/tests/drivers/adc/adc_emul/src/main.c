@@ -254,6 +254,37 @@ ZTEST_USER(adc_emul, test_adc_emul_single_raw_value_half_reference)
 	check_empty_samples(samples);
 }
 
+/** @brief Test converting a raw output with the 15/32 gain. */
+ZTEST_USER(adc_emul, test_adc_emul_single_raw_value_gain_15_32)
+{
+	const uint16_t input_raw_value = (1 << ADC_RESOLUTION) / 2;
+	const uint16_t input_mv = ADC_REF_INTERNAL_MV * 32 / 15 / 2;
+	const int samples = 4;
+	int ret, i;
+
+	for (i = 0; i < BUFFER_SIZE; ++i) {
+		m_sample_buffer[i] = INVALID_ADC_VALUE;
+	}
+
+	/* Generic ADC setup */
+	const struct device *adc_dev = get_adc_device();
+
+	channel_setup(adc_dev, ADC_REF_INTERNAL, ADC_GAIN_15_32, ADC_1ST_CHANNEL_ID);
+
+	/* ADC emulator-specific setup */
+	ret = adc_emul_const_raw_value_set(adc_dev, ADC_1ST_CHANNEL_ID, input_raw_value);
+	zassert_ok(ret, "adc_emul_const_value_set() failed with code %d", ret);
+
+	/* Test sampling */
+	start_adc_read(adc_dev, BIT(ADC_1ST_CHANNEL_ID), samples);
+
+	/* Check samples */
+	check_samples(samples, input_mv, 0 /* step */, 1 /* channels */, 0 /* first channel data */,
+		      ADC_REF_INTERNAL_MV, ADC_GAIN_15_32);
+
+	check_empty_samples(samples);
+}
+
 /** @brief Test setting one channel with constant raw output. */
 ZTEST_USER(adc_emul, test_adc_emul_single_raw_value_quarter_reference)
 {
@@ -500,6 +531,82 @@ ZTEST_USER(adc_emul, test_adc_emul_custom_function_and_value)
 	check_empty_samples(samples * 2);
 }
 
+/**
+ * @brief Custom input function that fails on its second call. Later calls
+ *        sleep to let time pass, so the timer still running from the failed
+ *        sequence can expire.
+ *
+ * @param dev Pointer to ADC device
+ * @param channel ADC channel for which input value is requested
+ * @param data Pointer to an uint8_t counting the calls
+ * @param result Pointer where input value should be stored
+ *
+ * @return 0 on success
+ * @return -EIO on the second call
+ */
+static int handle_fail_second(const struct device *dev, unsigned int channel,
+			      void *data, uint32_t *result)
+{
+	uint8_t *calls = data;
+
+	(*calls)++;
+
+	if (*calls == 2U) {
+		return -EIO;
+	}
+
+	if (*calls > 2U) {
+		/* Timer interval in the test is 1 ms, so sleep a little longer */
+		k_msleep(5);
+	}
+
+	*result = 1000U;
+	return 0;
+}
+
+/**
+ * @brief Test that a sequence with an interval that fails does not leave its
+ *        timer running and make the next read return -EBUSY.
+ */
+ZTEST_USER(adc_emul, test_adc_emul_interval_error_stops_timer)
+{
+	int ret;
+	uint8_t calls = 0U;
+
+	const struct adc_sequence_options options = {
+		.interval_us = 1000U,
+		.extra_samplings = 2U,
+	};
+
+	struct adc_sequence sequence = {
+		.options     = &options,
+		.channels    = BIT(ADC_1ST_CHANNEL_ID),
+		.buffer      = m_sample_buffer,
+		.buffer_size = sizeof(m_sample_buffer),
+		.resolution  = ADC_RESOLUTION,
+	};
+
+	/* Generic ADC setup */
+	const struct device *adc_dev = get_adc_device();
+
+	channel_setup(adc_dev, ADC_REF_INTERNAL, ADC_GAIN_1,
+		      ADC_1ST_CHANNEL_ID);
+
+	/* ADC emulator-specific setup */
+	ret = adc_emul_value_func_set(adc_dev, ADC_1ST_CHANNEL_ID,
+				      handle_fail_second, &calls);
+	zassert_ok(ret, "adc_emul_value_func_set() failed with code %d", ret);
+
+	/* 2nd sampling should fail */
+	ret = adc_read(adc_dev, &sequence);
+	zassert_equal(ret, -EIO, "adc_read() returned %d instead of -EIO", ret);
+
+	/* next sampling without interval should succeed */
+	sequence.options = NULL;
+	ret = adc_read(adc_dev, &sequence);
+	zassert_ok(ret, "adc_read() failed with code %d", ret);
+}
+
 /** @brief Test few different settings of gain argument. */
 ZTEST_USER(adc_emul, test_adc_emul_gain)
 {
@@ -735,6 +842,141 @@ ZTEST_USER(adc_emul, test_adc_emul_ref_voltage_set)
 		      ADC_GAIN_1);
 
 	check_empty_samples(samples * 2);
+}
+
+ZTEST_USER(adc_emul, test_adc_ref_internal_tracks_emul_ref_voltage_set)
+{
+	const struct device *adc_dev = DEVICE_DT_GET(ADC_DEVICE_NODE);
+	uint16_t before = adc_ref_internal(adc_dev);
+	int ret;
+
+	zassert_true(before > 0, "expected non-zero DT internal ref");
+
+	ret = adc_emul_ref_voltage_set(adc_dev, ADC_REF_INTERNAL, 2500);
+	zassert_ok(ret, "adc_emul_ref_voltage_set failed: %d", ret);
+	zassert_equal(adc_ref_internal(adc_dev), 2500,
+		      "adc_ref_internal did not observe emul set");
+
+	zassert_ok(adc_emul_ref_voltage_set(adc_dev, ADC_REF_INTERNAL, before));
+}
+
+ZTEST_USER(adc_emul, test_adc_raw_to_millivolts_dt_tracks_emul_ref_internal)
+{
+	const struct device *adc_dev = DEVICE_DT_GET(ADC_DEVICE_NODE);
+	const uint16_t runtime_ref_mv = 2500;
+	const int32_t raw_value = BIT(ADC_RESOLUTION) / 2;
+	const int32_t expected_mv = runtime_ref_mv / 2;
+	int32_t output = raw_value;
+	int ret;
+
+	/* clang-format off */
+	static const struct adc_dt_spec adc_internal_spec = {
+		.dev = DEVICE_DT_GET(ADC_DEVICE_NODE),
+		.channel_id = ADC_1ST_CHANNEL_ID,
+		.channel_cfg_dt_node_exists = true,
+		.channel_cfg = {
+			.gain = ADC_GAIN_1,
+			.reference = ADC_REF_INTERNAL,
+			.acquisition_time = ADC_ACQUISITION_TIME,
+			.channel_id = ADC_1ST_CHANNEL_ID,
+		},
+		.resolution = ADC_RESOLUTION,
+	};
+	/* clang-format on */
+
+	channel_setup(adc_dev, ADC_REF_INTERNAL, ADC_GAIN_1, ADC_1ST_CHANNEL_ID);
+
+	ret = adc_emul_ref_voltage_set(adc_dev, ADC_REF_INTERNAL, runtime_ref_mv);
+	zassert_ok(ret, "adc_emul_ref_voltage_set failed: %d", ret);
+
+	ret = adc_raw_to_millivolts_dt(&adc_internal_spec, &output);
+	zassert_ok(ret, "adc_raw_to_millivolts_dt() failed with code %d", ret);
+	zassert_within(expected_mv, output, MV_OUTPUT_EPS,
+		       "conversion did not track runtime internal ref");
+
+	zassert_ok(adc_emul_ref_voltage_set(adc_dev, ADC_REF_INTERNAL,
+					    ADC_REF_INTERNAL_MV));
+}
+
+ZTEST_USER(adc_emul, test_adc_ref_get_tracks_emul_refs)
+{
+	const struct device *adc_dev = DEVICE_DT_GET(ADC_DEVICE_NODE);
+	uint16_t mv = 0;
+	int ret;
+
+	ret = adc_ref_get(adc_dev, ADC_REF_INTERNAL, &mv);
+	zassert_ok(ret, "adc_ref_get(INTERNAL) failed: %d", ret);
+	zassert_equal(mv, ADC_REF_INTERNAL_MV,
+		      "unexpected default INTERNAL ref");
+
+	ret = adc_emul_ref_voltage_set(adc_dev, ADC_REF_VDD_1, 3000);
+	zassert_ok(ret, "adc_emul_ref_voltage_set(VDD) failed: %d", ret);
+
+	ret = adc_ref_get(adc_dev, ADC_REF_VDD_1, &mv);
+	zassert_ok(ret, "adc_ref_get(VDD_1) failed: %d", ret);
+	zassert_equal(mv, 3000, "unexpected VDD_1 ref");
+
+	ret = adc_ref_get(adc_dev, ADC_REF_VDD_1_2, &mv);
+	zassert_ok(ret, "adc_ref_get(VDD_1_2) failed: %d", ret);
+	zassert_equal(mv, 1500, "unexpected VDD_1_2 scaled ref");
+
+	ret = adc_emul_ref_voltage_set(adc_dev, ADC_REF_EXTERNAL0, 1800);
+	zassert_ok(ret, "adc_emul_ref_voltage_set(EXTERNAL0) failed: %d", ret);
+
+	ret = adc_ref_get(adc_dev, ADC_REF_EXTERNAL0, &mv);
+	zassert_ok(ret, "adc_ref_get(EXTERNAL0) failed: %d", ret);
+	zassert_equal(mv, 1800, "unexpected EXTERNAL0 ref");
+
+	ret = adc_ref_get(adc_dev, ADC_REF_INTERNAL, NULL);
+	zassert_equal(ret, -EINVAL, "NULL vref_mv should be -EINVAL");
+
+	zassert_ok(adc_emul_ref_voltage_set(adc_dev, ADC_REF_EXTERNAL0, 0));
+	ret = adc_ref_get(adc_dev, ADC_REF_EXTERNAL0, &mv);
+	zassert_equal(ret, -ENODATA,
+		      "unset EXTERNAL0 should return -ENODATA, got %d", ret);
+
+	zassert_ok(adc_emul_ref_voltage_set(adc_dev, ADC_REF_VDD_1, 0));
+	zassert_ok(adc_emul_ref_voltage_set(adc_dev, ADC_REF_INTERNAL,
+					    ADC_REF_INTERNAL_MV));
+}
+
+ZTEST_USER(adc_emul, test_adc_raw_to_millivolts_dt_tracks_emul_ref_vdd)
+{
+	const struct device *adc_dev = DEVICE_DT_GET(ADC_DEVICE_NODE);
+	const uint16_t runtime_ref_mv = 2400;
+	const int32_t raw_value = BIT(ADC_RESOLUTION) / 2;
+	const int32_t expected_mv = runtime_ref_mv / 2;
+	int32_t output = raw_value;
+	int ret;
+
+	/* clang-format off */
+	static const struct adc_dt_spec adc_vdd_spec = {
+		.dev = DEVICE_DT_GET(ADC_DEVICE_NODE),
+		.channel_id = ADC_1ST_CHANNEL_ID,
+		.channel_cfg_dt_node_exists = true,
+		.channel_cfg = {
+			.gain = ADC_GAIN_1,
+			.reference = ADC_REF_VDD_1,
+			.acquisition_time = ADC_ACQUISITION_TIME,
+			.channel_id = ADC_1ST_CHANNEL_ID,
+		},
+		/* Intentionally stale DT value: runtime ref_get must win. */
+		.vref_mv = 1000,
+		.resolution = ADC_RESOLUTION,
+	};
+	/* clang-format on */
+
+	ret = adc_emul_ref_voltage_set(adc_dev, ADC_REF_VDD_1, runtime_ref_mv);
+	zassert_ok(ret, "adc_emul_ref_voltage_set failed: %d", ret);
+
+	channel_setup(adc_dev, ADC_REF_VDD_1, ADC_GAIN_1, ADC_1ST_CHANNEL_ID);
+
+	ret = adc_raw_to_millivolts_dt(&adc_vdd_spec, &output);
+	zassert_ok(ret, "adc_raw_to_millivolts_dt() failed with code %d", ret);
+	zassert_within(expected_mv, output, MV_OUTPUT_EPS,
+		       "conversion did not track runtime VDD ref");
+
+	zassert_ok(adc_emul_ref_voltage_set(adc_dev, ADC_REF_VDD_1, 0));
 }
 
 void *adc_emul_setup(void)

@@ -8,6 +8,7 @@
 
 #include <string.h>
 #include <errno.h>
+#include <zephyr/sys/ringq.h>
 #include <zephyr/sys/__assert.h>
 #include <zephyr/drivers/dma.h>
 #include <zephyr/drivers/pinctrl.h>
@@ -29,13 +30,13 @@
 
 #define DMA_MAX_TRANSFER_COUNT 1024
 #define I2S_SIWX91X_UNSUPPORTED_OPTIONS                                                            \
-	(I2S_OPT_BIT_CLK_SLAVE | I2S_OPT_FRAME_CLK_SLAVE | I2S_OPT_LOOPBACK | I2S_OPT_PINGPONG |   \
+	(I2S_OPT_BIT_CLK_TARGET | I2S_OPT_FRAME_CLK_TARGET | I2S_OPT_LOOPBACK | I2S_OPT_PINGPONG | \
 	 I2S_OPT_BIT_CLK_GATED)
 
 struct i2s_siwx91x_config {
 	I2S0_Type *reg;
 	const struct device *clock_dev;
-	clock_control_subsys_t clock_subsys_peripheral;
+	clock_control_subsys_t clock_subsys_periph;
 	clock_control_subsys_t clock_subsys_static;
 	const struct pinctrl_dev_config *pcfg;
 	uint8_t channel_group;
@@ -46,13 +47,6 @@ struct i2s_siwx91x_queue_item {
 	size_t size;
 };
 
-struct i2s_siwx91x_ring_buffer {
-	struct i2s_siwx91x_queue_item *buf;
-	uint16_t len;
-	uint16_t head;
-	uint16_t tail;
-};
-
 struct i2s_siwx91x_stream {
 	int32_t state;
 	struct k_sem sem;
@@ -60,7 +54,7 @@ struct i2s_siwx91x_stream {
 	uint32_t dma_channel;
 	bool last_block;
 	struct i2s_config cfg;
-	struct i2s_siwx91x_ring_buffer mem_block_queue;
+	struct sys_ringq mem_block_queue;
 	void *mem_block;
 	bool reload_en;
 	struct dma_block_config dma_descriptors[CONFIG_I2S_SILABS_SIWX91X_DMA_MAX_BLOCKS];
@@ -71,7 +65,12 @@ struct i2s_siwx91x_stream {
 struct i2s_siwx91x_data {
 	struct i2s_siwx91x_stream rx;
 	struct i2s_siwx91x_stream tx;
+	struct k_spinlock lock;
 	uint8_t current_resolution;
+	uint8_t rx_buffer[sizeof(struct i2s_siwx91x_queue_item) *
+			  CONFIG_I2S_SILABS_SIWX91X_RX_BLOCK_COUNT];
+	uint8_t tx_buffer[sizeof(struct i2s_siwx91x_queue_item) *
+			  CONFIG_I2S_SILABS_SIWX91X_TX_BLOCK_COUNT];
 };
 
 static void i2s_siwx91x_dma_rx_callback(const struct device *dma_dev, void *user_data,
@@ -125,50 +124,38 @@ static int i2s_siwx91x_convert_to_resolution(uint8_t word_size)
 	}
 }
 
-static int i2s_siwx91x_queue_put(struct i2s_siwx91x_ring_buffer *rb, void *mem_block, size_t size)
+static int i2s_siwx91x_queue_put(struct sys_ringq *f, void *mem_block,
+				 size_t size)
 {
-	uint16_t head_next;
+	int rc;
 	unsigned int key;
+	struct i2s_siwx91x_queue_item item = {
+		.mem_block = mem_block,
+		.size = size,
+	};
 
 	key = irq_lock();
-
-	head_next = rb->head;
-	head_next = (head_next + 1) % rb->len;
-
-	if (head_next == rb->tail) {
-		/* Ring buffer is full */
-		irq_unlock(key);
-		return -ENOMEM;
-	}
-
-	rb->buf[rb->head].mem_block = mem_block;
-	rb->buf[rb->head].size = size;
-	rb->head = head_next;
+	rc = sys_ringq_put(f, &item);
 
 	irq_unlock(key);
-
-	return 0;
+	return rc;
 }
 
-static int i2s_siwx91x_queue_get(struct i2s_siwx91x_ring_buffer *rb, void **mem_block, size_t *size)
+static int i2s_siwx91x_queue_get(struct sys_ringq *f, void **mem_block,
+				 size_t *size)
 {
+	int rc;
 	unsigned int key;
+	struct i2s_siwx91x_queue_item item;
 
 	key = irq_lock();
-
-	if (rb->tail == rb->head) {
-		/* Ring buffer is empty */
-		irq_unlock(key);
-		return -ENOMEM;
+	rc = sys_ringq_get(f, &item);
+	if (rc == 0) {
+		*mem_block = item.mem_block;
+		*size = item.size;
 	}
-
-	*mem_block = rb->buf[rb->tail].mem_block;
-	*size = rb->buf[rb->tail].size;
-	rb->tail = (rb->tail + 1) % rb->len;
-
 	irq_unlock(key);
-
-	return 0;
+	return rc;
 }
 
 static int i2s_siwx91x_dma_config(const struct device *dev, struct i2s_siwx91x_stream *stream,
@@ -199,7 +186,7 @@ struct dma_block_config *i2s_siwx91x_fill_data_desc(const struct i2s_siwx91x_con
 	int num_descriptors = (size + max_chunk_size - 1) / max_chunk_size;
 	int i;
 
-	if (num_descriptors > CONFIG_I2S_SILABS_SIWX91X_DMA_MAX_BLOCKS) {
+	if (num_descriptors == 0 || num_descriptors > CONFIG_I2S_SILABS_SIWX91X_DMA_MAX_BLOCKS) {
 		return NULL;
 	}
 
@@ -440,6 +427,9 @@ static void i2s_siwx91x_dma_rx_callback(const struct device *dma_dev, void *user
 	return;
 
 rx_disable:
+	if (stream->state != I2S_STATE_READY) {
+		stream->state = I2S_STATE_ERROR;
+	}
 	i2s_siwx91x_stream_disable(stream, dma_dev);
 	pm_device_runtime_put_async(i2s_dev, K_NO_WAIT);
 }
@@ -507,6 +497,9 @@ static void i2s_siwx91x_dma_tx_callback(const struct device *dma_dev, void *user
 	return;
 
 tx_disable:
+	if (stream->state != I2S_STATE_READY) {
+		stream->state = I2S_STATE_ERROR;
+	}
 	i2s_siwx91x_stream_disable(stream, dma_dev);
 	pm_device_runtime_put_async(i2s_dev, K_NO_WAIT);
 }
@@ -540,8 +533,8 @@ static int i2s_siwx91x_param_config(const struct device *dev, enum i2s_dir dir)
 		/* Configure primary mode and bit clock frequency */
 		bit_freq = 2 * stream->cfg.frame_clk_freq * stream->cfg.word_size;
 
-		ret = clock_control_set_rate(cfg->clock_dev, cfg->clock_subsys_peripheral,
-					     &bit_freq);
+		ret = clock_control_set_rate(cfg->clock_dev, cfg->clock_subsys_periph,
+					     UINT_TO_POINTER(bit_freq));
 		if (ret) {
 			return ret;
 		}
@@ -560,7 +553,7 @@ static int i2s_siwx91x_param_config(const struct device *dev, enum i2s_dir dir)
 	}
 
 	ret = clock_control_on(cfg->clock_dev, cfg->clock_subsys_static);
-	if (ret) {
+	if (ret != 0 && ret != -EALREADY) {
 		return ret;
 	}
 
@@ -649,6 +642,10 @@ static int i2s_siwx91x_configure(const struct device *dev, enum i2s_dir dir,
 		return -EINVAL;
 	}
 
+	if (i2s_cfg->block_size == 0) {
+		return -EINVAL;
+	}
+
 	if (i2s_cfg->word_size == 24) {
 		if (i2s_cfg->block_size % 4 != 0) {
 			return -EINVAL;
@@ -693,6 +690,10 @@ static int i2s_siwx91x_write(const struct device *dev, void *mem_block, size_t s
 
 	if (data->tx.state != I2S_STATE_RUNNING && data->tx.state != I2S_STATE_READY) {
 		return -EIO;
+	}
+
+	if (size == 0) {
+		return -EINVAL;
 	}
 
 	ret = k_sem_take(&data->tx.sem, SYS_TIMEOUT_MS(data->tx.cfg.timeout));
@@ -748,15 +749,16 @@ static int i2s_siwx91x_trigger(const struct device *dev, enum i2s_dir dir, enum 
 	}
 
 	switch (cmd) {
-	case I2S_TRIGGER_START:
+	case I2S_TRIGGER_START: {
+		k_spinlock_key_t lock_key;
+
+		if (stream->state != I2S_STATE_READY) {
+			return -EIO;
+		}
+
 		ret = pm_device_runtime_get(dev);
 		if (ret < 0) {
 			return ret;
-		}
-
-		if (stream->state != I2S_STATE_READY) {
-			pm_device_runtime_put_async(dev, K_NO_WAIT);
-			return -EIO;
 		}
 
 		__ASSERT_NO_MSG(stream->mem_block == NULL);
@@ -773,6 +775,8 @@ static int i2s_siwx91x_trigger(const struct device *dev, enum i2s_dir dir, enum 
 			return ret;
 		}
 
+		stream->state = I2S_STATE_RUNNING;
+		stream->last_block = false;
 		if (dir == I2S_DIR_RX) {
 			i2s_siwx91x_start_rx(dev);
 		} else {
@@ -781,20 +785,26 @@ static int i2s_siwx91x_trigger(const struct device *dev, enum i2s_dir dir, enum 
 
 		ret = stream->stream_start(stream, dev);
 		if (ret < 0) {
-			pm_device_runtime_put_async(dev, K_NO_WAIT);
+			if (stream->state == I2S_STATE_RUNNING ||
+			    stream->state == I2S_STATE_STOPPING) {
+				stream->state = I2S_STATE_READY;
+				pm_device_runtime_put_async(dev, K_NO_WAIT);
+			}
 			return ret;
 		}
 
-		cfg->reg->I2S_CER_b.CLKEN = ENABLE;
-		if (dir == I2S_DIR_TX) {
-			cfg->reg->I2S_ITER_b.TXEN = ENABLE;
-		} else {
-			cfg->reg->I2S_IRER_b.RXEN = ENABLE;
+		lock_key = k_spin_lock(&data->lock);
+		if (stream->state == I2S_STATE_RUNNING || stream->state == I2S_STATE_STOPPING) {
+			cfg->reg->I2S_CER_b.CLKEN = ENABLE;
+			if (dir == I2S_DIR_TX) {
+				cfg->reg->I2S_ITER_b.TXEN = ENABLE;
+			} else {
+				cfg->reg->I2S_IRER_b.RXEN = ENABLE;
+			}
 		}
-
-		stream->state = I2S_STATE_RUNNING;
-		stream->last_block = false;
+		k_spin_unlock(&data->lock, lock_key);
 		break;
+	}
 
 	case I2S_TRIGGER_STOP:
 		key = irq_lock();
@@ -819,16 +829,23 @@ static int i2s_siwx91x_trigger(const struct device *dev, enum i2s_dir dir, enum 
 		irq_unlock(key);
 		break;
 
-	case I2S_TRIGGER_DROP:
+	case I2S_TRIGGER_DROP: {
+		bool active;
+
 		if (stream->state == I2S_STATE_NOT_READY) {
 			return -EIO;
 		}
 
 		i2s_siwx91x_stream_disable(stream, stream->dma_dev);
+		/* DMA completion may have released the reference while stopping. */
+		active = stream->state == I2S_STATE_RUNNING || stream->state == I2S_STATE_STOPPING;
 		stream->queue_drop(stream);
 		stream->state = I2S_STATE_READY;
-		pm_device_runtime_put_async(dev, K_NO_WAIT);
+		if (active) {
+			pm_device_runtime_put_async(dev, K_NO_WAIT);
+		}
 		break;
+	}
 
 	case I2S_TRIGGER_PREPARE:
 		if (stream->state != I2S_STATE_ERROR) {
@@ -857,8 +874,13 @@ static int i2s_siwx91x_pm_action(const struct device *dev, enum pm_device_action
 	case PM_DEVICE_ACTION_SUSPEND:
 		break;
 	case PM_DEVICE_ACTION_TURN_ON:
-		ret = clock_control_on(cfg->clock_dev, cfg->clock_subsys_peripheral);
-		if (ret < 0 && ret != -EALREADY) {
+		ret = clock_control_on(cfg->clock_dev, cfg->clock_subsys_periph);
+		if (ret != 0 && ret != -EALREADY) {
+			return ret;
+		}
+
+		ret = clock_control_on(cfg->clock_dev, cfg->clock_subsys_static);
+		if (ret != 0 && ret != -EALREADY) {
 			return ret;
 		}
 
@@ -872,7 +894,7 @@ static int i2s_siwx91x_pm_action(const struct device *dev, enum pm_device_action
 		cfg->reg->I2S_ITER_b.TXEN = 0;
 		break;
 	case PM_DEVICE_ACTION_TURN_OFF:
-		ret = clock_control_off(cfg->clock_dev, cfg->clock_subsys_peripheral);
+		ret = clock_control_off(cfg->clock_dev, cfg->clock_subsys_periph);
 		if (ret < 0 && ret != -EALREADY) {
 			return ret;
 		}
@@ -905,10 +927,6 @@ static DEVICE_API(i2s, i2s_siwx91x_driver_api) = {
 
 #define SIWX91X_I2S_INIT(inst)                                                                     \
 	PINCTRL_DT_INST_DEFINE(inst);                                                              \
-	struct i2s_siwx91x_queue_item                                                              \
-		rx_ring_buf_##inst[CONFIG_I2S_SILABS_SIWX91X_RX_BLOCK_COUNT + 1];                  \
-	struct i2s_siwx91x_queue_item                                                              \
-		tx_ring_buf_##inst[CONFIG_I2S_SILABS_SIWX91X_TX_BLOCK_COUNT + 1];                  \
                                                                                                    \
 	BUILD_ASSERT((DT_INST_PROP(inst, silabs_channel_group) <                                   \
 		      DT_INST_PROP(inst, silabs_max_channel_count)),                               \
@@ -917,21 +935,23 @@ static DEVICE_API(i2s, i2s_siwx91x_driver_api) = {
 	static struct i2s_siwx91x_data i2s_data_##inst = {                                         \
 		.rx.dma_channel = DT_INST_DMAS_CELL_BY_NAME(inst, rx, channel),                    \
 		.rx.dma_dev = DEVICE_DT_GET(DT_INST_DMAS_CTLR_BY_NAME(inst, rx)),                  \
-		.rx.mem_block_queue.buf = rx_ring_buf_##inst,                                      \
-		.rx.mem_block_queue.len = ARRAY_SIZE(rx_ring_buf_##inst),                          \
+		.rx.mem_block_queue = SYS_RINGQ_INIT(i2s_data_##inst.rx_buffer,                    \
+						     sizeof(struct i2s_siwx91x_queue_item),        \
+						     CONFIG_I2S_SILABS_SIWX91X_RX_BLOCK_COUNT),    \
 		.rx.stream_start = i2s_siwx91x_rx_stream_start,                                    \
 		.rx.queue_drop = i2s_siwx91x_rx_queue_drop,                                        \
-		.tx.dma_channel = DT_INST_DMAS_CELL_BY_NAME(0, tx, channel),                       \
+		.tx.dma_channel = DT_INST_DMAS_CELL_BY_NAME(inst, tx, channel),                    \
 		.tx.dma_dev = DEVICE_DT_GET(DT_INST_DMAS_CTLR_BY_NAME(inst, tx)),                  \
-		.tx.mem_block_queue.buf = tx_ring_buf_##inst,                                      \
-		.tx.mem_block_queue.len = ARRAY_SIZE(tx_ring_buf_##inst),                          \
+		.tx.mem_block_queue = SYS_RINGQ_INIT(i2s_data_##inst.tx_buffer,                    \
+						     sizeof(struct i2s_siwx91x_queue_item),        \
+						     CONFIG_I2S_SILABS_SIWX91X_TX_BLOCK_COUNT),    \
 		.tx.stream_start = i2s_siwx91x_tx_stream_start,                                    \
 		.tx.queue_drop = i2s_siwx91x_tx_queue_drop,                                        \
 	};                                                                                         \
 	static const struct i2s_siwx91x_config i2s_config_##inst = {                               \
 		.reg = (I2S0_Type *)DT_INST_REG_ADDR(inst),                                        \
 		.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(inst)),                             \
-		.clock_subsys_peripheral =                                                         \
+		.clock_subsys_periph =                                                             \
 			(clock_control_subsys_t)DT_INST_CLOCKS_CELL_BY_IDX(inst, 0, clkid),        \
 		.clock_subsys_static =                                                             \
 			(clock_control_subsys_t)DT_INST_CLOCKS_CELL_BY_IDX(inst, 1, clkid),        \

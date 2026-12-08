@@ -8,22 +8,20 @@ if BT_LL_SW_SPLIT
 config BT_LLL_VENDOR_NORDIC
 	bool "Use Nordic LLL"
 	depends on SOC_COMPATIBLE_NRF
+	depends on !BT_LLL_VENDOR_BSIM
 	depends on !$(dt_nodelabel_enabled,timer0)
 	depends on !$(dt_nodelabel_enabled,rtc0)
 
 	select BT_CTLR_ENTROPY_SUPPORT
 	select ENTROPY_NRF5_RNG if BT_CTLR_ENTROPY && !SOC_COMPATIBLE_NRF54LX
 	select ENTROPY_NRF5_BIAS_CORRECTION if ENTROPY_NRF5_RNG
-	select EXPERIMENTAL if !ENTROPY_HAS_DRIVER
 
 	select BT_HAS_HCI_VS
 	select BT_HCI_VS_FATAL_ERROR_SUPPORT
 	select BT_CTLR_CRYPTO_SUPPORT
-	select BT_CTLR_LE_ENC_SUPPORT if BT_CTLR_CRYPTO_SUPPORT && \
-					 !BT_CTLR_DATA_LENGTH_CLEAR && \
-					 !BT_CTLR_PHY_2M_NRF
-	select BT_CTLR_PRIVACY_SUPPORT if BT_CTLR_CRYPTO_SUPPORT && \
-					  !SOC_SERIES_NRF51X
+	select BT_CTLR_LE_ENC_SUPPORT if BT_CTLR_CRYPTO && !BT_CTLR_DATA_LENGTH_CLEAR && \
+		!BT_CTLR_PHY_2M_NRF
+	select BT_CTLR_PRIVACY_SUPPORT if BT_CTLR_CRYPTO && !SOC_SERIES_NRF51
 	select BT_CTLR_CONN_PARAM_REQ_SUPPORT
 	select BT_CTLR_EXT_REJ_IND_SUPPORT
 	select BT_CTLR_PER_INIT_FEAT_XCHG_SUPPORT
@@ -92,9 +90,8 @@ config BT_LLL_VENDOR_OPENISA
 	select BT_HAS_HCI_VS
 	select BT_CTLR_ENTROPY_SUPPORT
 	select BT_CTLR_CRYPTO_SUPPORT
-	select BT_CTLR_LE_ENC_SUPPORT if BT_CTLR_CRYPTO_SUPPORT && \
-					 !BT_CTLR_DATA_LENGTH_CLEAR
-	select BT_CTLR_PRIVACY_SUPPORT if BT_CTLR_CRYPTO_SUPPORT
+	select BT_CTLR_LE_ENC_SUPPORT if BT_CTLR_CRYPTO && !BT_CTLR_DATA_LENGTH_CLEAR
+	select BT_CTLR_PRIVACY_SUPPORT if BT_CTLR_CRYPTO
 	select BT_CTLR_PHY_UPDATE_SUPPORT
 	select BT_CTLR_EXT_REJ_IND_SUPPORT
 
@@ -104,6 +101,41 @@ config BT_LLL_VENDOR_OPENISA
 	default y
 	help
 	  Use OpenISA Lower Link Layer implementation.
+
+config BT_LLL_VENDOR_BSIM
+	bool "Use BabbleSim LLL"
+	depends on $(dt_compat_enabled,$(DT_COMPAT_ZEPHYR_BSIM_2G4_RADIO))
+	depends on ARCH_POSIX
+	# Connections cannot be encrypted yet
+	depends on !BT_SMP
+
+	select BT_CTLR_ENTROPY_SUPPORT
+	select BT_HAS_HCI_VS
+	select BT_CTLR_CRYPTO_SUPPORT
+	select BT_CTLR_CONN_PARAM_REQ_SUPPORT
+	select BT_CTLR_EXT_REJ_IND_SUPPORT
+	select BT_CTLR_PER_INIT_FEAT_XCHG_SUPPORT
+	select BT_CTLR_DATA_LEN_UPDATE_SUPPORT
+	select BT_CTLR_EXT_SCAN_FP_SUPPORT
+	select BT_CTLR_PHY_2M_SUPPORT
+	select BT_CTLR_PHY_UPDATE_SUPPORT
+	select BT_CTLR_CHAN_SEL_2_SUPPORT
+	select BT_CTLR_CONN_RSSI_SUPPORT
+	select BT_CTLR_XTAL_ADVANCED_SUPPORT
+	select BT_CTLR_SCHED_ADVANCED_SUPPORT
+	select BT_CTLR_ULL_LLL_PRIO_SUPPORT
+
+	select BT_TICKER_UPDATE if BT_BROADCASTER || BT_CONN
+	select BT_TICKER_NEXT_SLOT_GET if BT_CENTRAL
+	select BT_TICKER_NEXT_SLOT_GET_MATCH if BT_CENTRAL
+	select BT_TICKER_CNTR_FREE_RUNNING
+
+	help
+	  Use the BabbleSim Lower Link Layer implementation, which runs on the
+	  packet level 2.4GHz radio model of the BabbleSim boards instead of a
+	  vendor radio model, so that Link Layer features can be developed and
+	  tested in simulation without depending on a vendor LLL.
+	  Requires a "zephyr,bsim-2g4-radio" devicetree node.
 
 # BT_CTLR_DF_SUPPORT is a wrapper for all DF features. Here we select features that are supported by
 # Zephyr's Bluetooth LE Controller.
@@ -138,6 +170,7 @@ config BT_CTLR_RX_PRIO_STACK_SIZE
 	# Hidden
 	int
 	depends on !BT_HCI_RAW
+	default 2048 if NO_OPTIMIZATIONS
 	default 448
 	help
 	  Controller's Co-Operative high priority Rx thread stack size.
@@ -152,6 +185,7 @@ config BT_CTLR_RX_PRIO_STACK_SIZE
 config BT_CTLR_RX_STACK_SIZE
 	# Hidden, Controller's Co-Operative Rx thread stack size.
 	int
+	default 2048 if NO_OPTIMIZATIONS
 	default 896
 
 config BT_CTLR_SETTINGS
@@ -249,22 +283,58 @@ config BT_CTLR_SCAN_DATA_LEN_MAX
 	help
 	  Maximum Extended Scanning Data Length.
 
+config BT_CTLR_SCAN_TGTA_LOCAL_IRK
+	bool "Resolve TargetA without AdvA using the local IRKs"
+	depends on BT_OBSERVER && BT_CTLR_PRIVACY
+	help
+	  Resolve a TargetA that is a resolvable private address in an
+	  extended advertising PDU without AdvA with each local IRK of the
+	  resolving list. Without it, the basic scanner filter policy ignores
+	  such directed advertising. The resolution runs in the radio ISR, with
+	  one AES operation per distinct local IRK.
+
 config BT_CTLR_CHECK_SAME_PEER_SYNC
 	# Hidden Kconfig to add same peer synchronization check
 	bool
 	depends on BT_CTLR_SYNC_PERIODIC
 	default BT_PER_ADV_SYNC_MAX > 1
 
+config BT_CTLR_ADV_AUX_SET
+	int "LE Extended Advertising Auxiliary Sets"
+	depends on BT_BROADCASTER
+	range 0 BT_CTLR_ADV_SET
+	default BT_CTLR_ADV_SET
+	help
+	  Maximum supported advertising auxiliary channel sets.
+
+config BT_CTLR_ADV_SYNC_SET
+	int "LE Periodic Advertising Sets"
+	depends on BT_CTLR_ADV_PERIODIC
+	range 1 BT_CTLR_ADV_AUX_SET
+	default 1
+	help
+	  Maximum supported periodic advertising sets.
+
 endif # BT_CTLR_ADV_EXT
 
+config BT_CTLR_ADV_DATA_BUF_MAX
+	int "Advertising Data Maximum Buffers"
+	depends on BT_BROADCASTER
+	range 1 64 if BT_CTLR_ADV_EXT
+	range 1 1 if !BT_CTLR_ADV_EXT
+	default 2 if BT_CTLR_ADV_PERIODIC
+	default 1
+	help
+	  Maximum number of buffered Advertising Data payload across enabled
+	  advertising sets.
+
 module = BT_CTLR_ISOAL
-module-str = "Bluetooth Controller ISO-AL"
+module-str = Bluetooth Controller ISO-AL
 source "subsys/logging/Kconfig.template.log_config_inherit"
 
 config BT_CTLR_ISOAL_LOG_DBG_VERBOSE
 	bool "ISO-AL verbose debug logging"
 	depends on BT_CTLR_ISOAL_LOG_LEVEL = 4
-	default n
 	help
 	  Use this option to enable ISO-AL verbose debug logging.
 
@@ -356,7 +426,7 @@ config BT_CTLR_TRPA_CACHE_SIZE
 
 config BT_CTLR_DATA_LENGTH_CLEAR
 	bool "Data Length Support (Cleartext only)"
-	depends on SOC_SERIES_NRF51X
+	depends on SOC_SERIES_NRF51
 	help
 	  Enable support for Bluetooth v4.2 LE Data Length Update procedure, up to
 	  251 byte cleartext payloads in the Controller. Encrypted connections
@@ -365,26 +435,10 @@ config BT_CTLR_DATA_LENGTH_CLEAR
 
 config BT_CTLR_PHY_2M_NRF
 	bool "2Mbps Nordic Semiconductor PHY Support (Cleartext only)"
-	depends on SOC_SERIES_NRF51X
+	depends on SOC_SERIES_NRF51
 	help
 	  Enable support for Nordic Semiconductor proprietary 2Mbps PHY in the
 	  Controller. Encrypted connections are not supported.
-
-config BT_CTLR_ADV_AUX_SET
-	int "LE Extended Advertising Auxiliary Sets"
-	depends on BT_BROADCASTER && BT_CTLR_ADV_EXT
-	range 0 BT_CTLR_ADV_SET
-	default BT_CTLR_ADV_SET
-	help
-	  Maximum supported advertising auxiliary channel sets.
-
-config BT_CTLR_ADV_SYNC_SET
-	int "LE Periodic Advertising Sets"
-	depends on BT_CTLR_ADV_PERIODIC
-	range 1 BT_CTLR_ADV_AUX_SET
-	default 1
-	help
-	  Maximum supported periodic advertising sets.
 
 config BT_CTLR_ADV_DATA_CHAIN
 	bool "Advertising Data chaining [EXPERIMENTAL]"
@@ -508,17 +562,6 @@ config BT_CTLR_ADV_AUX_SYNC_OFFSET
 	  The offset is in microseconds, limited to an experimental maximum
 	  value of 4 seconds.
 
-config BT_CTLR_ADV_DATA_BUF_MAX
-	int "Advertising Data Maximum Buffers"
-	depends on BT_BROADCASTER
-	range 1 64 if BT_CTLR_ADV_EXT
-	range 1 1 if !BT_CTLR_ADV_EXT
-	default 2 if BT_CTLR_ADV_PERIODIC
-	default 1
-	help
-	  Maximum number of buffered Advertising Data payload across enabled
-	  advertising sets.
-
 config BT_CTLR_ADV_EXT_PDU_EXTRA_DATA_MEMORY
 	bool
 	depends on BT_CTLR_ADV_EXT
@@ -532,16 +575,6 @@ config BT_CTLR_ADV_EXT_PDU_EXTRA_DATA_MEMORY
 	  to configure Radio peripheral to transmit CTE. The configuration data
 	  must be synchronized with CTEInfo field in extended advertising header
 	  that is part of PDU data.
-
-config BT_CTRL_ADV_ADI_IN_SCAN_RSP
-	bool "Include ADI in AUX_SCAN_RSP PDU [DEPRECATED]"
-	depends on BT_BROADCASTER && BT_CTLR_ADV_EXT
-	select BT_CTLR_ADV_ADI_IN_SCAN_RSP
-	select DEPRECATED
-	help
-	  DEPRECATED: Renamed as BT_CTLR_ADV_ADI_IN_SCAN_RSP.
-
-	  Enable ADI field in AUX_SCAN_RSP PDU.
 
 config BT_CTLR_ADV_ADI_IN_SCAN_RSP
 	bool "Include ADI in AUX_SCAN_RSP PDU"
@@ -889,7 +922,7 @@ config BT_CTLR_SLOT_RESERVATION_UPDATE
 
 config BT_CTLR_LLL_PRIO
 	int "Lower Link Layer (Radio) IRQ priority" if (BT_CTLR_ULL_LLL_PRIO_SUPPORT && !BT_CTLR_ZLI)
-	range 0 3 if SOC_SERIES_NRF51X
+	range 0 3 if SOC_SERIES_NRF51
 	range 0 6 if (SOC_COMPATIBLE_NRF52X || SOC_COMPATIBLE_NRF53X)
 	default 0
 	help
@@ -897,7 +930,7 @@ config BT_CTLR_LLL_PRIO
 
 config BT_CTLR_ULL_HIGH_PRIO
 	int "Upper Link Layer High IRQ priority" if BT_CTLR_ULL_LLL_PRIO_SUPPORT
-	range BT_CTLR_LLL_PRIO 3 if SOC_SERIES_NRF51X
+	range BT_CTLR_LLL_PRIO 3 if SOC_SERIES_NRF51
 	range BT_CTLR_LLL_PRIO 6 if (SOC_COMPATIBLE_NRF52X || SOC_COMPATIBLE_NRF53X)
 	default BT_CTLR_LLL_PRIO if (!BT_CTLR_ULL_LLL_PRIO_SUPPORT || BT_CTLR_ZLI || BT_CTLR_LOW_LAT)
 	default 1
@@ -907,17 +940,37 @@ config BT_CTLR_ULL_HIGH_PRIO
 
 config BT_CTLR_ULL_LOW_PRIO
 	int "Upper Link Layer Low IRQ priority" if BT_CTLR_ULL_LLL_PRIO_SUPPORT
-	range BT_CTLR_ULL_HIGH_PRIO 3 if SOC_SERIES_NRF51X
+	range BT_CTLR_ULL_HIGH_PRIO 3 if SOC_SERIES_NRF51
 	range BT_CTLR_ULL_HIGH_PRIO 6 if (SOC_COMPATIBLE_NRF52X || SOC_COMPATIBLE_NRF53X)
 	default BT_CTLR_ULL_HIGH_PRIO
 	help
 	  The interrupt priority for Ticker's Job IRQ and Upper Link Layer
 	  lower priority functions.
 
+config BT_CTLR_LLL_PREPARE_AT_MARGIN
+	bool "LLL prepare at margin"
+	depends on !BT_CTLR_LOW_LAT
+	default y if SOC_COMPATIBLE_NRF54LX
+	help
+	  Execute LLL prepare callback at the prepare margin, even when no
+	  overlapping state/role is currently active.
+
+	  This will lead to an additional CPU wake up after initial one at the
+	  prepare tick. LLL prepare callback is executed sufficient time before
+	  the hard real time radio transmission or reception instant so that any
+	  resource that may otherwise consume current if setup at prepare tick
+	  can be delayed until the prepare margin elapses.
+
+	  Disable this option if resources that need to be ready at the hard
+	  real time radio transmission or reception instant can be setup at
+	  prepare tick without impacting current consumption until actual
+	  requirement at the hard real time radio transmission or reception
+	  instant.
+
 config BT_CTLR_LOW_LAT
 	bool "Low latency non-negotiating event preemption"
 	depends on BT_CTLR_LOW_LAT_ULL && BT_CTLR_LOW_LAT_ULL_DONE
-	default y if SOC_SERIES_NRF51X
+	default y if SOC_SERIES_NRF51
 	help
 	  Use low latency non-negotiating event preemption. This reduces
 	  Radio ISR latencies by the controller event scheduling framework.
@@ -926,14 +979,14 @@ config BT_CTLR_LOW_LAT
 
 config BT_CTLR_LOW_LAT_ULL
 	bool "Low latency ULL"
-	default y if SOC_SERIES_NRF51X
+	default y if SOC_SERIES_NRF51
 	help
 	  Low latency ULL implementation that uses tailchaining instead of while
 	  loop to demux rx messages from LLL.
 
 config BT_CTLR_LOW_LAT_ULL_DONE
 	bool "Low latency ULL prepare dequeue"
-	default y if SOC_SERIES_NRF51X
+	default y if SOC_SERIES_NRF51
 	help
 	  Done events be processed and dequeued in ULL context.
 
@@ -947,6 +1000,17 @@ config BT_CTLR_RX_PDU_META
 	bool "RX pdu meta data"
 	help
 	  Enables vendor specific Rx PDU meta data as part of the Rx object.
+	  The PDU is placed inside the meta data at the vendor's
+	  LLL_RX_PDU_META_PDU_OFFSET, so the meta data can be the radio's own
+	  receive buffer descriptor and the radio can receive into the node.
+
+config BT_CTLR_TX_PDU_META
+	bool "TX pdu meta data"
+	help
+	  Enables vendor specific Tx PDU meta data as part of the Tx object.
+	  The PDU is placed inside the meta data at the vendor's
+	  LLL_TX_PDU_META_PDU_OFFSET, so the meta data can be the radio's own
+	  transmit buffer descriptor and the radio can transmit from the node.
 
 config BT_CTLR_NRF_GRTC
 	bool "Use nRF GRTC peripheral"
@@ -1072,7 +1136,7 @@ config BT_CTLR_LLCP_COMMON_TX_CTRL_BUF_NUM
 
 config BT_CTLR_LLCP_LOCAL_PROC_CTX_BUF_NUM
 	int "Number of local control procedure contexts to be available across all connections"
-	default 6 if (BT_AUTO_PHY_UPDATE=y || BT_AUTO_DATA_LEN_UPDATE=y) && BT_CTLR_LLCP_CONN < 4
+	default 6 if BT_AUTO_DATA_LEN_UPDATE=y && BT_CTLR_LLCP_CONN < 4
 	default 2 if BT_CTLR_LLCP_CONN = 1
 	default BT_CTLR_LLCP_CONN if BT_CTLR_LLCP_CONN > 1
 	range 2 $(UINT8_MAX)
@@ -1240,7 +1304,7 @@ config BT_TICKER_CNTR_FREE_RUNNING
 
 config BT_TICKER_LOW_LAT
 	bool "Ticker low latency mode"
-	default y if SOC_SERIES_NRF51X
+	default y if SOC_SERIES_NRF51
 	help
 	  This option enables legacy ticker scheduling which defers overlapping
 	  ticker node timeouts and thereby prevents ticker interrupts during

@@ -6,12 +6,12 @@
 
 /dts-v1/;
 
-#include <arm/nxp/nxp_s32k566_m7.dtsi>
+#include <arm/nxp/s32/nxp_s32k566_m7.dtsi>
 #include "s32k5xxcvb_s32k566.dtsi"
 
 / {
-	model = "NXP S32K566CVB on Cortex-M7 cores";
 	compatible = "nxp,s32k566cvb";
+	model = "NXP S32K566CVB on Cortex-M7 cores";
 
 	chosen {
 		zephyr,sram = &sram0;

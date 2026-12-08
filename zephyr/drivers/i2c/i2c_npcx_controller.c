@@ -88,9 +88,6 @@ LOG_MODULE_REGISTER(i2c_npcx, CONFIG_I2C_LOG_LEVEL);
 /* Timeout for SCL held to low by slave device . (SMBus spec. unit:ms). */
 #define I2C_MIN_TIMEOUT 25
 
-/* Default maximum time we allow for an I2C transfer (unit:ms) */
-#define I2C_TRANS_TIMEOUT K_MSEC(100)
-
 /* Valid bit fields in SMBST register */
 #define NPCX_VALID_SMBST_MASK ~(BIT(NPCX_SMBST_XMIT) | BIT(NPCX_SMBST_MASTER))
 
@@ -397,7 +394,7 @@ static int i2c_ctrl_wait_completion(const struct device *dev)
 {
 	struct i2c_ctrl_data *const data = dev->data;
 
-	if (k_sem_take(&data->sync_sem, I2C_TRANS_TIMEOUT) == 0) {
+	if (k_sem_take(&data->sync_sem, data->transfer_timeout) == 0) {
 		return data->trans_err;
 	} else {
 		return -ETIMEDOUT;
@@ -644,6 +641,8 @@ static void i2c_ctrl_target_isr(const struct device *dev, uint8_t status)
 /* I2C controller isr function */
 static void i2c_ctrl_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct smb_reg *const inst = HAL_I2C_INSTANCE(dev);
 	struct i2c_ctrl_data *const data = dev->data;
 	uint8_t status = inst->SMBST & NPCX_VALID_SMBST_MASK;
@@ -714,10 +713,11 @@ static void i2c_ctrl_isr(const struct device *dev)
 #if defined(CONFIG_I2C_NPCX_DMA_DRIVEN)
 	if (IS_BIT_SET(dma_status, NPCX_DMA_CTL_IRQSTS)) {
 		if (data->is_write) {
-			return i2c_ctrl_handle_write_dma_int_event(dev);
+			i2c_ctrl_handle_write_dma_int_event(dev);
 		} else {
-			return i2c_ctrl_handle_read_dma_int_event(dev);
+			i2c_ctrl_handle_read_dma_int_event(dev);
 		}
+		return;
 	}
 #endif
 
@@ -734,14 +734,14 @@ void npcx_i2c_ctrl_mutex_lock(const struct device *i2c_dev)
 {
 	struct i2c_ctrl_data *const data = i2c_dev->data;
 
-	k_sem_take(&data->lock_sem, K_FOREVER);
+	(void)k_mutex_lock(&data->lock_mutex, K_FOREVER);
 }
 
 void npcx_i2c_ctrl_mutex_unlock(const struct device *i2c_dev)
 {
 	struct i2c_ctrl_data *const data = i2c_dev->data;
 
-	k_sem_give(&data->lock_sem);
+	(void)k_mutex_unlock(&data->lock_mutex);
 }
 
 int npcx_i2c_ctrl_configure(const struct device *i2c_dev, uint32_t dev_config)
@@ -979,7 +979,7 @@ int npcx_i2c_ctrl_target_unregister(const struct device *i2c_dev,
 		i2c_tgt_mask &= ~BIT(cur_addr_slot);
 	}
 
-	/* Input addrss is not in the smbaddr */
+	/* Input address is not in the smbaddr */
 	if (i2c_tgt_mask == 0 || reg_smbaddr == NULL) {
 		LOG_ERR("Address %#x is not found", target_cfg->address);
 		return -EINVAL;
@@ -1042,7 +1042,7 @@ static void i2c_target_wk_isr(const struct device *dev, struct npcx_wui *wui)
 #endif /* CONFIG_I2C_TARGET */
 
 int npcx_i2c_ctrl_transfer(const struct device *i2c_dev, struct i2c_msg *msgs, uint8_t num_msgs,
-			   uint16_t addr, uint8_t port)
+			   uint16_t addr, uint8_t port, k_timeout_t timeout)
 {
 	struct i2c_ctrl_data *const data = i2c_dev->data;
 	int ret = 0;
@@ -1082,6 +1082,7 @@ int npcx_i2c_ctrl_transfer(const struct device *i2c_dev, struct i2c_msg *msgs, u
 
 	/* Start i2c transaction */
 	data->port = port;
+	data->transfer_timeout = timeout;
 	data->trans_err = 0;
 	data->addr = addr;
 
@@ -1198,7 +1199,7 @@ static int i2c_ctrl_init(const struct device *dev)
 #endif /* CONFIG_I2C_TARGET */
 
 	/* initialize mutex and semaphore for i2c/smb controller */
-	k_sem_init(&data->lock_sem, 1, 1);
+	k_mutex_init(&data->lock_mutex);
 	k_sem_init(&data->sync_sem, 0, K_SEM_MAX_LIMIT);
 
 	/* Initialize driver status machine */

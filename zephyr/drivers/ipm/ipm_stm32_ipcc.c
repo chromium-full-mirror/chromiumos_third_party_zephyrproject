@@ -40,7 +40,7 @@ LOG_MODULE_REGISTER(ipm_stm32_ipcc, CONFIG_IPM_LOG_LEVEL);
 #define IPCC_EnableTransmitChannel(hipcc, ch)	\
 			LL_C1_IPCC_EnableTransmitChannel(hipcc, 1 << ch)
 #define IPCC_DisableReceiveChannel(hipcc, ch)	\
-			LL_C2_IPCC_DisableReceiveChannel(hipcc, 1 << ch)
+			LL_C1_IPCC_DisableReceiveChannel(hipcc, 1 << ch)
 #define IPCC_DisableTransmitChannel(hipcc, ch)	\
 			LL_C1_IPCC_DisableTransmitChannel(hipcc, 1 << ch)
 
@@ -157,7 +157,6 @@ static int stm32_ipcc_mailbox_ipm_send(const struct device *dev, int wait,
 	struct stm32_ipcc_mbx_data *data = dev->data;
 	const struct stm32_ipcc_mailbox_config *cfg = dev->config;
 
-	ARG_UNUSED(wait);
 	ARG_UNUSED(buff);
 
 	/* No data transmission, only doorbell */
@@ -172,8 +171,11 @@ static int stm32_ipcc_mailbox_ipm_send(const struct device *dev, int wait,
 
 	LOG_DBG("Send msg on channel %d\r\n", id);
 
-	/* Check that the channel is free (otherwise wait) */
+	/* Check that the channel is free */
 	if (IPCC_IsActiveFlag_CHx(cfg->ipcc, id)) {
+		if (wait == 0) {
+			return -EBUSY;
+		}
 		LOG_DBG("Waiting for channel to be freed\r\n");
 		while (IPCC_IsActiveFlag_CHx(cfg->ipcc, id)) {
 			;
@@ -249,11 +251,6 @@ static int stm32_ipcc_mailbox_init(const struct device *dev)
 #if DT_INST_NUM_CLOCKS(0) != 0
 	clk = DEVICE_DT_GET(STM32_CLOCK_CONTROL_NODE);
 
-	if (!device_is_ready(clk)) {
-		LOG_ERR("clock control device not ready");
-		return -ENODEV;
-	}
-
 	/* enable clock */
 	if (clock_control_on(clk,
 			     (clock_control_subsys_t)&cfg->pclken) != 0) {
@@ -265,11 +262,7 @@ static int stm32_ipcc_mailbox_init(const struct device *dev)
 	IPCC_DisableIT_TXF(cfg->ipcc);
 	IPCC_DisableIT_RXO(cfg->ipcc);
 
-#if defined(CONFIG_SOC_SERIES_STM32MP2X)
 	data->num_ch = LL_IPCC_GetChannelNumber(cfg->ipcc);
-#else
-	data->num_ch = LL_IPCC_GetChannelConfig(cfg->ipcc);
-#endif
 
 	for (i = 0; i < data->num_ch; i++) {
 		/* Clear RX status */

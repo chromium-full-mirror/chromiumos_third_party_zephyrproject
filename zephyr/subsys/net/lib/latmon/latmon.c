@@ -34,7 +34,7 @@ struct latmon_message {
 	int latmus; /* latmus connection */
 };
 
-K_MSGQ_DEFINE(latmon_msgq, sizeof(struct latmon_message), 2, 4);
+K_MSGQ_DEFINE_STATIC_TYPE(latmon_msgq, struct latmon_message, 2);
 
 /*
  * Note: Using a small period (e.g., less than 100 microseconds) may result in
@@ -64,12 +64,12 @@ struct latmon_data {
 };
 
 /* Message queue for sample data transfers */
-K_MSGQ_DEFINE(xfer_msgq, sizeof(struct latmon_data), 10, 4);
+K_MSGQ_DEFINE_STATIC_TYPE(xfer_msgq, struct latmon_data, 10);
 
 /* Network transfer thread: sends data to Latmus  */
 #define XFER_THREAD_STACK_SIZE CONFIG_NET_LATMON_XFER_THREAD_STACK_SIZE
 #define XFER_THREAD_PRIORITY CONFIG_NET_LATMON_XFER_THREAD_PRIORITY
-K_THREAD_STACK_DEFINE(xfer_thread_stack, XFER_THREAD_STACK_SIZE);
+K_KERNEL_STACK_DEFINE(xfer_thread_stack, XFER_THREAD_STACK_SIZE);
 static struct k_thread xfer_thread;
 
 /* Latmon thread: receives application requests */
@@ -79,7 +79,7 @@ static struct k_thread xfer_thread;
 /* Monitor thread: performs the sampling */
 #define MONITOR_THREAD_PRIORITY CONFIG_NET_LATMON_MONITOR_THREAD_PRIORITY
 #define MONITOR_STACK_SIZE CONFIG_NET_LATMON_MONITOR_THREAD_STACK_SIZE
-static K_THREAD_STACK_DEFINE(monitor_stack, MONITOR_STACK_SIZE);
+static K_KERNEL_STACK_DEFINE(monitor_stack, MONITOR_STACK_SIZE);
 
 static struct k_thread monitor_thread;
 static k_tid_t monitor_tid;
@@ -342,6 +342,12 @@ static int broadcast_ip_address(struct net_in_addr *ip_addr)
 		return -1;
 	}
 
+	/* Not fatal, stacks without the option may not require it */
+	if (zsock_setsockopt(sock, ZSOCK_SOL_SOCKET, ZSOCK_SO_BROADCAST, &(int){ 1 },
+			     sizeof(int)) < 0) {
+		LOG_DBG("Failed to set SO_BROADCAST : %d", errno);
+	}
+
 	broadcast.sin_addr.s_addr = net_htonl(NET_INADDR_BROADCAST);
 	broadcast.sin_port = net_htons(LATMON_NET_PORT);
 	broadcast.sin_family = NET_AF_INET;
@@ -563,6 +569,6 @@ static int latmon_server_thread_func(void *p1, void *p2, void *p3)
 	return 0;
 }
 
-K_THREAD_DEFINE(latmon_server_id, LATMON_STACK_SIZE,
-		latmon_server_thread_func, NULL, NULL, NULL,
-		LATMON_THREAD_PRIORITY, 0, 0);
+K_KERNEL_THREAD_DEFINE(latmon_server_id, LATMON_STACK_SIZE,
+		       latmon_server_thread_func, NULL, NULL, NULL,
+		       LATMON_THREAD_PRIORITY, 0, 0);

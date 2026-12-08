@@ -13,6 +13,8 @@ extern "C" {
 /**
  * @defgroup mfd_interface_npm13xx MFD NPM13XX Interface
  * @ingroup mfd_interfaces
+ * @since 3.5
+ * @version 0.1.0
  * @{
  */
 
@@ -20,7 +22,7 @@ extern "C" {
 #include <stdint.h>
 
 #include <zephyr/device.h>
-#include <zephyr/drivers/gpio.h>
+#include <zephyr/sys/slist.h>
 
 enum mfd_npm13xx_event_t {
 	NPM13XX_EVENT_CHG_COMPLETED,
@@ -40,6 +42,42 @@ enum mfd_npm13xx_event_t {
 	NPM13XX_EVENT_MAX
 };
 
+/** @brief Mask of BIT(NPM13XX_EVENT_*) values. */
+typedef uint32_t npm13xx_event_t;
+
+struct mfd_npm13xx_event_callback;
+
+/**
+ * @brief Handler for nPM13xx events.
+ *
+ * Called from the system workqueue with one matching event per invocation,
+ * before clearing that event in the PMIC. A failed clear can cause the same
+ * event to be reported again.
+ *
+ * @param dev nPM13xx MFD device.
+ * @param cb Callback that owns this handler.
+ * @param events Mask containing the single event being reported.
+ */
+typedef void (*npm13xx_callback_handler_t)(const struct device *dev,
+					   struct mfd_npm13xx_event_callback *cb,
+					   npm13xx_event_t events);
+
+/**
+ * @brief nPM13xx event callback.
+ *
+ * The callback must remain valid while registered. A handler may remove
+ * its own callback, but not another callback. List updates from other
+ * threads must be serialized with each other and with dispatch.
+ */
+struct mfd_npm13xx_event_callback {
+	/** Internal list node. */
+	sys_snode_t node;
+	/** Events to subscribe to, as a bitwise OR of BIT(NPM13XX_EVENT_*) values. */
+	npm13xx_event_t event_mask;
+	/** Handler called for a matching event. */
+	npm13xx_callback_handler_t handler;
+};
+
 /**
  * @brief Read multiple registers from npm13xx
  *
@@ -48,8 +86,7 @@ enum mfd_npm13xx_event_t {
  * @param offset Register offset address (bits 7..0 of 16-bit address)
  * @param data Pointer to buffer for received data
  * @param len Number of bytes to read
- * @retval 0 If successful
- * @retval -errno In case of any bus error (see i2c_write_read_dt())
+ * @return 0 on success, negative errno value on failure (see i2c_write_read_dt()).
  */
 int mfd_npm13xx_reg_read_burst(const struct device *dev, uint8_t base, uint8_t offset, void *data,
 			       size_t len);
@@ -61,8 +98,7 @@ int mfd_npm13xx_reg_read_burst(const struct device *dev, uint8_t base, uint8_t o
  * @param base Register base address (bits 15..8 of 16-bit address)
  * @param offset Register offset address (bits 7..0 of 16-bit address)
  * @param data Pointer to buffer for received data
- * @retval 0 If successful
- * @retval -errno In case of any bus error (see i2c_write_read_dt())
+ * @return 0 on success, negative errno value on failure (see i2c_write_read_dt()).
  */
 int mfd_npm13xx_reg_read(const struct device *dev, uint8_t base, uint8_t offset, uint8_t *data);
 
@@ -73,8 +109,7 @@ int mfd_npm13xx_reg_read(const struct device *dev, uint8_t base, uint8_t offset,
  * @param base Register base address (bits 15..8 of 16-bit address)
  * @param offset Register offset address (bits 7..0 of 16-bit address)
  * @param data data to write
- * @retval 0 If successful
- * @retval -errno In case of any bus error (see i2c_write_dt())
+ * @return 0 on success, negative errno value on failure (see i2c_write_dt()).
  */
 int mfd_npm13xx_reg_write(const struct device *dev, uint8_t base, uint8_t offset, uint8_t data);
 
@@ -86,8 +121,7 @@ int mfd_npm13xx_reg_write(const struct device *dev, uint8_t base, uint8_t offset
  * @param offset First register offset address (bits 7..0 of 16-bit address)
  * @param data Pointer to buffer to write
  * @param len Number of bytes to write
- * @retval 0 If successful
- * @retval -errno In case of any bus error (see i2c_write_dt())
+ * @return 0 on success, negative errno value on failure (see i2c_write_dt()).
  */
 int mfd_npm13xx_reg_write_burst(const struct device *dev, uint8_t base, uint8_t offset, void *data,
 				size_t len);
@@ -100,8 +134,7 @@ int mfd_npm13xx_reg_write_burst(const struct device *dev, uint8_t base, uint8_t 
  * @param offset Register offset address (bits 7..0 of 16-bit address)
  * @param data data to write
  * @param mask mask of bits to be modified
- * @retval 0 If successful
- * @retval -errno In case of any bus error (see i2c_write_read_dt(), i2c_write_dt())
+ * @return 0 on success, negative errno value on failure (see i2c_write_read_dt(), i2c_write_dt()).
  */
 int mfd_npm13xx_reg_update(const struct device *dev, uint8_t base, uint8_t offset, uint8_t data,
 			   uint8_t mask);
@@ -111,9 +144,8 @@ int mfd_npm13xx_reg_update(const struct device *dev, uint8_t base, uint8_t offse
  *
  * @param dev npm13xx mfd device
  * @param time_ms timer value in ms
- * @retval 0 If successful
- * @retval -EINVAL if time value is too large
- * @retval -errno In case of any bus error (see i2c_write_dt())
+ * @return 0 on success, negative errno value on failure (see i2c_write_dt()).
+ * @retval -EINVAL Time value is too large.
  */
 int mfd_npm13xx_set_timer(const struct device *dev, uint32_t time_ms);
 
@@ -121,8 +153,7 @@ int mfd_npm13xx_set_timer(const struct device *dev, uint32_t time_ms);
  * @brief npm13xx full power reset
  *
  * @param dev npm13xx mfd device
- * @retval 0 If successful
- * @retval -errno In case of any bus error (see i2c_write_dt())
+ * @return 0 on success, negative errno value on failure (see i2c_write_dt()).
  */
 int mfd_npm13xx_reset(const struct device *dev);
 
@@ -133,9 +164,8 @@ int mfd_npm13xx_reset(const struct device *dev);
  *
  * @param dev npm13xx mfd device
  * @param time_ms timer value in ms
- * @retval 0 If successful
- * @retval -EINVAL if time value is too large
- * @retval -errno In case of any bus error (see i2c_write_dt())
+ * @return 0 on success, negative errno value on failure (see i2c_write_dt()).
+ * @retval -EINVAL Time value is too large.
  */
 int mfd_npm13xx_hibernate(const struct device *dev, uint32_t time_ms);
 
@@ -146,7 +176,7 @@ int mfd_npm13xx_hibernate(const struct device *dev, uint32_t time_ms);
  * @param callback callback
  * @return 0 on success, -errno on failure
  */
-int mfd_npm13xx_add_callback(const struct device *dev, struct gpio_callback *callback);
+int mfd_npm13xx_add_callback(const struct device *dev, struct mfd_npm13xx_event_callback *callback);
 
 /**
  * @brief Remove npm13xx event callback
@@ -155,7 +185,8 @@ int mfd_npm13xx_add_callback(const struct device *dev, struct gpio_callback *cal
  * @param callback callback
  * @return 0 on success, -errno on failure
  */
-int mfd_npm13xx_remove_callback(const struct device *dev, struct gpio_callback *callback);
+int mfd_npm13xx_remove_callback(const struct device *dev,
+				struct mfd_npm13xx_event_callback *callback);
 
 /** @} */
 

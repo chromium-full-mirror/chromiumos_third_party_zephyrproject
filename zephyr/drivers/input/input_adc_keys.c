@@ -157,7 +157,7 @@ static void adc_keys_work_handler(struct k_work *work)
 
 	adc_keys_process(dev);
 
-	k_work_schedule(&data->dwork, K_MSEC(cfg->sample_period_ms));
+	input_work_schedule(&data->dwork, K_MSEC(cfg->sample_period_ms));
 }
 
 static int adc_keys_init(const struct device *dev)
@@ -167,7 +167,7 @@ static int adc_keys_init(const struct device *dev)
 	int ret;
 
 	if (!adc_is_ready_dt(&cfg->channel)) {
-		LOG_ERR("ADC controller device %s not ready", cfg->channel.dev->name);
+		LOG_ERR_DEVICE_NOT_READY(cfg->channel.dev);
 		return -ENODEV;
 	}
 
@@ -194,7 +194,7 @@ static int adc_keys_init(const struct device *dev)
 		}
 	}
 
-	k_work_schedule(&data->dwork, K_MSEC(cfg->sample_period_ms));
+	input_work_schedule(&data->dwork, K_MSEC(cfg->sample_period_ms));
 
 	return 0;
 }

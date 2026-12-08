@@ -32,10 +32,7 @@ extern "C" {
 
 static ALWAYS_INLINE void arch_kernel_init(void)
 {
-
-#ifdef CONFIG_SOC_PER_CORE_INIT_HOOK
 	soc_per_core_init_hook();
-#endif /* CONFIG_SOC_PER_CORE_INIT_HOOK */
 }
 
 static inline void arch_switch(void *switch_to, void **switched_from)
@@ -61,6 +58,24 @@ void arch_flush_fpu_ipi(unsigned int cpu);
 #ifdef CONFIG_ARM64_SAFE_EXCEPTION_STACK
 void z_arm64_safe_exception_stack_init(void);
 #endif
+
+#ifdef CONFIG_DEBUG_COREDUMP_SMP_FREEZE_CPUS
+/*
+ * arch_coredump_freeze_other_cpus()/arch_coredump_thaw_other_cpus() are the
+ * generic hooks (declared in kernel_arch_interface.h) implemented in smp.c.
+ *
+ * Retrieve the raw live snapshot captured for the given CPU index.
+ * Returns false if that CPU was never successfully frozen (self, never
+ * booted, or timed out) -- in which case *esf, *sp and *thread are left
+ * untouched. *sp is the pre-interrupt stack pointer computed at capture
+ * time; it is NOT simply (*esf + sizeof(**esf)), since *esf points into
+ * this snapshot's own storage, not the original stack.
+ */
+bool arm64_coredump_freeze_get_snapshot(unsigned int cpu,
+					 const struct arch_esf **esf,
+					 uintptr_t *sp,
+					 struct k_thread **thread);
+#endif /* CONFIG_DEBUG_COREDUMP_SMP_FREEZE_CPUS */
 
 #endif /* _ASMLANGUAGE */
 

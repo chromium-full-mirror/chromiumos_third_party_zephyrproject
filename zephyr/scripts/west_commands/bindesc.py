@@ -47,7 +47,7 @@ def convert_from_uf2(cmd, buf):
             cmd.die(f'Non-word padding size at {ptr}')
         while padding > 0:
             padding -= 4
-            outp += b'\x00\x00\x00\x00'
+            outp.append(b'\x00\x00\x00\x00')
         outp.append(block[32 : 32 + datalen])
         curraddr = newaddr + datalen
     return b''.join(outp)
@@ -100,15 +100,14 @@ class Bindesc(WestCommand):
 
         super().__init__(
             'bindesc',
-            'work with Binary Descriptors',
-            dedent('''
+            '',
+            description=dedent('''
             Work with Binary Descriptors - constant data objects
             describing a binary image
             '''))
 
     def do_add_parser(self, parser_adder):
         parser = parser_adder.add_parser(self.name,
-                                         help=self.help,
                                          description=self.description)
 
         subparsers = parser.add_subparsers(help='sub-command to run', required=True)

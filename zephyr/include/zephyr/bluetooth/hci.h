@@ -49,22 +49,6 @@ static inline const char *bt_hci_err_to_str(uint8_t hci_err)
 }
 #endif
 
-/** Allocate a HCI command buffer.
-  *
-  * This function allocates a new buffer for a HCI command. It is given
-  * the OpCode (encoded e.g. using the BT_OP macro) and the total length
-  * of the parameters. Upon successful return the buffer is ready to have
-  * the parameters encoded into it.
-  *
-  * @deprecated Use bt_hci_cmd_alloc() instead.
-  *
-  * @param opcode     Command OpCode.
-  * @param param_len  Length of command parameters.
-  *
-  * @return Newly allocated buffer.
-  */
-__deprecated struct net_buf *bt_hci_cmd_create(uint16_t opcode, uint8_t param_len);
-
 /** Allocate an HCI command buffer.
  *
  * This function allocates a new buffer for an HCI command. Upon successful
@@ -92,9 +76,12 @@ struct net_buf *bt_hci_cmd_alloc(k_timeout_t timeout);
   * is desired, the bt_hci_cmd_send_sync() API should be used instead.
   *
   * @param opcode Command OpCode.
-  * @param buf    Command buffer or NULL (if no parameters).
+  * @param buf    Command buffer or NULL (if no parameters). The function takes
+  *               ownership of the buffer on every return, errors included.
   *
-  * @return 0 on success or negative error value on failure.
+  * @return 0 on success (the command has been queued), negative errno value on failure.
+  * @retval -EHOSTDOWN The HCI transport is not open, i.e. Bluetooth is not enabled.
+  * @retval -ENOTSUP The command is an LE command and the Controller does not support LE.
   */
 int bt_hci_cmd_send(uint16_t opcode, struct net_buf *buf);
 
@@ -112,14 +99,17 @@ int bt_hci_cmd_send(uint16_t opcode, struct net_buf *buf);
   * the response parameters.
   *
   * @param opcode Command OpCode.
-  * @param buf    Command buffer or NULL (if no parameters).
+  * @param buf    Command buffer or NULL (if no parameters). The function takes
+  *               ownership of the buffer on every return, errors included.
   * @param rsp    Place to store a reference to the command response. May
   *               be NULL if the caller is not interested in the response
   *               parameters. If non-NULL is passed the caller is responsible
   *               for calling net_buf_unref() on the buffer when done parsing
   *               it.
   *
-  * @return 0 on success or negative error value on failure.
+  * @return 0 on success (the command completed), negative errno value on failure.
+  * @retval -EHOSTDOWN The HCI transport is not open, i.e. Bluetooth is not enabled.
+  * @retval -ENOTSUP The command is an LE command and the Controller does not support LE.
   */
 int bt_hci_cmd_send_sync(uint16_t opcode, struct net_buf *buf,
 			 struct net_buf **rsp);

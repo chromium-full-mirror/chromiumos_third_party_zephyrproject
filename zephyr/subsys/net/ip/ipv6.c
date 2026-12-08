@@ -19,12 +19,12 @@ LOG_MODULE_REGISTER(net_ipv6, CONFIG_NET_IPV6_LOG_LEVEL);
 #include <errno.h>
 #include <stdlib.h>
 
-#if defined(CONFIG_NET_IPV6_IID_STABLE)
-#include <zephyr/random/random.h>
+#if defined(CONFIG_NET_IPV6_IID_STABLE) || defined(CONFIG_NET_IPV6_PE)
 #include <psa/crypto.h>
-#endif /* CONFIG_NET_IPV6_IID_STABLE */
+#endif
 
 #include <zephyr/net/net_core.h>
+#include <zephyr/net/net_log.h>
 #include <zephyr/net/net_pkt.h>
 #include <zephyr/net/net_stats.h>
 #include <zephyr/net/net_context.h>
@@ -39,7 +39,7 @@ LOG_MODULE_REGISTER(net_ipv6, CONFIG_NET_IPV6_LOG_LEVEL);
 #include "ipv6.h"
 #include "nbr.h"
 #include "6lo.h"
-#include "route.h"
+#include "route_ipv6.h"
 #include "net_stats.h"
 
 BUILD_ASSERT(sizeof(struct net_in6_addr) == NET_IPV6_ADDR_SIZE);
@@ -119,6 +119,7 @@ int net_ipv6_finalize(struct net_pkt *pkt, uint8_t next_header_proto)
 {
 	NET_PKT_DATA_ACCESS_CONTIGUOUS_DEFINE(ipv6_access, struct net_ipv6_hdr);
 	struct net_ipv6_hdr *ipv6_hdr;
+	int ret;
 
 	net_pkt_set_overwrite(pkt, true);
 
@@ -136,7 +137,10 @@ int net_ipv6_finalize(struct net_pkt *pkt, uint8_t next_header_proto)
 		ipv6_hdr->nexthdr = next_header_proto;
 	}
 
-	net_pkt_set_data(pkt, &ipv6_access);
+	ret = net_pkt_set_data(pkt, &ipv6_access);
+	if (ret < 0) {
+		return ret;
+	}
 
 	if (net_pkt_ipv6_next_hdr(pkt) != 255U &&
 	    net_pkt_skip(pkt, net_pkt_ipv6_ext_len(pkt))) {
@@ -201,12 +205,158 @@ static inline bool ipv6_drop_on_unknown_option(struct net_pkt *pkt,
 	return true;
 }
 
+/* Hand one option to the callback with the cursor at its data, then move past
+ * the data whatever the callback consumed.
+ */
+static int ipv6_ext_hdr_option_handle(struct net_pkt *pkt, uint8_t hdr_type, uint8_t opt_type,
+				      uint8_t opt_len, net_ipv6_ext_hdr_option_cb_t cb,
+				      void *user_data)
+{
+	struct net_pkt_cursor data;
+	int ret = 0;
+
+	net_pkt_cursor_backup(pkt, &data);
+
+	if (opt_type != NET_IPV6_EXT_HDR_OPT_PADN) {
+		ret = cb(pkt, hdr_type, opt_type, opt_len, user_data);
+	}
+
+	net_pkt_cursor_restore(pkt, &data);
+
+	if (net_pkt_skip(pkt, opt_len) < 0) {
+		return -EINVAL;
+	}
+
+	return ret;
+}
+
+/* Walk the TLV options of a Hop-by-Hop or Destination Options header (RFC
+ * 8200 ch 4.2) with the cursor at its start, and leave it at the next header.
+ */
+static int ipv6_options_hdr_walk(struct net_pkt *pkt, uint8_t hdr_type, uint8_t *next_hdr,
+				 net_ipv6_ext_hdr_option_cb_t cb, void *user_data)
+{
+	uint8_t hdr_ext_len;
+	uint16_t left;
+	int ret = 0;
+
+	if (net_pkt_read_u8(pkt, next_hdr) < 0 || net_pkt_read_u8(pkt, &hdr_ext_len) < 0) {
+		return -EINVAL;
+	}
+
+	/* The length is in 8 octet units, not counting the first 8 octets */
+	left = (hdr_ext_len + 1U) * 8U - 2U;
+
+	while (left > 0U && ret == 0) {
+		uint8_t opt_type;
+		uint8_t opt_len;
+
+		if (net_pkt_read_u8(pkt, &opt_type) < 0) {
+			return -EINVAL;
+		}
+
+		left--;
+
+		if (opt_type == NET_IPV6_EXT_HDR_OPT_PAD1) {
+			continue;
+		}
+
+		if (left == 0U || net_pkt_read_u8(pkt, &opt_len) < 0) {
+			return -EINVAL;
+		}
+
+		left--;
+
+		if (opt_len > left) {
+			return -EINVAL;
+		}
+
+		ret = ipv6_ext_hdr_option_handle(pkt, hdr_type, opt_type, opt_len, cb, user_data);
+		left -= opt_len;
+	}
+
+	return ret;
+}
+
+/* Step over a Routing or Fragment header with the cursor at its start, and
+ * leave it at the next header.
+ */
+static int ipv6_ext_hdr_skip(struct net_pkt *pkt, uint8_t hdr_type, uint8_t *next_hdr)
+{
+	uint8_t hdr_ext_len;
+	size_t rest;
+
+	if (net_pkt_read_u8(pkt, next_hdr) < 0) {
+		return -EINVAL;
+	}
+
+	if (hdr_type == NET_IPV6_NEXTHDR_FRAG) {
+		/* A Fragment header is always 8 octets long */
+		rest = 8U - sizeof(*next_hdr);
+	} else {
+		/* A Routing header is (hdr_ext_len + 1) * 8 octets long */
+		if (net_pkt_read_u8(pkt, &hdr_ext_len) < 0) {
+			return -EINVAL;
+		}
+
+		rest = (hdr_ext_len + 1U) * 8U - sizeof(*next_hdr) - sizeof(hdr_ext_len);
+	}
+
+	if (net_pkt_skip(pkt, rest) < 0) {
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+int net_ipv6_parse_ext_hdr_options(struct net_pkt *pkt, net_ipv6_ext_hdr_option_cb_t cb,
+				   void *user_data)
+{
+	struct net_pkt_cursor backup;
+	uint8_t next_hdr;
+	int ret = -EINVAL;
+
+	net_pkt_cursor_backup(pkt, &backup);
+	net_pkt_cursor_init(pkt);
+
+	if (net_pkt_skip(pkt, offsetof(struct net_ipv6_hdr, nexthdr)) < 0 ||
+	    net_pkt_read_u8(pkt, &next_hdr) < 0 ||
+	    net_pkt_skip(pkt, sizeof(struct net_ipv6_hdr) - offsetof(struct net_ipv6_hdr, nexthdr) -
+				  sizeof(next_hdr)) < 0) {
+		goto out;
+	}
+
+	ret = 0;
+
+	while (ret == 0) {
+		switch (next_hdr) {
+		case NET_IPV6_NEXTHDR_HBHO:
+		case NET_IPV6_NEXTHDR_DESTO:
+			ret = ipv6_options_hdr_walk(pkt, next_hdr, &next_hdr, cb, user_data);
+			break;
+		case NET_IPV6_NEXTHDR_ROUTING:
+		case NET_IPV6_NEXTHDR_FRAG:
+			ret = ipv6_ext_hdr_skip(pkt, next_hdr, &next_hdr);
+			break;
+		default:
+			/* The upper layer header */
+			goto out;
+		}
+	}
+
+out:
+	net_pkt_cursor_restore(pkt, &backup);
+
+	return ret;
+}
+
 static inline int ipv6_handle_ext_hdr_options(struct net_pkt *pkt,
 					      struct net_ipv6_hdr *hdr,
 					      uint16_t pkt_len)
 {
 	uint16_t exthdr_len = 0U;
 	uint16_t length = 0U;
+	uint16_t offset = 0U;
 
 	{
 		uint8_t val = 0U;
@@ -217,9 +367,15 @@ static inline int ipv6_handle_ext_hdr_options(struct net_pkt *pkt,
 		exthdr_len = val * 8U + 8;
 	}
 
-	if (exthdr_len > pkt_len) {
+	/* Since the caller read 1 byte (next header) and we just read 1 byte (length),
+	 * the header started 2 bytes before the current cursor position.
+	 */
+	offset = net_pkt_get_current_offset(pkt) - 2;
+
+	if (exthdr_len > (pkt_len - offset)) {
 		NET_DBG("Corrupted packet, extension header %d too long "
-			"(max %d bytes)", exthdr_len, pkt_len);
+			"(max %d bytes)",
+			exthdr_len, (pkt_len > offset) ? (pkt_len - offset) : 0);
 		return -EINVAL;
 	}
 
@@ -251,17 +407,27 @@ static inline int ipv6_handle_ext_hdr_options(struct net_pkt *pkt,
 			break;
 		case NET_IPV6_EXT_HDR_OPT_PADN:
 			NET_DBG("PADN option");
+			/* Ensure PADN doesn't exceed the extension header
+			 * boundary. The addition cannot overflow, as opt_len is
+			 * at most 255 and length/exthdr_len are 16-bit.
+			 */
+			if ((uint32_t)opt_len + length + 2U > exthdr_len) {
+				return -EINVAL;
+			}
+
 			length += opt_len + 2;
-			net_pkt_skip(pkt, opt_len);
+			if (net_pkt_skip(pkt, opt_len) != 0) {
+				NET_ERR("PADN overruns physical buffer");
+				return -ENOBUFS;
+			}
+
 			break;
 		default:
 			/* Make sure that the option length is not too large.
-			 * The former 1 + 1 is the length of extension type +
-			 * length fields.
-			 * The latter 1 + 1 is the length of the sub-option
-			 * type and length fields.
+			 * The addition cannot overflow, as opt_len is at most
+			 * 255 and length/exthdr_len are 16-bit.
 			 */
-			if (opt_len > (exthdr_len - (1 + 1 + 1 + 1))) {
+			if ((uint32_t)opt_len + length + 2U > exthdr_len) {
 				return -EINVAL;
 			}
 
@@ -270,7 +436,7 @@ static inline int ipv6_handle_ext_hdr_options(struct net_pkt *pkt,
 				return -ENOTSUP;
 			}
 
-			if (net_pkt_skip(pkt, opt_len)) {
+			if (net_pkt_skip(pkt, opt_len) != 0) {
 				return -ENOBUFS;
 			}
 
@@ -283,29 +449,6 @@ static inline int ipv6_handle_ext_hdr_options(struct net_pkt *pkt,
 	return exthdr_len;
 }
 
-#if defined(CONFIG_NET_ROUTE)
-static struct net_route_entry *add_route(struct net_if *iface,
-					 struct net_in6_addr *addr,
-					 uint8_t prefix_len)
-{
-	struct net_route_entry *route;
-
-	route = net_route_lookup(iface, addr);
-	if (route) {
-		return route;
-	}
-
-	route = net_route_add(iface, addr, prefix_len, addr,
-			      NET_IPV6_ND_INFINITE_LIFETIME,
-			      NET_ROUTE_PREFERENCE_LOW);
-
-	NET_DBG("%s route to %s/%d iface %p", route ? "Add" : "Cannot add",
-		net_sprint_ipv6_addr(addr), prefix_len, iface);
-
-	return route;
-}
-#endif /* CONFIG_NET_ROUTE */
-
 static void ipv6_no_route_info(struct net_pkt *pkt,
 			       const uint8_t *src,
 			       const uint8_t *dst)
@@ -315,7 +458,7 @@ static void ipv6_no_route_info(struct net_pkt *pkt,
 		net_sprint_ipv6_addr(dst));
 }
 
-#if defined(CONFIG_NET_ROUTE)
+#if defined(CONFIG_NET_IPV6_FORWARDING)
 static enum net_verdict ipv6_route_packet(struct net_pkt *pkt,
 					  struct net_ipv6_hdr *hdr)
 {
@@ -324,23 +467,21 @@ static enum net_verdict ipv6_route_packet(struct net_pkt *pkt,
 	struct net_in6_addr src_ip, dst_ip;
 	bool found;
 
+	if (net_ipv6_is_addr_unspecified_raw(hdr->dst)) {
+		goto drop;
+	}
+
 	net_ipv6_addr_copy_raw(src_ip.s6_addr, hdr->src);
 	net_ipv6_addr_copy_raw(dst_ip.s6_addr, hdr->dst);
 
 	/* Check if the packet can be routed */
-	if (IS_ENABLED(CONFIG_NET_ROUTING)) {
-		found = net_route_get_info(NULL, &dst_ip, &route, &nexthop);
-	} else {
-		found = net_route_get_info(net_pkt_iface(pkt), &dst_ip,
-					   &route, &nexthop);
-	}
+	found = net_route_ipv6_get_info(NULL, &dst_ip, &route, &nexthop);
 
 	if (found) {
 		int ret;
 
-		if (IS_ENABLED(CONFIG_NET_ROUTING) &&
-		    (net_ipv6_is_ll_addr(&src_ip) ||
-		     net_ipv6_is_ll_addr(&dst_ip))) {
+		if (net_ipv6_is_ll_addr(&src_ip) ||
+		    net_ipv6_is_ll_addr(&dst_ip)) {
 			/* RFC 4291 ch 2.5.6 */
 			ipv6_no_route_info(pkt, hdr->src, hdr->dst);
 
@@ -356,21 +497,18 @@ static enum net_verdict ipv6_route_packet(struct net_pkt *pkt,
 			net_pkt_set_iface(pkt, route->iface);
 		}
 
-		if (IS_ENABLED(CONFIG_NET_ROUTING) &&
-		    net_pkt_orig_iface(pkt) != net_pkt_iface(pkt) &&
-		    !net_if_flag_is_set(net_pkt_orig_iface(pkt), NET_IF_IPV6_NO_ND)) {
-			/* If the route interface to destination is
-			 * different than the original route, then add
-			 * route to original source.
-			 */
-			NET_DBG("Route pkt %p from %p to %p",
-				pkt, net_pkt_orig_iface(pkt),
-				net_pkt_iface(pkt));
+		NET_DBG("Route pkt %p from %p to %p",
+			pkt, net_pkt_orig_iface(pkt), net_pkt_iface(pkt));
 
-			add_route(net_pkt_orig_iface(pkt), &src_ip, 128);
-		}
+		/* Re-sending a packet received for another host is forwarding
+		 * even when it leaves through the interface it arrived on. The
+		 * flag makes the send path decrement the hop limit. The
+		 * transport layer checksum is the sender's.
+		 */
+		net_pkt_set_forwarding(pkt, true);
+		net_pkt_set_chksum_done(pkt, true);
 
-		ret = net_route_packet(pkt, nexthop);
+		ret = net_route_ipv6_packet(pkt, nexthop);
 		if (ret < 0) {
 			NET_DBG("Cannot re-route pkt %p via %s "
 				"at iface %p (%d)",
@@ -413,13 +551,13 @@ static inline enum net_verdict ipv6_route_packet(struct net_pkt *pkt,
 	return NET_DROP;
 }
 
-#endif /* CONFIG_NET_ROUTE */
+#endif /* CONFIG_NET_IPV6_FORWARDING */
 
 
 static enum net_verdict ipv6_forward_mcast_packet(struct net_pkt *pkt,
 						 struct net_ipv6_hdr *hdr)
 {
-#if defined(CONFIG_NET_ROUTE_MCAST)
+#if defined(CONFIG_NET_IPV6_ROUTE_MCAST)
 	int routed;
 
 	/* Continue processing without forwarding if:
@@ -434,12 +572,12 @@ static enum net_verdict ipv6_forward_mcast_packet(struct net_pkt *pkt,
 		return NET_CONTINUE;
 	}
 
-	routed = net_route_mcast_forward_packet(pkt, hdr);
+	routed = net_route_ipv6_mcast_forward_packet(pkt, hdr);
 
 	if (routed < 0) {
 		return NET_DROP;
 	}
-#endif /*CONFIG_NET_ROUTE_MCAST*/
+#endif /*CONFIG_NET_IPV6_ROUTE_MCAST*/
 	return NET_CONTINUE;
 }
 
@@ -478,6 +616,7 @@ static inline bool is_src_non_tentative_itself(const uint8_t *src)
 enum net_verdict net_ipv6_input(struct net_pkt *pkt)
 {
 	NET_PKT_DATA_ACCESS_CONTIGUOUS_DEFINE(ipv6_access, struct net_ipv6_hdr);
+	NET_PKT_DATA_ACCESS_CONTIGUOUS_DEFINE(icmp_access, struct net_icmp_hdr);
 	NET_PKT_DATA_ACCESS_DEFINE(udp_access, struct net_udp_hdr);
 	NET_PKT_DATA_ACCESS_DEFINE(tcp_access, struct net_tcp_hdr);
 	struct net_if *pkt_iface = net_pkt_iface(pkt);
@@ -491,6 +630,7 @@ enum net_verdict net_ipv6_input(struct net_pkt *pkt)
 	struct net_if_mcast_addr *if_mcast_addr;
 	union net_ip_header ip;
 	int pkt_len;
+	int ret;
 
 #if defined(CONFIG_NET_L2_IPIP)
 	struct net_pkt_cursor hdr_start;
@@ -559,7 +699,8 @@ enum net_verdict net_ipv6_input(struct net_pkt *pkt)
 		 * source means that duplicate address has been detected.
 		 * This check is done later on if routing features are enabled.
 		 */
-		if (!IS_ENABLED(CONFIG_NET_ROUTING) && !IS_ENABLED(CONFIG_NET_ROUTE_MCAST) &&
+		if (!IS_ENABLED(CONFIG_NET_IPV6_FORWARDING) &&
+		    !IS_ENABLED(CONFIG_NET_IPV6_ROUTE_MCAST) &&
 		    is_src_non_tentative_itself(hdr->src)) {
 			NET_DBG("DROP: src addr is %s", "mine");
 			goto drop;
@@ -589,7 +730,7 @@ enum net_verdict net_ipv6_input(struct net_pkt *pkt)
 		return NET_DROP;
 	}
 
-	if (IS_ENABLED(CONFIG_NET_ROUTE_MCAST) &&
+	if (IS_ENABLED(CONFIG_NET_IPV6_ROUTE_MCAST) &&
 		net_ipv6_is_addr_mcast_raw(hdr->dst) && !net_pkt_forwarding(pkt)) {
 		/* If the packet is a multicast packet and multicast routing
 		 * is activated, we give the packet to the routing engine.
@@ -621,7 +762,7 @@ enum net_verdict net_ipv6_input(struct net_pkt *pkt)
 		 * cross interface boundary, then drop the packet.
 		 * RFC 4291 ch 2.5.6
 		 */
-		if (IS_ENABLED(CONFIG_NET_ROUTING) &&
+		if (IS_ENABLED(CONFIG_NET_IPV6_FORWARDING) &&
 		    net_ipv6_is_ll_addr_raw(hdr->src) &&
 		    !net_if_ipv6_addr_lookup_by_iface_raw(pkt_iface, hdr->dst)) {
 			ipv6_no_route_info(pkt, hdr->src, hdr->dst);
@@ -630,7 +771,8 @@ enum net_verdict net_ipv6_input(struct net_pkt *pkt)
 		}
 	}
 
-	if ((IS_ENABLED(CONFIG_NET_ROUTING) || IS_ENABLED(CONFIG_NET_ROUTE_MCAST)) &&
+	if ((IS_ENABLED(CONFIG_NET_IPV6_FORWARDING) ||
+	     IS_ENABLED(CONFIG_NET_IPV6_ROUTE_MCAST)) &&
 	    !net_pkt_is_loopback(pkt) && is_src_non_tentative_itself(hdr->src)) {
 		NET_DBG("DROP: src addr is %s", "mine");
 		goto drop;
@@ -657,7 +799,11 @@ enum net_verdict net_ipv6_input(struct net_pkt *pkt)
 		}
 	}
 
-	net_pkt_acknowledge_data(pkt, &ipv6_access);
+	ret = net_pkt_acknowledge_data(pkt, &ipv6_access);
+	if (ret < 0) {
+		NET_DBG("DROP: cannot acknowledge data");
+		goto drop;
+	}
 
 	current_hdr = hdr->nexthdr;
 	ext_bitmap = extension_to_bitmap(current_hdr, ext_bitmap);
@@ -759,6 +905,7 @@ enum net_verdict net_ipv6_input(struct net_pkt *pkt)
 	}
 
 	net_pkt_set_ipv6_ext_len(pkt, ext_len);
+	net_pkt_set_ipv6_next_hdr(pkt, current_hdr);
 
 	ip.ipv6 = hdr;
 
@@ -770,7 +917,10 @@ enum net_verdict net_ipv6_input(struct net_pkt *pkt)
 
 	switch (current_hdr) {
 	case NET_IPPROTO_ICMPV6:
-		verdict = net_icmpv6_input(pkt, hdr);
+		proto_hdr.icmp = net_icmpv6_input(pkt, &icmp_access);
+		if (proto_hdr.icmp) {
+			verdict = NET_OK;
+		}
 		break;
 	case NET_IPPROTO_TCP:
 		proto_hdr.tcp = net_tcp_input(pkt, &tcp_access);
@@ -817,14 +967,23 @@ enum net_verdict net_ipv6_input(struct net_pkt *pkt)
 	if (verdict == NET_DROP) {
 		NET_DBG("DROP: because verdict");
 		goto drop;
-	} else if (current_hdr == NET_IPPROTO_ICMPV6) {
-		NET_DBG("%s verdict %s", "ICMPv6", net_verdict2str(verdict));
-		return verdict;
 	}
 
-	verdict = net_conn_input(pkt, &ip, current_hdr, &proto_hdr);
+	if (!net_pkt_filter_local_in_recv_ok(pkt)) {
+		NET_DBG("DROP: pkt filter");
+		net_stats_update_filter_rx_local_drop(pkt_iface);
+		goto drop;
+	}
 
-	NET_DBG("%s verdict %s", "Connection", net_verdict2str(verdict));
+	if (current_hdr == NET_IPPROTO_ICMPV6) {
+		verdict = net_icmpv6_process(pkt, hdr, proto_hdr.icmp);
+
+		NET_DBG("%s verdict %s", "ICMPv6", net_verdict2str(verdict));
+	} else {
+		verdict = net_conn_input(pkt, &ip, current_hdr, &proto_hdr);
+
+		NET_DBG("%s verdict %s", "Connection", net_verdict2str(verdict));
+	}
 
 	if (verdict != NET_DROP) {
 		return verdict;
@@ -865,7 +1024,49 @@ static bool check_reserved(const uint8_t *buf, size_t len)
 
 	return false;
 }
+
+static psa_key_id_t secret_key_id = PSA_KEY_ID_NULL;
 #endif /* CONFIG_NET_IPV6_IID_STABLE */
+
+#if defined(CONFIG_NET_IPV6_IID_STABLE) || defined(CONFIG_NET_IPV6_PE)
+static K_MUTEX_DEFINE(iid_key_lock);
+
+/* Callers on different interfaces are not serialized, so first use is
+ * guarded here.
+ */
+psa_key_id_t net_ipv6_iid_key_get(psa_key_id_t *cached)
+{
+	psa_key_attributes_t key_attr = PSA_KEY_ATTRIBUTES_INIT;
+	psa_status_t status;
+	psa_key_id_t key_id;
+
+	k_mutex_lock(&iid_key_lock, K_FOREVER);
+
+	if (*cached == PSA_KEY_ID_NULL) {
+		/* The secret key must not be guessable, otherwise the
+		 * generated IIDs could be predicted. Min 128 bits,
+		 * RFC 7217 ch 5 and RFC 8981 ch 3.3.2
+		 */
+		psa_set_key_type(&key_attr, PSA_KEY_TYPE_HMAC);
+		psa_set_key_algorithm(&key_attr, PSA_ALG_HMAC(PSA_ALG_SHA_256));
+		psa_set_key_usage_flags(&key_attr, PSA_KEY_USAGE_SIGN_MESSAGE);
+		psa_set_key_bits(&key_attr, 128);
+
+		status = psa_generate_key(&key_attr, cached);
+		psa_reset_key_attributes(&key_attr);
+		if (status != PSA_SUCCESS) {
+			*cached = PSA_KEY_ID_NULL;
+			NET_ERR("Cannot generate IID secret key (%d)", status);
+		}
+	}
+
+	key_id = *cached;
+
+	k_mutex_unlock(&iid_key_lock);
+
+	return key_id;
+}
+#endif /* CONFIG_NET_IPV6_IID_STABLE || CONFIG_NET_IPV6_PE */
 
 static int gen_stable_iid(uint8_t if_index,
 			  const struct net_in6_addr *prefix,
@@ -875,14 +1076,11 @@ static int gen_stable_iid(uint8_t if_index,
 			  size_t stable_iid_len)
 {
 #if defined(CONFIG_NET_IPV6_IID_STABLE)
-	psa_key_id_t key_id;
-	psa_key_attributes_t key_attr = PSA_KEY_ATTRIBUTES_INIT;
 	psa_mac_operation_t mac_op = PSA_MAC_OPERATION_INIT;
+	psa_key_id_t key_id;
 	psa_status_t status;
 	uint8_t digest[32];
 	size_t digest_len;
-	static bool once;
-	static uint8_t secret_key[16]; /* Min 128 bits, RFC 7217 ch 5 */
 	struct {
 		struct net_in6_addr prefix;
 		uint8_t if_index;
@@ -906,18 +1104,9 @@ static int gen_stable_iid(uint8_t if_index,
 		       MIN(network_id_len, sizeof(buf.network_id)));
 	}
 
-	if (!once) {
-		sys_rand_get(&secret_key, sizeof(secret_key));
-		once = true;
-	}
-
-	psa_set_key_type(&key_attr, PSA_KEY_TYPE_HMAC);
-	psa_set_key_algorithm(&key_attr, PSA_ALG_HMAC(PSA_ALG_SHA_256));
-	psa_set_key_usage_flags(&key_attr, PSA_KEY_USAGE_SIGN_MESSAGE);
-	status = psa_import_key(&key_attr, secret_key, sizeof(secret_key), &key_id);
-	if (status != PSA_SUCCESS) {
-		NET_DBG("Cannot %s hmac (%d)", "import key", status);
-		goto err;
+	key_id = net_ipv6_iid_key_get(&secret_key_id);
+	if (key_id == PSA_KEY_ID_NULL) {
+		return -EIO;
 	}
 
 	status = psa_mac_sign_setup(&mac_op, key_id, PSA_ALG_HMAC(PSA_ALG_SHA_256));
@@ -949,7 +1138,6 @@ static int gen_stable_iid(uint8_t if_index,
 
 err:
 	psa_mac_abort(&mac_op);
-	psa_destroy_key(key_id);
 
 	return (status == PSA_SUCCESS) ? 0 : -EIO;
 #else
@@ -1013,6 +1201,8 @@ int net_ipv6_addr_generate_iid(struct net_if *iface,
 				tmp_addr.s6_addr[13] = 0U;
 				tmp_addr.s6_addr[14] = lladdr->addr[0];
 				tmp_addr.s6_addr[15] = lladdr->addr[1];
+			} else {
+				return -EINVAL;
 			}
 
 			break;
@@ -1040,6 +1230,11 @@ int net_ipv6_addr_generate_iid(struct net_if *iface,
 			memcpy(&tmp_addr.s6_addr[8], lladdr->addr, lladdr->len);
 			tmp_addr.s6_addr[8] ^= 0x02;
 			break;
+		default:
+			/* No interface identifier can be formed from the link
+			 * address, for example when the interface has none.
+			 */
+			return -EINVAL;
 		}
 	}
 

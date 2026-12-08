@@ -7,5 +7,7 @@ zephyr_library_sources_ifdef(CONFIG_HAPTICS_SHELL haptics_shell.c)
 zephyr_library_sources_ifdef(CONFIG_USERSPACE haptics_handlers.c)
 
 # zephyr-keep-sorted-start
-zephyr_library_sources_ifdef(CONFIG_HAPTICS_DRV2605 drv2605.c)
+add_subdirectory(cirrus)
+add_subdirectory(ti)
+add_subdirectory(titanmec)
 # zephyr-keep-sorted-stop

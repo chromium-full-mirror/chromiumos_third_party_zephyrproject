@@ -13,7 +13,7 @@
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/drivers/reset.h>
 #include <zephyr/drivers/spi.h>
-#include <zephyr/drivers/spi/rtio.h>
+#include "spi_rtio.h"
 #ifdef CONFIG_SPI_GD32_DMA
 #include <zephyr/drivers/dma.h>
 #include <zephyr/drivers/dma/dma_gd32.h>
@@ -130,8 +130,8 @@ static int spi_gd32_configure(const struct device *dev,
 		return 0;
 	}
 
-	if (SPI_OP_MODE_GET(config->operation) == SPI_OP_MODE_SLAVE) {
-		LOG_ERR("Slave mode not supported");
+	if (SPI_OP_MODE_GET(config->operation) == SPI_OP_MODE_PERIPHERAL) {
+		LOG_ERR("Peripheral mode not supported");
 		return -ENOTSUP;
 	}
 
@@ -152,7 +152,7 @@ static int spi_gd32_configure(const struct device *dev,
 		SPI_CTL0(cfg->reg) |= SPI_CTL0_SWNSSEN;
 	} else {
 		/*
-		 * For single master env,
+		 * For single controller env,
 		 * hardware NSS mode also need to set the NSSDRV bit.
 		 */
 		SPI_CTL1(cfg->reg) |= SPI_CTL1_NSSDRV;
@@ -212,7 +212,7 @@ static int spi_gd32_frame_exchange(const struct device *dev)
 		spi_context_update_tx(ctx, 1, 1);
 	} else {
 		if (spi_context_tx_buf_on(ctx)) {
-			tx_frame = UNALIGNED_GET((uint8_t *)(data->ctx.tx_buf));
+			tx_frame = UNALIGNED_GET((uint16_t *)(data->ctx.tx_buf));
 		}
 		SPI_DATA(cfg->reg) = tx_frame;
 
@@ -360,6 +360,7 @@ static int spi_gd32_transceive_impl(const struct device *dev,
 {
 	struct spi_gd32_data *data = dev->data;
 	const struct spi_gd32_config *cfg = dev->config;
+	uint8_t dfs = SPI_WORD_SIZE_GET(config->operation) == 8U ? 1U : 2U;
 	int ret;
 
 	spi_context_lock(&data->ctx, (cb != NULL), cb, userdata, config);
@@ -371,7 +372,7 @@ static int spi_gd32_transceive_impl(const struct device *dev,
 
 	SPI_CTL0(cfg->reg) |= SPI_CTL0_SPIEN;
 
-	spi_context_buffers_setup(&data->ctx, tx_bufs, rx_bufs, 1);
+	spi_context_buffers_setup(&data->ctx, tx_bufs, rx_bufs, dfs);
 
 	spi_context_cs_control(&data->ctx, true);
 

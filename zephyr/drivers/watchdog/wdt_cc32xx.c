@@ -65,6 +65,8 @@ static int wdt_cc32xx_enable(const struct device *dev)
 
 static int wdt_cc32xx_setup(const struct device *dev, uint8_t options)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_cc32xx_cfg *config = dev->config;
 	int rv;
 
@@ -91,6 +93,8 @@ static int wdt_cc32xx_disable(const struct device *dev)
 static int wdt_cc32xx_install_timeout(const struct device *dev,
 				      const struct wdt_timeout_cfg *cfg)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_cc32xx_data *data = dev->data;
 
 	if (COND_CODE_1(CONFIG_WDT_MULTISTAGE, (cfg->next), (0))) {
@@ -106,6 +110,8 @@ static int wdt_cc32xx_install_timeout(const struct device *dev,
 
 static int wdt_cc32xx_feed(const struct device *dev, int channel_id)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_cc32xx_data *data = dev->data;
 	const struct wdt_cc32xx_cfg *config = dev->config;
 	const uint32_t reload = wdt_cc32xx_msToTicks(data->reload);
@@ -125,6 +131,8 @@ static int wdt_cc32xx_feed(const struct device *dev, int channel_id)
 
 static void wdt_cc32xx_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_cc32xx_data *data = dev->data;
 
 	LOG_DBG("ISR");
@@ -142,7 +150,6 @@ static void wdt_cc32xx_isr(const struct device *dev)
 static int wdt_cc32xx_init(const struct device *dev)
 {
 	const struct wdt_cc32xx_cfg *config = dev->config;
-	int rv;
 
 	LOG_DBG("init");
 	config->irq_cfg_func();
@@ -151,14 +158,7 @@ static int wdt_cc32xx_init(const struct device *dev)
 	while (!MAP_PRCMPeripheralStatusGet(PRCM_WDT)) {
 	}
 
-	if (IS_ENABLED(CONFIG_WDT_DISABLE_AT_BOOT)) {
-		return 0;
-	}
-
-	MAP_WatchdogUnlock(config->reg);
-	rv = wdt_cc32xx_enable(dev);
-	MAP_WatchdogLock(config->reg);
-	return rv;
+	return 0;
 }
 
 static DEVICE_API(wdt, wdt_cc32xx_api) = {
@@ -179,7 +179,7 @@ static DEVICE_API(wdt, wdt_cc32xx_api) = {
 	}									 \
 										 \
 	static struct wdt_cc32xx_data wdt_cc32xx_data_##index = {		 \
-		.reload = CONFIG_WDT_CC32XX_INITIAL_TIMEOUT,			 \
+		.reload = 0,							 \
 		.cb = NULL,							 \
 		.flags = 0,							 \
 	};									 \

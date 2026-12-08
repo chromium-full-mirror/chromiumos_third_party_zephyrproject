@@ -1,9 +1,9 @@
-# Copyright (c) 2025 Philipp Steiner <philipp.steiner1987@gmail.com>
+# Copyright (c) 2025 Philipp Steiner
 #
 # SPDX-License-Identifier: Apache-2.0
 
 config LC709203F
-	bool "LC709203F Fuel Gauge"
+	bool "LC709203F fuel gauge driver"
 	default y
 	depends on DT_HAS_ONNN_LC709203F_ENABLED
 	select CRC

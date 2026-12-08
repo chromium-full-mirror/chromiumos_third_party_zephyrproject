@@ -7,15 +7,15 @@
 
 /dts-v1/;
 
-#include <nxp/nxp_imx93_m33.dtsi>
+#include <nxp/imx/nxp_imx93_m33.dtsi>
 #include "imx93_var_som-pinctrl.dtsi"
 #include "imx93_var_som-m33-common.dtsi"
 #include <zephyr/dt-bindings/gpio/gpio.h>
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 
 / {
-	model = "Variscite VAR-SOM-MX93";
 	compatible = "nxp,imx93_var_som";
+	model = "Variscite VAR-SOM-MX93";
 
 	chosen {
 		/* TCM */
@@ -51,10 +51,10 @@
 };
 
 &lpuart7 {
-	status = "okay";
 	current-speed = <115200>;
 	pinctrl-0 = <&uart7_default>;
 	pinctrl-names = "default";
+	status = "okay";
 };
 
 &gpio2 {

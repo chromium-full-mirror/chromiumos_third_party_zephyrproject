@@ -14,10 +14,11 @@
 #include <zephyr/dt-bindings/led/led.h>
 #include <zephyr/dt-bindings/mipi_dbi/mipi_dbi.h>
 #include "rp2040_geek-pincontrol.dtsi"
+#include <zephyr/dt-bindings/display/panel.h>
 
 / {
-	model = "Waveshare RP2040 GEEK";
 	compatible = "waveshare,rp2040-geek";
+	model = "Waveshare RP2040 GEEK";
 
 	chosen {
 		zephyr,sram = &sram0;
@@ -46,8 +47,8 @@
 			 * boards/shields/st7789v_generic/st7789v_waveshare_240x240.overlay
 			 */
 			compatible = "sitronix,st7789v";
-			mipi-max-frequency = <20000000>;
 			reg = <0>;
+			mipi-max-frequency = <20000000>;
 			width = <135>;
 			height = <240>;
 			x-offset = <52>;
@@ -58,15 +59,15 @@
 			vdvs = <0x20>;
 			mdac = <0x00>;
 			gamma = <0x01>;
-			colmod = <0x05>;
+			pixel-format = <PANEL_PIXEL_FORMAT_RGB_565>;
 			lcm = <0x2c>;
 			porch-param = [0c 0c 00 33 33];
 			cmd2en-param = [5a 69 02 01];
 			pwctrl1-param = [a4 a1];
-			pvgam-param = [D0 04 0D 11 13 2B 3F 54 4C 18 0D 0B 1F 23];
-			nvgam-param = [D0 04 0C 11 13 2C 3F 44 51 2F 1F 1F 20 23];
-			ram-param = [00 F0];
-			rgb-param = [CD 08 14];
+			pvgam-param = [d0 04 0d 11 13 2b 3f 54 4c 18 0d 0b 1f 23];
+			nvgam-param = [d0 04 0c 11 13 2c 3f 44 51 2f 1f 1f 20 23];
+			ram-param = [00 f0];
+			rgb-param = [cd 08 14];
 			mipi-mode = "MIPI_DBI_MODE_SPI_4WIRE";
 		};
 	};
@@ -74,16 +75,18 @@
 
 &flash0 {
 	reg = <0x10000000 DT_SIZE_M(4)>;
+	ranges = <0x0 0x10000000 DT_SIZE_M(4)>;
 
 	partitions {
-		compatible = "fixed-partitions";
+		ranges;
 		#address-cells = <1>;
 		#size-cells = <1>;
 
 		/* Reserved memory for the second stage bootloader */
 		second_stage_bootloader: partition@0 {
-			label = "second_stage_bootloader";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x00000000 0x100>;
+			label = "second_stage_bootloader";
 			read-only;
 		};
 
@@ -92,8 +95,9 @@
 		 * size is 4 MB minus the 0x100 bytes taken by the bootloader.
 		 */
 		code_partition: partition@100 {
-			label = "code-partition";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x100 (DT_SIZE_M(4) - 0x100)>;
+			label = "code-partition";
 			read-only;
 		};
 	};
@@ -105,29 +109,29 @@
 
 &uart1 {
 	current-speed = <115200>;
-	status = "okay";
 	pinctrl-0 = <&uart1_default>;
 	pinctrl-names = "default";
+	status = "okay";
 };
 
 zephyr_i2c: &i2c0 {
-	status = "okay";
 	pinctrl-0 = <&i2c0_default>;
 	pinctrl-names = "default";
 	clock-frequency = <I2C_BITRATE_FAST>;
+	status = "okay";
 };
 
 &spi0 {
 	pinctrl-0 = <&spi0_default>;
 	pinctrl-names = "default";
-	status = "okay";
 	cs-gpios = <&gpio0 23 GPIO_ACTIVE_LOW>;
+	status = "okay";
 
 	sdhc0: sdhc@0 {
 		compatible = "zephyr,sdhc-spi-slot";
 		reg = <0>;
-		status = "okay";
 		spi-max-frequency = <12000000>;
+		status = "okay";
 
 		mmc {
 			compatible = "zephyr,sdmmc-disk";
@@ -140,14 +144,14 @@ zephyr_i2c: &i2c0 {
 &spi1 {
 	pinctrl-0 = <&spi1_default>;
 	pinctrl-names = "default";
-	status = "okay";
 	cs-gpios = <&gpio0 9 GPIO_ACTIVE_LOW>;
+	status = "okay";
 };
 
 &adc {
-	status = "okay";
 	#address-cells = <1>;
 	#size-cells = <0>;
+	status = "okay";
 };
 
 &timer {
@@ -167,8 +171,7 @@ zephyr_udc0: &usbd {
 };
 
 &vreg {
-	regulator-always-on;
-	regulator-allowed-modes = <REGULATOR_RPI_PICO_MODE_NORMAL>;
+	status = "okay";
 };
 
 &xosc {

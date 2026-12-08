@@ -10,7 +10,6 @@ zephyr_library_sources_ifdef(CONFIG_BT_HCI_RAW          hci_raw.c hci_common.c)
 zephyr_library_sources_ifdef(CONFIG_BT_MONITOR          monitor.c)
 zephyr_library_sources_ifdef(CONFIG_BT_SETTINGS         settings.c)
 zephyr_library_sources_ifdef(CONFIG_BT_HOST_CCM         aes_ccm.c)
-zephyr_library_sources_ifdef(CONFIG_BT_LONG_WQ          long_wq.c)
 
 if(CONFIG_BT_HCI_HOST)
   zephyr_library_sources(
@@ -49,6 +48,11 @@ if(CONFIG_BT_HCI_HOST)
       gatt.c
       )
 
+    zephyr_library_sources_ifdef(
+      CONFIG_BT_GATT_GAP_SVC_VALIDATE
+      gatt_gap_svc_validate.c
+      )
+
     if(CONFIG_BT_SMP)
       zephyr_library_sources(
         smp.c
@@ -72,6 +76,11 @@ if(CONFIG_BT_HCI_HOST)
     cs.c
     )
 
+  zephyr_library_sources_ifdef(
+    CONFIG_BT_DECISION_BASED_ADV_FILTERING
+    decision.c
+    )
+
   if(CONFIG_BT_DF)
     zephyr_library_sources(
       direction.c
@@ -83,12 +92,6 @@ if(CONFIG_BT_SMP_LOG_LEVEL_DBG OR CONFIG_BT_KEYS_LOG_LEVEL_DBG OR CONFIG_BT_LOG_
   message(WARNING "One of these options are enabled:
   CONFIG_BT_SMP_LOG_LEVEL_DBG CONFIG_BT_KEYS_LOG_LEVEL_DBG CONFIG_BT_LOG_SNIFFER_INFO.
   Private security keys such as the LTK will be printed out, do not use in
-  production."
-    )
-endif()
-if(CONFIG_BT_FIXED_PASSKEY)
-  message(WARNING "CONFIG_BT_FIXED_PASSKEY is enabled
-  A fixed passkey is easy to deduce during the pairing procedure, do not use in
   production."
     )
 endif()
@@ -114,7 +117,7 @@ if(CONFIG_BT_CONN_DISABLE_SECURITY)
     )
 endif()
 
-zephyr_library_link_libraries_ifdef(CONFIG_MBEDTLS mbedTLS)
+zephyr_library_link_libraries_ifdef(CONFIG_MBEDTLS_BUILTIN mbedtls_iface)
 zephyr_library_include_directories_ifdef(CONFIG_BUILD_WITH_TFM
   $<TARGET_PROPERTY:tfm,TFM_BINARY_DIR>/api_ns/interface/include
 )
@@ -123,5 +126,5 @@ zephyr_library_include_directories_ifdef(CONFIG_BUILD_WITH_TFM
 # In order to compile Bsim tests with these test features
 # and PSA enabled, the libraries must be linked.
 if(CONFIG_BT_MESH AND CONFIG_BT_TESTING)
-  zephyr_library_link_libraries_ifdef(CONFIG_MBEDTLS mbedTLS)
+  zephyr_library_link_libraries_ifdef(CONFIG_MBEDTLS_BUILTIN mbedtls_iface)
 endif()

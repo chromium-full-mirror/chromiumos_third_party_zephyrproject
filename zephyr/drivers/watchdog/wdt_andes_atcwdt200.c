@@ -146,6 +146,8 @@ static void wdt_atcwdt200_set_max_timeout(const struct device *dev)
 
 static int wdt_atcwdt200_disable(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_atcwdt200_dev_data *data = dev->data;
 	uint32_t wdt_addr = ((const struct wdt_atcwdt200_config *)(dev->config))->base;
 	k_spinlock_key_t key;
@@ -169,6 +171,8 @@ static int wdt_atcwdt200_disable(const struct device *dev)
 
 static int wdt_atcwdt200_setup(const struct device *dev, uint8_t options)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_atcwdt200_dev_data *data = dev->data;
 	uint32_t wdt_addr = ((const struct wdt_atcwdt200_config *)(dev->config))->base;
 	k_spinlock_key_t key;
@@ -216,12 +220,12 @@ out:
  *
  * @return Watchdog counter value
  */
-static uint32_t wdt_atcwdt200_convtime(uint32_t timeout, uint32_t *scaler)
+static uint64_t wdt_atcwdt200_convtime(uint32_t timeout, uint32_t *scaler)
 {
 	int i;
-	uint32_t rst_period, cnt;
+	uint64_t rst_period, cnt;
 
-	cnt = (uint32_t)((timeout * EXT_CLOCK_FREQ) / 1000);
+	cnt = ((uint64_t)timeout * EXT_CLOCK_FREQ) / 1000;
 	rst_period = cnt;
 
 	for (i = 0; i < 14 && cnt > 0; i++) {
@@ -236,10 +240,13 @@ static uint32_t wdt_atcwdt200_convtime(uint32_t timeout, uint32_t *scaler)
 static int wdt_atcwdt200_install_timeout(const struct device *dev,
 				      const struct wdt_timeout_cfg *cfg)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_atcwdt200_dev_data *data = dev->data;
 	uint32_t wdt_addr = ((const struct wdt_atcwdt200_config *)(dev->config))->base;
 	k_spinlock_key_t key;
-	uint32_t rst_period, reg, counter_freq, scaler;
+	uint64_t rst_period;
+	uint32_t reg, counter_freq, scaler;
 
 	if (cfg->window.min != 0U || cfg->window.max == 0U) {
 		return -EINVAL;
@@ -248,7 +255,7 @@ static int wdt_atcwdt200_install_timeout(const struct device *dev,
 	counter_freq = counter_get_frequency(pit_counter_dev);
 	rst_period = wdt_atcwdt200_convtime(cfg->window.max, &scaler);
 
-	if (rst_period < 0 || WDOGCFG_PERIOD_MAX < rst_period) {
+	if (rst_period > WDOGCFG_PERIOD_MAX) {
 		LOG_ERR("Unsupported watchdog timeout\n");
 		return -EINVAL;
 	}
@@ -269,7 +276,7 @@ static int wdt_atcwdt200_install_timeout(const struct device *dev,
 		alarm_cfg.flags = 0;
 		alarm_cfg.callback = wdt_counter_cb;
 		alarm_cfg.user_data = &alarm_cfg;
-		alarm_cfg.ticks = (((cfg->window.max * counter_freq) / 1000) >> 1);
+		alarm_cfg.ticks = (((uint64_t)cfg->window.max * counter_freq / 1000) >> 1);
 
 		break;
 	case WDT_FLAG_RESET_NONE:
@@ -289,6 +296,8 @@ static int wdt_atcwdt200_install_timeout(const struct device *dev,
 
 static int wdt_atcwdt200_feed(const struct device *dev, int channel_id)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	uint32_t wdt_addr = ((const struct wdt_atcwdt200_config *)(dev->config))->base;
 
 	ARG_UNUSED(channel_id);
@@ -308,6 +317,8 @@ static DEVICE_API(wdt, wdt_atcwdt200_api) = {
 
 static int wdt_atcwdt200_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_atcwdt200_dev_data *data = dev->data;
 
 	data->timeout_valid = false;
@@ -317,11 +328,8 @@ static int wdt_atcwdt200_init(const struct device *dev)
 
 #ifdef CONFIG_WDT_DISABLE_AT_BOOT
 	wdt_atcwdt200_disable(dev);
-#else
-	data->timeout_valid = true;
-	wdt_atcwdt200_set_max_timeout(dev);
-	wdt_atcwdt200_setup(dev, 0x0);
 #endif
+
 	return 0;
 }
 

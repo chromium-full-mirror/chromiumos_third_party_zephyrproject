@@ -16,8 +16,9 @@ typedef void (*et171_cfg_func_t)(void);
 #ifdef CONFIG_CACHE_MANAGEMENT
 #include <zephyr/cache.h>
 #define IS_ALIGN(x)          (((uintptr_t)(x) & (sys_cache_data_line_size_get() - 1)) == 0)
-#define DRAM_START	     CONFIG_SRAM_BASE_ADDRESS
-#define DRAM_SIZE	     KB(CONFIG_SRAM_SIZE)
+
+#define DRAM_START DT_CHOSEN_SRAM_ADDR
+#define DRAM_SIZE DT_CHOSEN_SRAM_SIZE
 #define DRAM_END	     (DRAM_START + DRAM_SIZE - 1)
 #define IS_ADDR_IN_RAM(addr) (((addr) >= DRAM_START) && ((addr) <= DRAM_END))
 #endif
@@ -118,7 +119,7 @@ static int spi_config(const struct device *dev,
 	sys_clear_bits(SPI_TIMIN(cfg->base), TIMIN_SCLK_DIV_MSK);
 	sys_set_bits(SPI_TIMIN(cfg->base), sclk_div);
 
-	/* Set Master mode */
+	/* Set Controller mode */
 	sys_clear_bits(SPI_TFMAT(cfg->base), TFMAT_SLVMODE_MSK);
 
 	/* Disable data merge mode */
@@ -216,8 +217,8 @@ static int configure(const struct device *dev,
 		return 0;
 	}
 
-	if (SPI_OP_MODE_GET(config->operation) != SPI_OP_MODE_MASTER) {
-		LOG_ERR("Slave mode is not supported on %s",
+	if (SPI_OP_MODE_GET(config->operation) != SPI_OP_MODE_CONTROLLER) {
+		LOG_ERR("Peripheral mode is not supported on %s",
 			    dev->name);
 		return -EINVAL;
 	}
@@ -1258,7 +1259,7 @@ static void spi_et171_irq_handler(void *arg)
 #define DMA_CHANNEL_CONFIG(id, dir)						\
 		DT_INST_DMAS_CELL_BY_NAME(id, dir, channel_config)
 
-#define SPI_DMA_CHANNEL_INIT(index, dir, dir_cap, src_dev, dest_dev)                               \
+#define SPI_DMA_CHANNEL_INIT(index, dir, src_dev, dest_dev)                                        \
 	.dma_dev = DEVICE_DT_GET(DT_INST_DMAS_CTLR_BY_NAME(index, dir)),                           \
 	.channel = DT_INST_DMAS_CELL_BY_NAME(index, dir, channel),                                 \
 	.dma_cfg =                                                                                 \
@@ -1286,15 +1287,15 @@ static void spi_et171_irq_handler(void *arg)
 	.dst_addr_increment =                                                                      \
 		EGIS_DMA_CONFIG_##dest_dev##_ADDR_INC(DMA_CHANNEL_CONFIG(index, dir))
 
-#define SPI_DMA_CHANNEL(id, dir, DIR, src, dest)				\
+#define SPI_DMA_CHANNEL(id, dir, src, dest)					\
 	.dma_##dir = {								\
 		COND_CODE_1(DT_INST_DMAS_HAS_NAME(id, dir),			\
-			(SPI_DMA_CHANNEL_INIT(id, dir, DIR, src, dest)),	\
+			(SPI_DMA_CHANNEL_INIT(id, dir, src, dest)),		\
 			(NULL))							\
 		},
 
 #else
-#define SPI_DMA_CHANNEL(id, dir, DIR, src, dest)
+#define SPI_DMA_CHANNEL(id, dir, src, dest)
 #endif
 
 #define SPI_BUSY_INIT .busy = false,
@@ -1310,8 +1311,8 @@ static void spi_et171_irq_handler(void *arg)
 		SPI_CONTEXT_INIT_LOCK(spi_et171_dev_data_##n, ctx),                                \
 		SPI_CONTEXT_INIT_SYNC(spi_et171_dev_data_##n, ctx),                                \
 		SPI_CONTEXT_CS_GPIOS_INITIALIZE(DT_DRV_INST(n), ctx)                               \
-			SPI_BUSY_INIT SPI_DMA_CHANNEL(n, rx, RX, PERIPHERAL, MEMORY)               \
-				SPI_DMA_CHANNEL(n, tx, TX, MEMORY, PERIPHERAL)};                   \
+			SPI_BUSY_INIT SPI_DMA_CHANNEL(n, rx, PERIPHERAL, MEMORY)                   \
+				SPI_DMA_CHANNEL(n, tx, MEMORY, PERIPHERAL)};                       \
 	static void spi_et171_cfg_##n(void);                                                       \
 	static struct spi_et171_cfg spi_et171_dev_cfg_##n = {                                      \
 		.cfg_func = spi_et171_cfg_##n,                                                     \

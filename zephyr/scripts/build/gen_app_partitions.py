@@ -198,7 +198,7 @@ class LDScriptTemlate:
     """
 
     library_data_template = """
-            \"*{lib}:*\"(.data .data.* .sdata .sdata.*)
+            {lib_pattern}(.data .data.* .sdata .sdata.*)
     """
 
     bss_template = """
@@ -207,7 +207,7 @@ class LDScriptTemlate:
     """
 
     library_bss_template = """
-            \"*{lib}:*\"(.bss .bss.* .sbss .sbss.* COMMON COMMON.*)
+            {lib_pattern}(.bss .bss.* .sbss .sbss.* COMMON COMMON.*)
     """
 
     footer_template = """
@@ -459,6 +459,14 @@ def generate_final(linker_file, partitions, lnkr_sect=""):
     generate_final_linker(template, linker_file, partitions, lnkr_sect)
 
 
+def library_pattern(library):
+    """Keep wildcard matching active unless the name needs script quoting."""
+    pattern = f"*{library}:*"
+    if re.fullmatch(r"[-A-Za-z0-9_./+*?\[\]]+", library):
+        return pattern
+    return f'"{pattern}"'
+
+
 def generate_final_linker(template, linker_file, partitions, lnkr_sect):
     string = ""
     props = {'section': lnkr_sect, 'SECTION': lnkr_sect.upper()}
@@ -473,12 +481,14 @@ def generate_final_linker(template, linker_file, partitions, lnkr_sect):
                 for lib in item[LIB]:
                     lib_props = part_props
                     lib_props["lib"] = lib
+                    lib_props["lib_pattern"] = library_pattern(lib)
                     string += template.library_data_template.format(**lib_props)
             string += template.bss_template.format(**part_props)
             if LIB in item:
                 for lib in item[LIB]:
                     lib_props = part_props
                     lib_props["lib"] = lib
+                    lib_props["lib_pattern"] = library_pattern(lib)
                     string += template.library_bss_template.format(**lib_props)
             string += template.footer_template.format(**part_props)
             size_string += template.size_cal_string.format(**part_props)
@@ -521,15 +531,6 @@ def parse_args():
         metavar=("LIBRARY", "PARTITION"),
         help="Include globals for a library or object filename into a designated partition",
     )
-    parser.add_argument("--pinoutput", required=False, help="Output ld file for pinned sections")
-    parser.add_argument(
-        "--pinpartitions",
-        action="store",
-        required=False,
-        default="",
-        help="Comma separated names of partitions to be pinned in physical memory",
-    )
-
     args, _ = parser.parse_known_args()
 
 
@@ -555,24 +556,10 @@ def main():
         else:
             partitions[ptn][LIB].append(lib)
 
-    if args.pinoutput:
-        pin_part_names = args.pinpartitions.split(',')
-
-        generic_partitions = {
-            key: value for key, value in partitions.items() if key not in pin_part_names
-        }
-        pinned_partitions = {
-            key: value for key, value in partitions.items() if key in pin_part_names
-        }
-    else:
-        generic_partitions = partitions
-
     # Sample partitions.items() list before sorting:
     #   [ ('part1', {'size': 64}), ('part3', {'size': 64}, ...
     #     ('part0', {'size': 334}) ]
-    decreasing_tuples = sorted(
-        generic_partitions.items(), key=lambda x: (x[1][SZ], x[0]), reverse=True
-    )
+    decreasing_tuples = sorted(partitions.items(), key=lambda x: (x[1][SZ], x[0]), reverse=True)
 
     partsorted = OrderedDict(decreasing_tuples)
 
@@ -582,19 +569,6 @@ def main():
         print("Partitions retrieved:")
         for key in partsorted:
             print(f"    {key}: size {partsorted[key][SZ]}: {partsorted[key][SRC]}")
-
-    if args.pinoutput:
-        decreasing_tuples = sorted(
-            pinned_partitions.items(), key=lambda x: (x[1][SZ], x[0]), reverse=True
-        )
-
-        partsorted = OrderedDict(decreasing_tuples)
-
-        generate_final(args.pinoutput, partsorted, lnkr_sect="_pinned")
-        if args.verbose:
-            print("Pinned partitions retrieved:")
-            for key in partsorted:
-                print(f"    {key}: size {partsorted[key][SZ]}: {partsorted[key][SRC]}")
 
 
 if __name__ == '__main__':

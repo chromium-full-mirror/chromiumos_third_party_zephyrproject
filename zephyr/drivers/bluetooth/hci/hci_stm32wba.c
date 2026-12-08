@@ -9,6 +9,7 @@
 
 #include <zephyr/init.h>
 #include <zephyr/sys/util.h>
+#include <zephyr/bluetooth/buf.h>
 #include <zephyr/bluetooth/hci.h>
 #include <zephyr/drivers/bluetooth.h>
 #include <zephyr/bluetooth/addr.h>
@@ -16,10 +17,10 @@
 #include <zephyr/pm/policy.h>
 #include <zephyr/pm/device.h>
 #include <zephyr/pm/pm.h>
-#ifdef CONFIG_PM_DEVICE
+#include <soc.h>
 #include "linklayer_plat.h"
-#endif /* CONFIG_PM_DEVICE */
 #include <linklayer_plat_local.h>
+#include <hci_if.h>
 
 #include <zephyr/sys/byteorder.h>
 
@@ -34,124 +35,34 @@ LOG_MODULE_REGISTER(hci_wba);
 
 #define DT_DRV_COMPAT st_hci_stm32wba
 
-struct hci_data {
-	bt_hci_recv_t recv;
-};
+/* Serializes the accesses to the controller. It is a mutex, and not a
+ * semaphore, because the controller can indicate an event from within
+ * BleStack_Request(), i.e. from the thread that is already holding it.
+ */
+static K_MUTEX_DEFINE(hci_lock);
 
-static K_SEM_DEFINE(hci_sem, 1, 1);
-
-#define BLE_CTRLR_STACK_BUFFER_SIZE 300
-
-#define MBLOCK_COUNT	(BLE_MBLOCKS_CALC(PREP_WRITE_LIST_SIZE, \
-					  CFG_BLE_ATT_MTU_MAX, \
-					  CFG_BLE_NUM_LINK) \
-			 + CFG_BLE_MBLOCK_COUNT_MARGIN)
-
-#define BLE_DYN_ALLOC_SIZE \
-	(BLE_TOTAL_BUFFER_SIZE(CFG_BLE_NUM_LINK, \
-			       MBLOCK_COUNT, \
-			       (CFG_BLE_EATT_BEARER_PER_LINK * CFG_BLE_NUM_LINK)))
-
-/* GATT buffer size (in bytes)*/
-#define BLE_GATT_BUF_SIZE \
-	BLE_TOTAL_BUFFER_SIZE_GATT(CFG_BLE_NUM_GATT_ATTRIBUTES, \
-				   CFG_BLE_NUM_GATT_SERVICES, \
-				   CFG_BLE_ATT_VALUE_ARRAY_SIZE)
-
-#define DIVC(x, y)         (((x)+(y)-1)/(y))
-
-#if defined(CONFIG_BT_HCI_SETUP)
 /* Bluetooth LE public STM32WBA default device address (if udn not available) */
 static bt_addr_t bd_addr_dflt = {{0x65, 0x43, 0x21, 0x1E, 0x08, 0x00}};
 
 #define ACI_HAL_WRITE_CONFIG_DATA	   BT_OP(BT_OGF_VS, 0xFC0C)
 #define HCI_CONFIG_DATA_PUBADDR_OFFSET	   0
 static bt_addr_t bd_addr_udn;
-struct aci_set_ble_addr {
-	uint8_t config_offset;
-	uint8_t length;
-	uint8_t value[6];
-} __packed;
-#endif /* CONFIG_BT_HCI_SETUP */
 
-#ifdef CONFIG_PM_DEVICE
-/* Proprietary command to enable notification of radio events */
-#define ACI_HAL_WRITE_SET_RADIO_ACTIVITY_MASK BT_OP(BT_OGF_VS, 0xFC18)
-#define RADIO_ACTIVITY_MASK_ALL               (0x7FFF)
-#define ACI_HAL_END_OF_RADIO_ACTIVITY_EVENT   (0x0004)
+/* ACI Reset command */
+#define ACI_RESET                             0xFF00
 
-struct aci_set_radio_activity_mask_params {
-	uint16_t Radio_Activity_Mask;
+struct aci_reset {
+	uint8_t mode;
+	uint32_t options;
 } __packed;
 
-struct bt_hci_end_radio_activity_evt {
-	uint8_t evt_code;
-	uint8_t len;
-	uint16_t vs_code;
-	uint8_t last_state;
-	uint8_t next_state;
-	uint32_t next_state_sys_time;
-	uint8_t last_state_slot;
-	uint8_t next_state_slot;
-} __packed;
-#endif /* CONFIG_PM_DEVICE */
+/* Bluetooth driver state */
+#define BT_HCI_STATE_DEINIT                   0
+#define BT_HCI_STATE_OPENED                   1
+#define BT_HCI_STATE_CLOSED                   2
 
-static uint32_t __noinit buffer[DIVC(BLE_DYN_ALLOC_SIZE, 4)];
-static uint32_t __noinit gatt_buffer[DIVC(BLE_GATT_BUF_SIZE, 4)];
-
+static uint8_t bt_hci_state = BT_HCI_STATE_DEINIT;
 extern uint8_t ll_state_busy;
-
-#ifdef CONFIG_PM_DEVICE
-static int bt_hci_stm32wba_set_radio_activity_mask(void)
-{
-	struct net_buf *buf;
-	struct aci_set_radio_activity_mask_params *params;
-	int err;
-
-	buf = bt_hci_cmd_alloc(K_FOREVER);
-	if (!buf) {
-		return -ENOBUFS;
-	}
-
-	params = net_buf_add(buf, sizeof(*params));
-	params->Radio_Activity_Mask = RADIO_ACTIVITY_MASK_ALL;
-
-	err = bt_hci_cmd_send_sync(ACI_HAL_WRITE_SET_RADIO_ACTIVITY_MASK, buf, NULL);
-
-	return err;
-}
-
-void register_radio_event(void)
-{
-	int64_t value_ticks;
-	static struct pm_policy_event radio_evt;
-	static bool first_event = true;
-	uint32_t cmd_status;
-	/* Flag indicating that no radio events have been scheduled */
-	uint32_t next_radio_event_us = 0;
-
-	/* Getting next radio event time if any */
-	cmd_status = ll_intf_le_get_remaining_time_for_next_event(&next_radio_event_us);
-	UNUSED(cmd_status);
-	__ASSERT(cmd_status, "Unable to retrieve next radio event");
-
-	if (next_radio_event_us == LL_DP_SLP_NO_WAKEUP) {
-		/* No next radio event scheduled */
-		if (!first_event) {
-			first_event = true;
-			pm_policy_event_unregister(&radio_evt);
-		}
-	} else {
-		value_ticks = k_us_to_ticks_floor64(next_radio_event_us) + k_uptime_ticks();
-		if (first_event) {
-			pm_policy_event_register(&radio_evt, value_ticks);
-			first_event = false;
-		} else {
-			pm_policy_event_update(&radio_evt, value_ticks);
-		}
-	}
-}
-#endif /* CONFIG_PM_DEVICE */
 
 static bool is_hci_event_discardable(const uint8_t *evt_data)
 {
@@ -178,16 +89,21 @@ static bool is_hci_event_discardable(const uint8_t *evt_data)
 	}
 }
 
-static struct net_buf *treat_evt(const uint8_t *data, size_t len)
+/* Returns 0 on success.
+ * *buf_out is NULL if a discardable event was dropped.
+ */
+static int treat_evt(const uint8_t *data, size_t len, struct net_buf **buf_out)
 {
 	bool discardable;
 	struct bt_hci_evt_hdr hdr;
 	struct net_buf *buf;
 	size_t buf_tailroom;
 
+	*buf_out = NULL;
+
 	if (len < sizeof(hdr)) {
 		LOG_ERR("Not enough data for event header");
-		return NULL;
+		return -EBADMSG;
 	}
 
 	discardable = is_hci_event_discardable(data);
@@ -199,7 +115,7 @@ static struct net_buf *treat_evt(const uint8_t *data, size_t len)
 	if (len != hdr.len) {
 		LOG_ERR("Event payload length is not correct.\n");
 		LOG_ERR("len: %d, hdr.len: %d\n", len, hdr.len);
-		return NULL;
+		return -EBADMSG;
 	}
 	LOG_DBG("len %u", hdr.len);
 
@@ -207,12 +123,12 @@ static struct net_buf *treat_evt(const uint8_t *data, size_t len)
 	if (!buf) {
 		if (discardable) {
 			LOG_DBG("Discardable buffer pool full, ignoring event");
+			/* Message discarded: no error reported */
+			return 0;
 		} else {
 			LOG_ERR("No available event buffers!");
-
+			return -ENOMEM;
 		}
-		__ASSERT_NO_MSG(buf);
-		return buf;
 	}
 
 	net_buf_add_mem(buf, &hdr, sizeof(hdr));
@@ -221,24 +137,27 @@ static struct net_buf *treat_evt(const uint8_t *data, size_t len)
 	if (buf_tailroom < len) {
 		LOG_ERR("Not enough space in buffer %zu/%zu", len, buf_tailroom);
 		net_buf_unref(buf);
-		return NULL;
+		return -EMSGSIZE;
 	}
 
 	net_buf_add_mem(buf, data, len);
 
-	return buf;
+	*buf_out = buf;
+	return 0;
 }
 
-static struct net_buf *treat_acl(const uint8_t *data, size_t len,
-				 const uint8_t *ext_data, size_t ext_len)
+static int treat_acl(const uint8_t *data, size_t len, const uint8_t *ext_data,
+		     size_t ext_len, struct net_buf **buf_out)
 {
 	struct bt_hci_acl_hdr hdr;
 	struct net_buf *buf;
 	size_t buf_tailroom;
 
+	*buf_out = NULL;
+
 	if (len < sizeof(hdr)) {
 		LOG_ERR("Not enough data for ACL header");
-		return NULL;
+		return -EBADMSG;
 	}
 
 	buf = bt_buf_get_rx(BT_BUF_ACL_IN, K_NO_WAIT);
@@ -248,39 +167,42 @@ static struct net_buf *treat_acl(const uint8_t *data, size_t len,
 		len -= sizeof(hdr);
 	} else {
 		LOG_ERR("No available ACL buffers!");
-		return NULL;
+		return -ENOMEM;
 	}
 
 	if (ext_len != sys_le16_to_cpu(hdr.len)) {
 		LOG_ERR("ACL payload length is not correct");
 		net_buf_unref(buf);
-		return NULL;
+		return -EBADMSG;
 	}
 
 	net_buf_add_mem(buf, &hdr, sizeof(hdr));
 	buf_tailroom = net_buf_tailroom(buf);
-	if (buf_tailroom < len) {
-		LOG_ERR("Not enough space in buffer %zu/%zu", len, buf_tailroom);
+	if (buf_tailroom < ext_len) {
+		LOG_ERR("Not enough space in buffer %zu/%zu", ext_len, buf_tailroom);
 		net_buf_unref(buf);
-		return NULL;
+		return -EMSGSIZE;
 	}
 
 	LOG_DBG("ext_len %u", ext_len);
 	net_buf_add_mem(buf, ext_data, ext_len);
 
-	return buf;
+	*buf_out = buf;
+	return 0;
 }
 
-static struct net_buf *treat_iso(const uint8_t *data, size_t len,
-				 const uint8_t *ext_data, size_t ext_len)
+static int treat_iso(const uint8_t *data, size_t len, const uint8_t *ext_data,
+		     size_t ext_len, struct net_buf **buf_out)
 {
 	struct bt_hci_iso_hdr hdr;
 	struct net_buf *buf;
 	size_t buf_tailroom;
 
+	*buf_out = NULL;
+
 	if (len < sizeof(hdr)) {
 		LOG_ERR("Not enough data for ISO header");
-		return NULL;
+		return -EBADMSG;
 	}
 
 	buf = bt_buf_get_rx(BT_BUF_ISO_IN, K_NO_WAIT);
@@ -290,35 +212,35 @@ static struct net_buf *treat_iso(const uint8_t *data, size_t len,
 		len -= sizeof(hdr);
 	} else {
 		LOG_ERR("No available ISO buffers!");
-		return NULL;
+		return -ENOMEM;
 	}
 
 	if (ext_len != bt_iso_hdr_len(sys_le16_to_cpu(hdr.len))) {
 		LOG_ERR("ISO payload length is not correct");
 		net_buf_unref(buf);
-		return NULL;
+		return -EBADMSG;
 	}
 
 	net_buf_add_mem(buf, &hdr, sizeof(hdr));
 	buf_tailroom = net_buf_tailroom(buf);
-	if (buf_tailroom < len) {
-		LOG_ERR("Not enough space in buffer %zu/%zu", len, buf_tailroom);
+	if (buf_tailroom < ext_len) {
+		LOG_ERR("Not enough space in buffer %zu/%zu", ext_len, buf_tailroom);
 		net_buf_unref(buf);
-		return NULL;
+		return -EMSGSIZE;
 	}
 
 	LOG_DBG("ext_len %zu", ext_len);
 	net_buf_add_mem(buf, ext_data, ext_len);
 
-	return buf;
+	*buf_out = buf;
+	return 0;
 }
 
 static int receive_data(const struct device *dev, const uint8_t *data, size_t len,
 			const uint8_t *ext_data, size_t ext_len)
 {
-	struct hci_data *hci = dev->data;
 	uint8_t pkt_indicator;
-	struct net_buf *buf;
+	struct net_buf *buf = NULL;
 	int err = 0;
 
 	LOG_HEXDUMP_DBG(data, len, "host packet data:");
@@ -329,46 +251,37 @@ static int receive_data(const struct device *dev, const uint8_t *data, size_t le
 
 	switch (pkt_indicator) {
 	case BT_HCI_H4_EVT:
-#ifdef CONFIG_PM_DEVICE
-		/* Filtering on next radio events */
-		const struct bt_hci_end_radio_activity_evt *evt_pckt =
-			(const struct bt_hci_end_radio_activity_evt *)(data);
-
-		if ((evt_pckt->evt_code == BT_HCI_EVT_VENDOR) &&
-		    (evt_pckt->vs_code == ACI_HAL_END_OF_RADIO_ACTIVITY_EVENT)) {
-			register_radio_event();
-			return err;
-		}
-#endif /* CONFIG_PM_DEVICE */
-		buf = treat_evt(data, len);
+		err = treat_evt(data, len, &buf);
 		break;
 	case BT_HCI_H4_ACL:
-		buf = treat_acl(data, len + 1, ext_data, ext_len);
+		err = treat_acl(data, len + 1, ext_data, ext_len, &buf);
 		break;
 	case BT_HCI_H4_ISO:
 	case BT_HCI_H4_SCO:
-		buf = treat_iso(data, len + 1, ext_data, ext_len);
+		err = treat_iso(data, len + 1, ext_data, ext_len, &buf);
 		break;
 	default:
-		buf = NULL;
+		err = -EINVAL;
 		LOG_ERR("Unknown HCI type %u", pkt_indicator);
 	}
 
-	if (buf) {
-		hci->recv(dev, buf);
-	} else {
-		err = -ENOMEM;
-		ll_state_busy = 1;
+	if (buf != NULL) {
+		bt_hci_recv(dev, buf);
 	}
 
 	return err;
 }
 
+/* This callback returns 1 when an event cannot be processed due to
+ * a lack of memory buffers, and 0 otherwise.
+ * When 1 is returned, the controller holds the event for later
+ * indication.
+ */
 uint8_t BLECB_Indication(const uint8_t *data, uint16_t length,
 			 const uint8_t *ext_data, uint16_t ext_length)
 {
 	const struct device *dev = DEVICE_DT_GET(DT_DRV_INST(0));
-	int ret = 0;
+	__maybe_unused int unlock_err;
 	int err;
 
 	LOG_DBG("length: %d", length);
@@ -376,69 +289,120 @@ uint8_t BLECB_Indication(const uint8_t *data, uint16_t length,
 		LOG_DBG("ext_length: %d", ext_length);
 	}
 
-	k_sem_take(&hci_sem, K_FOREVER);
+	err = k_mutex_lock(&hci_lock, K_FOREVER);
+	if (err != 0) {
+		LOG_ERR("Failed to lock the controller (%d)", err);
+		return 1;
+	}
 
 	err = receive_data(dev, data, (size_t)length,
 			   ext_data, (size_t)ext_length);
 
-	k_sem_give(&hci_sem);
+	if (err == -ENOMEM) {
+		ll_state_busy = 1;
+	}
+
+	unlock_err = k_mutex_unlock(&hci_lock);
+	__ASSERT_NO_MSG(unlock_err == 0);
 
 	HostStack_Process();
 
-	if (err) {
-		ret = 1;
-	}
-
-	return ret;
+	return (err == -ENOMEM);
 }
 
 static int bt_hci_stm32wba_send(const struct device *dev, struct net_buf *buf)
 {
+	/* This buffer is used to store command and response, since BleStack_Request does
+	 * not know the length of the buffer, we need to set it to the maximum length
+	 */
+	uint8_t hci_cmd_buf[MAX(BT_BUF_CMD_TX_SIZE, BT_BUF_EVT_SIZE(255U))];
 	uint16_t event_length;
-	uint8_t tx_buffer[BLE_CTRLR_STACK_BUFFER_SIZE];
+	uint8_t *data;
+	__maybe_unused int unlock_err;
+	int err = 0;
 
-	ARG_UNUSED(dev);
-
-	k_sem_take(&hci_sem, K_FOREVER);
-
-	LOG_DBG("buf %p type %u len %u", buf, buf->data[0], buf->len);
-
-	memcpy(&tx_buffer, buf->data, buf->len);
-
-	event_length = BleStack_Request(tx_buffer);
-	LOG_DBG("event_length: %u", event_length);
-
-	if (event_length) {
-		receive_data(dev, (uint8_t *)&tx_buffer, (size_t)event_length, NULL, 0);
+	err = k_mutex_lock(&hci_lock, K_FOREVER);
+	if (err != 0) {
+		LOG_ERR("Failed to lock the controller (%d)", err);
+		return err;
 	}
 
-	k_sem_give(&hci_sem);
+	if (buf->data[0] == BT_HCI_H4_CMD) {
+		if (buf->len > sizeof(hci_cmd_buf)) {
+			LOG_ERR("HCI command length %zu exceeds buffer size %zu",
+				buf->len, sizeof(hci_cmd_buf));
+			err = -EMSGSIZE;
+			goto done;
+		}
+		memcpy(hci_cmd_buf, buf->data, buf->len);
+		data = hci_cmd_buf;
+	} else {
+		data = buf->data;
+	}
 
-	net_buf_unref(buf);
+	event_length = BleStack_Request(data);
+	LOG_DBG("event_length: %u", event_length);
 
-	return 0;
+	if ((event_length != 0) && (buf->data[0] == BT_HCI_H4_CMD)) {
+		err = receive_data(dev, data, (size_t)event_length, NULL, 0);
+	}
+done:
+	unlock_err = k_mutex_unlock(&hci_lock);
+	__ASSERT_NO_MSG(unlock_err == 0);
+
+	/* Free buffer only if no errors, the caller remains
+	 * responsible for it.
+	 */
+	if (err == 0) {
+		net_buf_unref(buf);
+	}
+
+	return err;
+}
+
+static void stm32wba_set_stack_options(BleStack_init_t *init_params_p)
+{
+	init_params_p->options = 0;
+
+	/* - bit 0:   1: LL only                   0: LL + host */
+	init_params_p->options = BLE_OPTIONS_LL_ONLY;
+
+	/* - bit 1:   1: no service change desc.   0: with service change desc. */
+	/* NA for LL only */
+
+	/* - bit 2:   1: device name Read-Only     0: device name R/W */
+	/* NA for LL only */
+
+	/* - bit 3:   1: extended adv supported    0: extended adv not supported */
+#if defined(CONFIG_BT_EXT_ADV)
+	init_params_p->options |= BLE_OPTIONS_EXTENDED_ADV;
+#endif
+
+	/* - bit 5:   1: Reduced GATT db in NVM    0: Full GATT db in NVM */
+	/* NA for LL only */
+
+	/* - bit 6:   1: GATT caching is used      0: GATT caching is not used */
+	/* NA for LL only */
+
+	/* - bit 7:   1: LE Power Class 1          0: Other LE Power Classes */
+	/* Set to 0: Other LE Power Classes */
+
+	/* - bit 8:   1: appearance Writable       0: appearance Read-Only */
+	/* NA for LL only */
+
+	/* - bit 9:   1: Enhanced ATT supported    0: Enhanced ATT not supported */
+	/* NA for LL only */
 }
 
 static int bt_ble_ctlr_init(void)
 {
 	BleStack_init_t init_params_p = {0};
 
-	init_params_p.numAttrRecord           = CFG_BLE_NUM_GATT_ATTRIBUTES;
-	init_params_p.numAttrServ             = CFG_BLE_NUM_GATT_SERVICES;
-	init_params_p.attrValueArrSize        = CFG_BLE_ATT_VALUE_ARRAY_SIZE;
-	init_params_p.prWriteListSize         = CFG_BLE_ATTR_PREPARE_WRITE_VALUE_SIZE;
-	init_params_p.attMtu                  = CFG_BLE_ATT_MTU_MAX;
-	init_params_p.max_coc_nbr             = CFG_BLE_COC_NBR_MAX;
-	init_params_p.max_coc_mps             = CFG_BLE_COC_MPS_MAX;
-	init_params_p.max_coc_initiator_nbr   = CFG_BLE_COC_INITIATOR_NBR_MAX;
-	init_params_p.numOfLinks              = CFG_BLE_NUM_LINK;
-	init_params_p.mblockCount             = CFG_BLE_MBLOCK_COUNT;
-	init_params_p.bleStartRamAddress      = (uint8_t *)buffer;
-	init_params_p.total_buffer_size       = BLE_DYN_ALLOC_SIZE;
-	init_params_p.bleStartRamAddress_GATT = (uint8_t *)gatt_buffer;
-	init_params_p.total_buffer_size_GATT  = BLE_GATT_BUF_SIZE;
-	init_params_p.options                 = CFG_BLE_OPTIONS;
-	init_params_p.debug                   = 0U;
+	/**
+	 * Set BLE Options, Options_extension, max_adv_set_nbr,
+	 * max_adv_data_len and MaxAddEattBearers according zephyr KConfig
+	 */
+	stm32wba_set_stack_options(&init_params_p);
 
 	if (BleStack_Init(&init_params_p) != BLE_STATUS_SUCCESS) {
 		return -EIO;
@@ -447,27 +411,60 @@ static int bt_ble_ctlr_init(void)
 	return 0;
 }
 
-static int bt_hci_stm32wba_open(const struct device *dev, bt_hci_recv_t recv)
+static int bt_hci_stm32wba_close(const struct device *dev)
 {
-	struct hci_data *data = dev->data;
-	int ret = 0;
+	uint8_t aci_reset_cmd[9];
+	int err;
 
-	link_layer_register_isr(false);
+	ARG_UNUSED(dev);
 
-	ret = bt_ble_ctlr_init();
-	if (ret == 0) {
-		data->recv = recv;
+	aci_reset_cmd[0] = BT_HCI_H4_CMD;
+	aci_reset_cmd[1] = (uint8_t)ACI_RESET;
+	aci_reset_cmd[2] = (uint8_t)(ACI_RESET >> 8);
+	aci_reset_cmd[3] = 5;
+	aci_reset_cmd[4] = 0;
+	aci_reset_cmd[5] = (uint8_t)CFG_BLE_OPTIONS;
+	aci_reset_cmd[6] = (uint8_t)(CFG_BLE_OPTIONS >> 8);
+	aci_reset_cmd[7] = (uint8_t)(CFG_BLE_OPTIONS >> 16);
+	aci_reset_cmd[8] = (uint8_t)(CFG_BLE_OPTIONS >> 24);
+
+	err = k_mutex_lock(&hci_lock, K_FOREVER);
+	if (err != 0) {
+		LOG_ERR("Failed to lock the controller (%d)", err);
+		return err;
 	}
 
-	/* TODO. Enable Flash manager once available */
+	BleStack_Request(aci_reset_cmd);
+
+	err = k_mutex_unlock(&hci_lock);
+	__ASSERT_NO_MSG(err == 0);
+
+	bt_hci_state = BT_HCI_STATE_CLOSED;
+
+#if !defined(CONFIG_IEEE802154_STM32WBA)
+
+	/* No radio event scheduled : inform LL to enter in deep sleep */
+	if (ll_sys_dp_slp_enter() != LL_SYS_OK) {
+		LOG_ERR("Failed to put radio in low-power sleep mode");
+	}
+
+	uint32_t saved_basepri = link_layer_disable_isr();
+
+	/* Disable the clock sources used for the radio */
+	LINKLAYER_PLAT_AclkCtrl(0);
+
+	__HAL_RCC_RADIO_CLK_DISABLE();
+
+	__HAL_RCC_RADIO_CLK_SLEEP_DISABLE();
+
 	if (IS_ENABLED(CONFIG_FLASH)) {
-		FD_SetStatus(FD_FLASHACCESS_RFTS_BYPASS, LL_FLASH_DISABLE);
+		FD_SetStatus(FD_FLASHACCESS_RFTS_BYPASS, LL_FLASH_ENABLE);
 	}
+	__set_BASEPRI(saved_basepri);
+#endif
 
-	return ret;
+	return 0;
 }
-
-#if defined(CONFIG_BT_HCI_SETUP)
 
 bt_addr_t *bt_get_ble_addr(void)
 {
@@ -510,88 +507,121 @@ bt_addr_t *bt_get_ble_addr(void)
 	return bd_addr;
 }
 
-static int bt_hci_stm32wba_setup(const struct device *dev,
-				 const struct bt_hci_setup_params *params)
+static int bt_hci_stm32wba_set_public_addr(const struct device *dev)
 {
-	bt_addr_t *uid_addr;
-	struct aci_set_ble_addr *param;
-	struct net_buf *buf;
+	const bt_addr_t *addr = BT_ADDR_ANY;
+	uint8_t aci_set_ble_addr_cmd[12];
+	uint16_t event_length;
 	int err;
 
-	uid_addr = bt_get_ble_addr();
-	if (!uid_addr) {
-		return -ENOMSG;
+	if (IS_ENABLED(CONFIG_BT_HCI_SET_PUBLIC_ADDR)) {
+		addr = bt_hci_get_public_addr(dev);
 	}
 
-	buf = bt_hci_cmd_alloc(K_FOREVER);
-	if (!buf) {
-		return -ENOBUFS;
+	/* Without a public address to set, use the one derived from the UID */
+	if (bt_addr_eq(addr, BT_ADDR_ANY)) {
+		addr = bt_get_ble_addr();
+		if (addr == NULL) {
+			return -ENOMSG;
+		}
 	}
 
-	param = net_buf_add(buf, sizeof(*param));
-	param->config_offset = HCI_CONFIG_DATA_PUBADDR_OFFSET;
-	param->length = 6;
+	aci_set_ble_addr_cmd[0] = BT_HCI_H4_CMD;
+	aci_set_ble_addr_cmd[1] = (uint8_t)ACI_HAL_WRITE_CONFIG_DATA;
+	aci_set_ble_addr_cmd[2] = (uint8_t)(ACI_HAL_WRITE_CONFIG_DATA >> 8);
+	aci_set_ble_addr_cmd[3] = 8;
+	aci_set_ble_addr_cmd[4] = HCI_CONFIG_DATA_PUBADDR_OFFSET;
+	aci_set_ble_addr_cmd[5] = 6;
 
-	if (bt_addr_eq(&params->public_addr, BT_ADDR_ANY)) {
-		bt_addr_copy((bt_addr_t *)param->value, uid_addr);
+	(void)memcpy(&aci_set_ble_addr_cmd[6], addr->val, sizeof(addr->val));
+
+	err = k_mutex_lock(&hci_lock, K_FOREVER);
+	if (err != 0) {
+		LOG_ERR("Failed to lock the controller (%d)", err);
+		return err;
+	}
+
+	event_length = BleStack_Request(aci_set_ble_addr_cmd);
+
+	err = k_mutex_unlock(&hci_lock);
+	__ASSERT_NO_MSG(err == 0);
+
+	if (event_length) {
+		/* Get the return status from the event */
+		uint8_t evt_status;
+
+		evt_status = aci_set_ble_addr_cmd[6];
+		if (evt_status != 0) {
+			LOG_ERR("Failed to set BLE address, status: 0x%02X", evt_status);
+			return -EIO;
+		}
 	} else {
-		bt_addr_copy((bt_addr_t *)param->value, &(params->public_addr));
+		LOG_ERR("No response received for setting BLE address");
+		return -EIO;
 	}
 
-	err = bt_hci_cmd_send_sync(ACI_HAL_WRITE_CONFIG_DATA, buf, NULL);
-	if (err) {
-		return err;
-	}
-
-#ifdef CONFIG_PM_DEVICE
-	err = bt_hci_stm32wba_set_radio_activity_mask();
-	if (err) {
-		return err;
-	}
-#endif /* CONFIG_PM_DEVICE */
-
-	return err;
+	return 0;
 }
-#endif /* CONFIG_BT_HCI_SETUP */
+
+static int bt_hci_stm32wba_open(const struct device *dev)
+{
+	int ret = 0;
+	/* Initialization of the thread dedicated to BLE Host Controller IP */
+	stm32wba_ble_ctlr_thread_init();
+
+	/* Initialization of the thread dedicated to Link Layer Controller IP */
+	stm32wba_ll_ctlr_thread_init();
+
+	if (bt_hci_state == BT_HCI_STATE_CLOSED) {
+#if !defined(CONFIG_IEEE802154_STM32WBA)
+		LINKLAYER_PLAT_ClockInit();
+#endif
+	}
+
+	link_layer_register_isr();
+
+	ret = bt_ble_ctlr_init();
+
+	/* TODO. Enable Flash manager once available */
+	if (IS_ENABLED(CONFIG_FLASH)) {
+		FD_SetStatus(FD_FLASHACCESS_RFTS_BYPASS, LL_FLASH_DISABLE);
+	}
+
+	if (ret != 0) {
+		return ret;
+	}
+
+	bt_hci_state = BT_HCI_STATE_OPENED;
+
+	ret = bt_hci_stm32wba_set_public_addr(dev);
+	if (ret != 0) {
+		/* A failed open() is not followed by close() */
+		(void)bt_hci_stm32wba_close(dev);
+	}
+
+	return ret;
+}
 
 #ifdef CONFIG_PM_DEVICE
 static int radio_pm_action(const struct device *dev, enum pm_device_action action)
 {
+	const struct device *const clk = DEVICE_DT_GET(STM32_CLOCK_CONTROL_NODE);
+	static const struct stm32_pclken radio_clk[] =
+		STM32_DT_CLOCKS(DT_PARENT(DT_DRV_INST(0)));
 	switch (action) {
 	case PM_DEVICE_ACTION_RESUME:
-		LL_AHB5_GRP1_EnableClock(LL_AHB5_GRP1_PERIPH_RADIO);
-#if defined(CONFIG_PM_S2RAM)
-		if (LL_PWR_IsActiveFlag_SB() == 1U) {
-			/* Put the radio in active state */
-			link_layer_register_isr(true);
+		if (clock_control_on(clk, (clock_control_subsys_t) &radio_clk[0]) != 0) {
+			LOG_ERR("clock op failed");
+			return -EIO;
 		}
+#if defined(CONFIG_PM_S2RAM)
+		stm32wba_radio_pm_resume();
 #endif /* CONFIG_PM_S2RAM */
 		LINKLAYER_PLAT_NotifyWFIExit();
-		ll_sys_dp_slp_exit();
 		break;
 	case PM_DEVICE_ACTION_SUSPEND:
 #if defined(CONFIG_PM_S2RAM)
-		uint32_t radio_remaining_time = 0;
-		enum pm_state state = pm_state_next_get(_current_cpu->id)->state;
-
-		if (state == PM_STATE_SUSPEND_TO_RAM) {
-			/* Checking next radio schedulet event */
-			uint32_t cmd_status =
-				ll_intf_le_get_remaining_time_for_next_event(&radio_remaining_time);
-			UNUSED(cmd_status);
-			__ASSERT(cmd_status, "Unable to retrieve next radio event");
-
-			if (radio_remaining_time == LL_DP_SLP_NO_WAKEUP) {
-				/* No radio event scheduled */
-				(void)ll_sys_dp_slp_enter(LL_DP_SLP_NO_WAKEUP);
-			} else if (radio_remaining_time > CFG_LPM_STDBY_WAKEUP_TIME) {
-				/* No event in a "near" future */
-				(void)ll_sys_dp_slp_enter(radio_remaining_time -
-							  CFG_LPM_STDBY_WAKEUP_TIME);
-			} else {
-				register_radio_event();
-			}
-		}
+		stm32wba_radio_pm_suspend();
 #endif /* CONFIG_PM_S2RAM */
 		LINKLAYER_PLAT_NotifyWFIEnter();
 		break;
@@ -604,18 +634,19 @@ static int radio_pm_action(const struct device *dev, enum pm_device_action actio
 #endif /* CONFIG_PM_DEVICE */
 
 static DEVICE_API(bt_hci, drv) = {
-#if defined(CONFIG_BT_HCI_SETUP)
-	.setup          = bt_hci_stm32wba_setup,
-#endif /* CONFIG_BT_HCI_SETUP */
 	.open           = bt_hci_stm32wba_open,
 	.send           = bt_hci_stm32wba_send,
+	.close          = bt_hci_stm32wba_close,
 };
 
 #define HCI_DEVICE_INIT(inst) \
-	static struct hci_data hci_data_##inst = {}; \
+	static struct bt_hci_driver_data hci_data_##inst = {}; \
+	static const struct bt_hci_driver_config hci_config_##inst = \
+		BT_DT_HCI_DRIVER_CONFIG_INST_GET(inst); \
 	PM_DEVICE_DT_INST_DEFINE(inst, radio_pm_action); \
-	DEVICE_DT_INST_DEFINE(inst, NULL, PM_DEVICE_DT_INST_GET(inst), &hci_data_##inst, NULL, \
-			      POST_KERNEL, CONFIG_KERNEL_INIT_PRIORITY_DEVICE, &drv);
+	DEVICE_DT_INST_DEFINE(inst, NULL, PM_DEVICE_DT_INST_GET(inst), &hci_data_##inst, \
+			      &hci_config_##inst, POST_KERNEL, CONFIG_KERNEL_INIT_PRIORITY_DEVICE, \
+			      &drv);
 
 /* Only one instance supported */
 HCI_DEVICE_INIT(0)

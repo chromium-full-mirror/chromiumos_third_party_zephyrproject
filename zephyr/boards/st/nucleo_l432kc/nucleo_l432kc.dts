@@ -10,8 +10,8 @@
 #include "arduino_nano_connector.dtsi"
 
 / {
-	model = "STMicroelectronics STM32L432KC-NUCLEO board";
 	compatible = "st,stm32l432kc-nucleo";
+	model = "STMicroelectronics STM32L432KC-NUCLEO board";
 
 	chosen {
 		zephyr,console = &usart2;
@@ -84,6 +84,8 @@
 &i2c1 {
 	pinctrl-0 = <&i2c1_scl_pb6 &i2c1_sda_pb7>;
 	pinctrl-names = "default";
+	scl-gpios = <&gpiob 6 GPIO_ACTIVE_HIGH>;
+	sda-gpios = <&gpiob 7 GPIO_ACTIVE_HIGH>;
 	clock-frequency = <I2C_BITRATE_FAST>;
 	status = "okay";
 };
@@ -92,9 +94,9 @@
 	status = "okay";
 
 	pwm2: pwm {
-		status = "okay";
 		pinctrl-0 = <&tim2_ch1_pa0>;
 		pinctrl-names = "default";
+		status = "okay";
 	};
 };
 
@@ -112,7 +114,7 @@
 
 &flash0 {
 	partitions {
-		compatible = "fixed-partitions";
+		ranges;
 		#address-cells = <1>;
 		#size-cells = <1>;
 
@@ -120,8 +122,9 @@
 		 * Reserve the final 16 KiB for file system partition
 		 */
 		storage_partition: partition@3c000 {
-			label = "storage";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x0003c000 DT_SIZE_K(16)>;
+			label = "storage";
 		};
 	};
 };

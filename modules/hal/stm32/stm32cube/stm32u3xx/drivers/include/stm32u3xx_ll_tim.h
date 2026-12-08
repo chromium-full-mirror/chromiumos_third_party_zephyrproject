@@ -159,7 +159,7 @@ static const uint8_t SHIFT_TAB_OISx[] =
   */
 
 #define OCREF_CLEAR_SELECT_POS (28U)
-#define OCREF_CLEAR_SELECT_MSK (0x1U << OCREF_CLEAR_SELECT_POS)                /*!< 0x10000000 */
+#define OCREF_CLEAR_SELECT_MSK (0x1UL << OCREF_CLEAR_SELECT_POS)               /*!< 0x10000000 */
 /**
   * @}
   */
@@ -1063,6 +1063,7 @@ typedef struct
 #define LL_TIM_TIM2_ETRSOURCE_TIM3_ETR      TIM_AF1_ETRSEL_3                                            /*!< TIM2_ETR is connected to TIM3 ETR */
 #define LL_TIM_TIM2_ETRSOURCE_TIM4_ETR      (TIM_AF1_ETRSEL_3 | TIM_AF1_ETRSEL_0)                       /*!< TIM2_ETR is connected to TIM4 ETR */
 #define LL_TIM_TIM2_ETRSOURCE_LSE           (TIM_AF1_ETRSEL_3 | TIM_AF1_ETRSEL_1 | TIM_AF1_ETRSEL_0)    /*!< TIM2_ETR is connected to LSE */
+#define LL_TIM_TIM2_ETRSOURCE_USBFS_SOF     (TIM_AF1_ETRSEL_3 | TIM_AF1_ETRSEL_2 | TIM_AF1_ETRSEL_0)    /*!< TIM2_ETR is connected to USB_SOF */
 /**
   * @}
   */
@@ -1092,13 +1093,14 @@ typedef struct
 #define LL_TIM_TIM4_ETRSOURCE_COMP2         TIM_AF1_ETRSEL_1                                            /*!< TIM4_ETR is connected to COMP2 OUT */
 #define LL_TIM_TIM4_ETRSOURCE_MSIK          (TIM_AF1_ETRSEL_1 | TIM_AF1_ETRSEL_0)                       /*!< TIM4_ETR is connected to MSIK */
 #define LL_TIM_TIM4_ETRSOURCE_HSI           TIM_AF1_ETRSEL_2                                            /*!< TIM4_ETR is connected to HSI */
+#define LL_TIM_TIM4_ETRSOURCE_MSIS          (TIM_AF1_ETRSEL_2 | TIM_AF1_ETRSEL_0)                       /*!< TIM4_ETR is connected to MSIS */
 #define LL_TIM_TIM4_ETRSOURCE_TIM3_ETR      TIM_AF1_ETRSEL_3                                            /*!< TIM4_ETR is connected to TIM3 ETR */
 /**
   * @}
   */
 
 #if defined(TIM8)
-/** @defgroup TIM_LL_EC_TIM8_ETRSOURCE External Trigger Source TIM2
+/** @defgroup TIM_LL_EC_TIM8_ETRSOURCE External Trigger Source TIM8
   * @{
   */
 #define LL_TIM_TIM8_ETRSOURCE_GPIO          0x00000000UL                                                /*!< TIM8_ETR is connected to I/O */
@@ -1215,8 +1217,11 @@ typedef struct
 #define LL_TIM_BKIN_SOURCE_BKCOMP1             TIM_AF1_BKCMP1E    /*!< internal signal: COMP1 output */
 #define LL_TIM_BKIN_SOURCE_BKCOMP2             TIM_AF1_BKCMP2E    /*!< internal signal: COMP2 output */
 #if defined(HSP1)
-#define LL_TIM_BKIN_SOURCE_BKCOMP3             TIM_AF1_BKCMP3E    /*!< internal signal: HSP Break output 0 */
-#define LL_TIM_BKIN_SOURCE_BKCOMP4             TIM_AF1_BKCMP4E    /*!< internal signal: HSP Break output 1 */
+#define LL_TIM_BKIN_SOURCE_HSP1_BRK_OUT0       TIM_AF1_BKCMP3E    /*!< internal signal: HSP1_BRK_OUT0 */
+#define LL_TIM_BKIN_SOURCE_HSP1_BRK_OUT1       TIM_AF1_BKCMP4E    /*!< internal signal: HSP1_BRK_OUT1 */
+#define LL_TIM_BKIN_SOURCE_HSP1_BRK_OUT2       TIM_AF1_BKCMP3E    /*!< internal signal: HSP1_BRK_OUT2 */
+#define LL_TIM_BKIN_SOURCE_HSP1_BRK_OUT3       TIM_AF1_BKCMP4E    /*!< internal signal: HSP1_BRK_OUT3 */
+
 #endif /*  HSP1 */
 /**
   * @}
@@ -1487,8 +1492,8 @@ typedef struct
 #define LL_TIM_TIM16_TI1_RMP_RTC               TIM_TISEL_TI1SEL_2                                             /*!< TIM16 TI1 is connected to RTC */
 #define LL_TIM_TIM16_TI1_RMP_LSE               (TIM_TISEL_TI1SEL_2 | TIM_TISEL_TI1SEL_0)                      /*!< TIM16 TI1 is connected to LSE */
 #define LL_TIM_TIM16_TI1_RMP_LSI               (TIM_TISEL_TI1SEL_2 | TIM_TISEL_TI1SEL_1)                      /*!< TIM16 TI1 is connected to LSI */
-#define LL_TIM_TIM16_TI1_RMP_MSI_1024          (TIM_TISEL_TI1SEL_2 | TIM_TISEL_TI1SEL_1 | TIM_TISEL_TI1SEL_0) /*!< TIM16 TI1 is connected to MSI/1024 */
-#define LL_TIM_TIM16_TI1_RMP_MSI_4             TIM_TISEL_TI1SEL_3                                             /*!< TIM16 TI1 is connected to MSI/4 */
+#define LL_TIM_TIM16_TI1_RMP_MSIS_1024         (TIM_TISEL_TI1SEL_2 | TIM_TISEL_TI1SEL_1 | TIM_TISEL_TI1SEL_0) /*!< TIM16 TI1 is connected to MSIS/1024 */
+#define LL_TIM_TIM16_TI1_RMP_MSIS_4            TIM_TISEL_TI1SEL_3                                             /*!< TIM16 TI1 is connected to MSIS/4 */
 #define LL_TIM_TIM16_TI1_RMP_HSI_256           (TIM_TISEL_TI1SEL_3 | TIM_TISEL_TI1SEL_0)                      /*!< TIM16 TI1 is connected to HSI/2564 */
 #define LL_TIM_TIM16_TI1_RMP_I3C1_IBIACK       (TIM_TISEL_TI1SEL_3 | TIM_TISEL_TI1SEL_1)                      /*!< TIM16 TI1 is connected to I3C1 IBIACK */
 /**
@@ -1504,8 +1509,8 @@ typedef struct
 #define LL_TIM_TIM17_TI1_RMP_RTC               TIM_TISEL_TI1SEL_2                                             /*!< TIM17 TI1 is connected to RTC */
 #define LL_TIM_TIM17_TI1_RMP_LSE               (TIM_TISEL_TI1SEL_2 | TIM_TISEL_TI1SEL_0)                      /*!< TIM17 TI1 is connected to LSE */
 #define LL_TIM_TIM17_TI1_RMP_LSI               (TIM_TISEL_TI1SEL_2 | TIM_TISEL_TI1SEL_1)                      /*!< TIM17 TI1 is connected to LSI */
-#define LL_TIM_TIM17_TI1_RMP_MSI_1024          (TIM_TISEL_TI1SEL_2 | TIM_TISEL_TI1SEL_1 | TIM_TISEL_TI1SEL_0) /*!< TIM17 TI1 is connected to MSI/1024 */
-#define LL_TIM_TIM17_TI1_RMP_MSI_4             TIM_TISEL_TI1SEL_3                                             /*!< TIM17 TI1 is connected to MSI/4 */
+#define LL_TIM_TIM17_TI1_RMP_MSIS_1024         (TIM_TISEL_TI1SEL_2 | TIM_TISEL_TI1SEL_1 | TIM_TISEL_TI1SEL_0) /*!< TIM17 TI1 is connected to MSIS/1024 */
+#define LL_TIM_TIM17_TI1_RMP_MSIS_4            TIM_TISEL_TI1SEL_3                                             /*!< TIM17 TI1 is connected to MSIS/4 */
 #define LL_TIM_TIM17_TI1_RMP_HSI_256           (TIM_TISEL_TI1SEL_3 | TIM_TISEL_TI1SEL_0)                      /*!< TIM17 TI1 is connected to HSI/2564 */
 #define LL_TIM_TIM17_TI1_RMP_I3C2_IBIACK       (TIM_TISEL_TI1SEL_3 | TIM_TISEL_TI1SEL_1)                      /*!< TIM17 TI1 is connected to I3C2 IBIACK */
 /**
@@ -3953,6 +3958,7 @@ __STATIC_INLINE void LL_TIM_ConfigETR(TIM_TypeDef *TIMx, uint32_t ETRPolarity, u
   *            @arg @ref LL_TIM_TIM2_ETRSOURCE_TIM3_ETR
   *            @arg @ref LL_TIM_TIM2_ETRSOURCE_TIM4_ETR
   *            @arg @ref LL_TIM_TIM2_ETRSOURCE_LSE
+  *            @arg @ref LL_TIM_TIM2_ETRSOURCE_USBFS_SOF
   *
   *         TIM3: any combination of ETR_RMP where
   *
@@ -3974,6 +3980,7 @@ __STATIC_INLINE void LL_TIM_ConfigETR(TIM_TypeDef *TIMx, uint32_t ETRPolarity, u
   *            @arg @ref LL_TIM_TIM4_ETRSOURCE_COMP2
   *            @arg @ref LL_TIM_TIM4_ETRSOURCE_MSIK
   *            @arg @ref LL_TIM_TIM4_ETRSOURCE_HSI
+  *            @arg @ref LL_TIM_TIM4_ETRSOURCE_MSIS
   *            @arg @ref LL_TIM_TIM4_ETRSOURCE_TIM3_ETR
   *
   *         TIM8: any combination of ETR_RMP where     (**)
@@ -4417,8 +4424,10 @@ __STATIC_INLINE uint32_t LL_TIM_IsEnabledAllOutputs(const TIM_TypeDef *TIMx)
   *         @arg @ref LL_TIM_BKIN_SOURCE_BKIN
   *         @arg @ref LL_TIM_BKIN_SOURCE_BKCOMP1
   *         @arg @ref LL_TIM_BKIN_SOURCE_BKCOMP2
-  *         @arg @ref LL_TIM_BKIN_SOURCE_BKCOMP3 (*)
-  *         @arg @ref LL_TIM_BKIN_SOURCE_BKCOMP4 (*)
+  *         @arg @ref LL_TIM_BKIN_SOURCE_HSP1_BRK_OUT0 (*)
+  *         @arg @ref LL_TIM_BKIN_SOURCE_HSP1_BRK_OUT1 (*)
+  *         @arg @ref LL_TIM_BKIN_SOURCE_HSP1_BRK_OUT2 (*)
+  *         @arg @ref LL_TIM_BKIN_SOURCE_HSP1_BRK_OUT3 (*)
   *
   *         (*)  Value not defined in all devices.
   * @retval None
@@ -4451,8 +4460,10 @@ __STATIC_INLINE void LL_TIM_EnableBreakInputSource(TIM_TypeDef *TIMx, uint32_t B
   *         @arg @ref LL_TIM_BKIN_SOURCE_BKIN
   *         @arg @ref LL_TIM_BKIN_SOURCE_BKCOMP1
   *         @arg @ref LL_TIM_BKIN_SOURCE_BKCOMP2
-  *         @arg @ref LL_TIM_BKIN_SOURCE_BKCOMP3 (*)
-  *         @arg @ref LL_TIM_BKIN_SOURCE_BKCOMP4 (*)
+  *         @arg @ref LL_TIM_BKIN_SOURCE_HSP1_BRK_OUT0 (*)
+  *         @arg @ref LL_TIM_BKIN_SOURCE_HSP1_BRK_OUT1 (*)
+  *         @arg @ref LL_TIM_BKIN_SOURCE_HSP1_BRK_OUT2 (*)
+  *         @arg @ref LL_TIM_BKIN_SOURCE_HSP1_BRK_OUT3 (*)
   *
   *         (*)  Value not defined in all devices.
   * @retval None
@@ -4485,8 +4496,10 @@ __STATIC_INLINE void LL_TIM_DisableBreakInputSource(TIM_TypeDef *TIMx, uint32_t 
   *         @arg @ref LL_TIM_BKIN_SOURCE_BKIN
   *         @arg @ref LL_TIM_BKIN_SOURCE_BKCOMP1
   *         @arg @ref LL_TIM_BKIN_SOURCE_BKCOMP2
-  *         @arg @ref LL_TIM_BKIN_SOURCE_BKCOMP3 (*)
-  *         @arg @ref LL_TIM_BKIN_SOURCE_BKCOMP4 (*)
+  *         @arg @ref LL_TIM_BKIN_SOURCE_HSP1_BRK_OUT0 (*)
+  *         @arg @ref LL_TIM_BKIN_SOURCE_HSP1_BRK_OUT1 (*)
+  *         @arg @ref LL_TIM_BKIN_SOURCE_HSP1_BRK_OUT2 (*)
+  *         @arg @ref LL_TIM_BKIN_SOURCE_HSP1_BRK_OUT3 (*)
   * @param  Polarity This parameter can be one of the following values:
   *         @arg @ref LL_TIM_BKIN_POLARITY_LOW
   *         @arg @ref LL_TIM_BKIN_POLARITY_HIGH

@@ -16,8 +16,11 @@ LOG_MODULE_DECLARE(net_zperf, CONFIG_NET_ZPERF_LOG_LEVEL);
 #include <zephyr/shell/shell.h>
 
 #include <zephyr/net/net_ip.h>
+#include <zephyr/net/net_log.h>
 #include <zephyr/net/net_core.h>
 #include <zephyr/net/socket.h>
+#include <zephyr/net/net_if.h>
+#include <zephyr/net/ethernet.h>
 #include <zephyr/net/zperf.h>
 #include <zephyr/sys/util_macro.h>
 
@@ -218,11 +221,11 @@ static int zperf_bind_host(const struct shell *sh,
 
 	if (argc >= 3) {
 		char *addr_str = argv[2];
-		struct net_sockaddr addr;
+		struct net_sockaddr_storage addr;
 
 		memset(&addr, 0, sizeof(addr));
 
-		ret = net_ipaddr_parse(addr_str, strlen(addr_str), &addr);
+		ret = net_ipaddr_parse(addr_str, strlen(addr_str), net_sad(&addr));
 		if (ret < 0) {
 			shell_fprintf(sh, SHELL_WARNING,
 				      "Cannot parse address \"%s\"\n",
@@ -230,7 +233,7 @@ static int zperf_bind_host(const struct shell *sh,
 			return ret;
 		}
 
-		memcpy(&param->addr, &addr, sizeof(struct net_sockaddr));
+		memcpy(&param->addr_storage, &addr, sizeof(addr));
 	}
 
 	return 0;
@@ -759,11 +762,11 @@ static void tcp_upload_cb(enum zperf_status status,
 	}
 }
 
-static int ping_handler(struct net_icmp_ctx *ctx,
-			struct net_pkt *pkt,
-			struct net_icmp_ip_hdr *ip_hdr,
-			struct net_icmp_hdr *icmp_hdr,
-			void *user_data)
+static enum net_verdict ping_handler(struct net_icmp_ctx *ctx,
+				     struct net_pkt *pkt,
+				     struct net_icmp_ip_hdr *ip_hdr,
+				     struct net_icmp_hdr *icmp_hdr,
+				     void *user_data)
 {
 	struct k_sem *sem_wait = user_data;
 
@@ -774,7 +777,7 @@ static int ping_handler(struct net_icmp_ctx *ctx,
 
 	k_sem_give(sem_wait);
 
-	return 0;
+	return NET_CONTINUE;
 }
 
 static void send_ping(const struct shell *sh,
@@ -836,9 +839,10 @@ static int execute_upload(const struct shell *sh,
 		shell_fprintf(sh, SHELL_NORMAL, "Starting...\n");
 	}
 
-	if (IS_ENABLED(CONFIG_NET_IPV6) && param->peer_addr.sa_family == NET_AF_INET6) {
+	if (IS_ENABLED(CONFIG_NET_IPV6) &&
+	    param->peer_addr_storage.ss_family == NET_AF_INET6) {
 		struct net_sockaddr_in6 *ipv6 =
-				(struct net_sockaddr_in6 *)&param->peer_addr;
+				net_sin6(net_sad(&param->peer_addr_storage));
 		/* For IPv6, we should make sure that neighbor discovery
 		 * has been done for the peer. So send ping here, wait
 		 * some time and start the test after that.
@@ -854,7 +858,9 @@ static int execute_upload(const struct shell *sh,
 		print_number(sh, param->rate_kbps, KBPS, KBPS_UNIT);
 		shell_fprintf(sh, SHELL_NORMAL, "\n");
 
-		if (packet_duration > 1000U) {
+		if (param->rate_kbps == 0U) {
+			shell_fprintf(sh, SHELL_NORMAL, "Packet duration unlimited\n");
+		} else if (packet_duration > 1000U) {
 			shell_fprintf(sh, SHELL_NORMAL, "Packet duration %u ms\n",
 				      (unsigned int)(packet_duration / 1000U));
 		} else {
@@ -1049,6 +1055,27 @@ static int shell_cmd_upload(const struct shell *sh, size_t argc,
 			break;
 #endif /* CONFIG_NET_CONTEXT_PRIORITY */
 
+#ifdef CONFIG_NET_UDP_GSO
+		case 'g': {
+			int segments = parse_arg(&i, argc, argv);
+
+			if (!is_udp) {
+				shell_fprintf(sh, SHELL_WARNING,
+					      "TCP does not support -g option\n");
+				return -ENOEXEC;
+			}
+			if (segments < 1 || segments > UINT16_MAX) {
+				shell_fprintf(sh, SHELL_WARNING,
+					      "Parse error: %s\n", argv[i]);
+				return -ENOEXEC;
+			}
+
+			param.options.udp_segments = segments;
+			opt_cnt += 2;
+			break;
+		}
+#endif /* CONFIG_NET_UDP_GSO */
+
 		case 'I':
 			i++;
 			if (i >= argc) {
@@ -1133,7 +1160,7 @@ static int shell_cmd_upload(const struct shell *sh, size_t argc,
 		shell_fprintf(sh, SHELL_NORMAL, "Connecting to %s\n",
 			      net_sprint_ipv6_addr(&ipv6.sin6_addr));
 
-		memcpy(&param.peer_addr, &ipv6, sizeof(ipv6));
+		memcpy(&param.peer_addr_storage, &ipv6, sizeof(ipv6));
 	}
 
 	if (IS_ENABLED(CONFIG_NET_IPV4) && !IS_ENABLED(CONFIG_NET_IPV6)) {
@@ -1152,7 +1179,7 @@ static int shell_cmd_upload(const struct shell *sh, size_t argc,
 		shell_fprintf(sh, SHELL_NORMAL, "Connecting to %s\n",
 			      net_sprint_ipv4_addr(&ipv4.sin_addr));
 
-		memcpy(&param.peer_addr, &ipv4, sizeof(ipv4));
+		memcpy(&param.peer_addr_storage, &ipv4, sizeof(ipv4));
 	}
 
 	if (IS_ENABLED(CONFIG_NET_IPV6) && IS_ENABLED(CONFIG_NET_IPV4)) {
@@ -1174,13 +1201,13 @@ static int shell_cmd_upload(const struct shell *sh, size_t argc,
 				      "Connecting to %s\n",
 				      net_sprint_ipv4_addr(&ipv4.sin_addr));
 
-			memcpy(&param.peer_addr, &ipv4, sizeof(ipv4));
+			memcpy(&param.peer_addr_storage, &ipv4, sizeof(ipv4));
 		} else {
 			shell_fprintf(sh, SHELL_NORMAL,
 				      "Connecting to %s\n",
 				      net_sprint_ipv6_addr(&ipv6.sin6_addr));
 
-			memcpy(&param.peer_addr, &ipv6, sizeof(ipv6));
+			memcpy(&param.peer_addr_storage, &ipv6, sizeof(ipv6));
 		}
 	}
 
@@ -1302,6 +1329,27 @@ static int shell_cmd_upload2(const struct shell *sh, size_t argc,
 			break;
 #endif /* CONFIG_NET_CONTEXT_PRIORITY */
 
+#ifdef CONFIG_NET_UDP_GSO
+		case 'g': {
+			int segments = parse_arg(&i, argc, argv);
+
+			if (!is_udp) {
+				shell_fprintf(sh, SHELL_WARNING,
+					      "TCP does not support -g option\n");
+				return -ENOEXEC;
+			}
+			if (segments < 1 || segments > UINT16_MAX) {
+				shell_fprintf(sh, SHELL_WARNING,
+					      "Parse error: %s\n", argv[i]);
+				return -ENOEXEC;
+			}
+
+			param.options.udp_segments = segments;
+			opt_cnt += 2;
+			break;
+		}
+#endif /* CONFIG_NET_UDP_GSO */
+
 		case 'I':
 			i++;
 			if (i >= argc) {
@@ -1375,7 +1423,7 @@ static int shell_cmd_upload2(const struct shell *sh, size_t argc,
 			      "Connecting to %s\n",
 			      net_sprint_ipv6_addr(&ipv6_addr_dst.sin6_addr));
 
-		memcpy(&param.peer_addr, &ipv6_addr_dst, sizeof(ipv6_addr_dst));
+		memcpy(&param.peer_addr_storage, &ipv6_addr_dst, sizeof(ipv6_addr_dst));
 	} else {
 		if (net_ipv4_is_addr_unspecified(&ipv4_addr_dst.sin_addr)) {
 			shell_fprintf(sh, SHELL_WARNING,
@@ -1387,7 +1435,7 @@ static int shell_cmd_upload2(const struct shell *sh, size_t argc,
 			      "Connecting to %s\n",
 			      net_sprint_ipv4_addr(&ipv4_addr_dst.sin_addr));
 
-		memcpy(&param.peer_addr, &ipv4_addr_dst, sizeof(ipv4_addr_dst));
+		memcpy(&param.peer_addr_storage, &ipv4_addr_dst, sizeof(ipv4_addr_dst));
 	}
 
 	if (argc > 2) {
@@ -1578,8 +1626,8 @@ static int cmd_tcp_download(const struct shell *sh, size_t argc,
 
 static int cmd_version(const struct shell *sh, size_t argc, char *argv[])
 {
-	shell_fprintf(sh, SHELL_NORMAL, "Version: %s\nConfig: %s\n",
-		      ZPERF_VERSION, CONFIG);
+	shell_fprintf(sh, SHELL_NORMAL, "Version: %s\nProtocol: %s\nConfig: %s\n",
+		      ZPERF_VERSION, ZPERF_PROTOCOL, CONFIG);
 
 	return 0;
 }
@@ -1969,7 +2017,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(zperf_cmd_tcp,
 	SHELL_CMD(download, &zperf_cmd_tcp_download,
 		  "[<port>]:  Server port to listen on/connect to\n"
 		  "[<host>]:  Bind to <host>, an interface address\n"
-		  "Example: tcp download 5001 192.168.0.1\n",
+		  "Example: tcp download " DEF_PORT_STR " 192.168.0.1\n",
 		  cmd_tcp_download),
 #endif
 	SHELL_SUBCMD_SET_END
@@ -1994,7 +2042,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(zperf_cmd_udp,
 		  "<packet size> in byte or kilobyte "
 							"(with suffix K) "
 							"(default " DEF_PACKET_SIZE_STR ")\n"
-		  "<baud rate>   in kilobyte or megabyte "
+		  "<baud rate>   in kilobyte or megabyte, 0 = unlimited "
 							"(default " DEF_RATE_KBPS_STR "K)\n"
 		  "Available options:\n"
 		  "-S tos: Specify IPv4/6 type of service\n"
@@ -2006,6 +2054,9 @@ SHELL_STATIC_SUBCMD_SET_CREATE(zperf_cmd_udp,
 #ifdef CONFIG_NET_CONTEXT_PRIORITY
 		  "-p: Specify custom packet priority\n"
 #endif /* CONFIG_NET_CONTEXT_PRIORITY */
+#ifdef CONFIG_NET_UDP_GSO
+		  "-g count: Send count datagrams per call with UDP_SEGMENT\n"
+#endif /* CONFIG_NET_UDP_GSO */
 		  "-I: Specify host interface name\n"
 		  "Example: udp upload 192.0.2.2 1111 1 1K 1M\n"
 		  "Example: udp upload 2001:db8::2\n",
@@ -2019,7 +2070,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(zperf_cmd_udp,
 		  "<packet size> in byte or kilobyte "
 							"(with suffix K) "
 							"(default " DEF_PACKET_SIZE_STR ")\n"
-		  "<baud rate>   in kilobyte or megabyte "
+		  "<baud rate>   in kilobyte or megabyte, 0 = unlimited "
 							"(default " DEF_RATE_KBPS_STR "K)\n"
 		  "Available options:\n"
 		  "-S tos: Specify IPv4/6 type of service\n"
@@ -2031,6 +2082,9 @@ SHELL_STATIC_SUBCMD_SET_CREATE(zperf_cmd_udp,
 #ifdef CONFIG_NET_CONTEXT_PRIORITY
 		  "-p: Specify custom packet priority\n"
 #endif /* CONFIG_NET_CONTEXT_PRIORITY */
+#ifdef CONFIG_NET_UDP_GSO
+		  "-g count: Send count datagrams per call with UDP_SEGMENT\n"
+#endif /* CONFIG_NET_UDP_GSO */
 		  "-I: Specify host interface name\n"
 		  "Example: udp upload2 v4 1 1K 1M\n"
 		  "Example: udp upload2 v6\n"
@@ -2051,7 +2105,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(zperf_cmd_udp,
 		  "[<host>]:  Bind to <host>, an interface address\n"
 		  "Available options:\n"
 		  "-I <interface name>: Specify host interface name\n"
-		  "Example: udp download 5001 192.168.0.1\n",
+		  "Example: udp download " DEF_PORT_STR " 192.168.0.1\n",
 		  cmd_udp_download),
 #endif
 	SHELL_SUBCMD_SET_END
@@ -2063,6 +2117,244 @@ SHELL_STATIC_SUBCMD_SET_CREATE(zperf_cmd_jobs,
 	SHELL_CMD(start, NULL, "Start waiting jobs", cmd_jobs_start),
 );
 
+#ifdef CONFIG_NET_ZPERF_RAW_TX
+/**
+ * Parse hex string to byte array
+ * Returns number of bytes parsed, or negative error
+ */
+static int parse_hex_bytes(const char *hex_str, uint8_t *buf, size_t buf_size)
+{
+	size_t hex_len = strlen(hex_str);
+	size_t byte_len;
+	size_t i;
+
+	if ((hex_len % 2) != 0) {
+		return -EINVAL;
+	}
+
+	byte_len = hex_len / 2;
+	if (byte_len > buf_size) {
+		return -ENOMEM;
+	}
+
+	for (i = 0; i < byte_len; i++) {
+		char hex_byte[3] = { hex_str[i * 2], hex_str[i * 2 + 1], '\0' };
+		char *endptr;
+		long val;
+
+		val = strtol(hex_byte, &endptr, 16);
+		if (*endptr != '\0' || val < 0 || val > 255) {
+			return -EINVAL;
+		}
+		buf[i] = (uint8_t)val;
+	}
+
+	return byte_len;
+}
+
+static void shell_raw_upload_print_stats(const struct shell *sh,
+					 struct zperf_results *results)
+{
+	uint64_t client_rate_in_kbps;
+
+	shell_fprintf(sh, SHELL_NORMAL, "-\nRaw TX upload completed!\n");
+
+	if (results->client_time_in_us != 0U) {
+		client_rate_in_kbps = (uint32_t)
+			(((uint64_t)results->nb_packets_sent *
+			  (uint64_t)results->packet_size * (uint64_t)8 *
+			  (uint64_t)USEC_PER_SEC) /
+			 (results->client_time_in_us * 1000U));
+	} else {
+		client_rate_in_kbps = 0U;
+	}
+
+	shell_fprintf(sh, SHELL_NORMAL, "Duration:\t\t");
+	print_number_64(sh, results->client_time_in_us, TIME_US, TIME_US_UNIT);
+	shell_fprintf(sh, SHELL_NORMAL, "\n");
+	shell_fprintf(sh, SHELL_NORMAL, "Num packets:\t\t%u\n", results->nb_packets_sent);
+	shell_fprintf(sh, SHELL_NORMAL, "Num errors:\t\t%u\n", results->nb_packets_errors);
+	shell_fprintf(sh, SHELL_NORMAL, "Total bytes:\t\t");
+	print_number_64(sh, results->total_len, K, K_UNIT);
+	shell_fprintf(sh, SHELL_NORMAL, "\n");
+	shell_fprintf(sh, SHELL_NORMAL, "Rate:\t\t\t");
+	print_number(sh, client_rate_in_kbps, KBPS, KBPS_UNIT);
+	shell_fprintf(sh, SHELL_NORMAL, "\n");
+}
+
+static void raw_upload_cb(enum zperf_status status,
+			  struct zperf_results *result,
+			  void *user_data)
+{
+	const struct shell *sh = user_data;
+
+	switch (status) {
+	case ZPERF_SESSION_STARTED:
+		shell_fprintf(sh, SHELL_NORMAL, "Raw TX upload started\n");
+		break;
+
+	case ZPERF_SESSION_FINISHED:
+		shell_raw_upload_print_stats(sh, result);
+		break;
+
+	case ZPERF_SESSION_ERROR:
+		shell_fprintf(sh, SHELL_ERROR, "Raw TX upload failed\n");
+		break;
+
+	default:
+		break;
+	}
+}
+
+static int cmd_raw_upload(const struct shell *sh, size_t argc, char *argv[])
+{
+	struct zperf_raw_upload_params param = { 0 };
+	struct zperf_results results = { 0 };
+	static uint8_t hdr_buf[CONFIG_NET_ZPERF_RAW_TX_MAX_HDR_SIZE];
+	bool async = false;
+	size_t opt_cnt = 0;
+	int start = 0;
+	int ret;
+
+	/* Parse options */
+	for (size_t i = 1; i < argc; ++i) {
+		if (*argv[i] != '-') {
+			break;
+		}
+
+		switch (argv[i][1]) {
+		case 'a':
+			async = true;
+			opt_cnt += 1;
+			break;
+
+		default:
+			shell_fprintf(sh, SHELL_WARNING,
+				      "Unrecognized argument: %s\n", argv[i]);
+			return -ENOEXEC;
+		}
+	}
+
+	start += opt_cnt;
+	argc -= opt_cnt;
+
+	/* Required: <interface_index> <header_hex> */
+	if (argc < 3) {
+		shell_fprintf(sh, SHELL_WARNING,
+			      "Usage: zperf raw upload [-a] <if_index> <header_hex> "
+			      "[<duration_sec>] [<packet_size>] [<rate_kbps>]\n");
+		shell_fprintf(sh, SHELL_WARNING,
+			      "Example: zperf raw upload 1 "
+			      "12345678000400030000000000<802.11_hdr_hex> 5 256 1000\n");
+		shell_fprintf(sh, SHELL_WARNING,
+			      "  <if_index>     Network interface index (use 'net iface' to list)\n"
+			      "  <header_hex>   Header as hex (vendor metadata + frame header)\n"
+			      "  <duration_sec> Test duration in seconds (default: 1)\n"
+			      "  <packet_size>  Total packet size in bytes (default: 256)\n"
+			      "  <rate_kbps>    Target rate in Kbps, 0 = unlimited (default: 10)\n");
+		shell_fprintf(sh, SHELL_WARNING,
+			      "Options:\n"
+			      "  -a  Asynchronous mode (shell will not block)\n");
+		return -ENOEXEC;
+	}
+
+	/* Parse interface index */
+	param.if_index = strtol(argv[start + 1], NULL, 10);
+	if (param.if_index <= 0) {
+		shell_fprintf(sh, SHELL_WARNING, "Invalid interface index: %s\n", argv[start + 1]);
+		return -EINVAL;
+	}
+
+	/* Parse header hex bytes (vendor metadata + frame header) */
+	ret = parse_hex_bytes(argv[start + 2], hdr_buf, sizeof(hdr_buf));
+	if (ret < 0) {
+		shell_fprintf(sh, SHELL_WARNING, "Invalid header hex string\n");
+		return -EINVAL;
+	}
+	param.hdr = hdr_buf;
+	param.hdr_len = ret;
+
+	/* Optional: duration (default: 1 second) */
+	if (argc > 3) {
+		param.duration_ms = MSEC_PER_SEC * strtoul(argv[start + 3], NULL, 10);
+	} else {
+		param.duration_ms = MSEC_PER_SEC * DEF_DURATION_SECONDS;
+	}
+
+	/* Optional: packet size (default: 256) */
+	if (argc > 4) {
+		param.packet_size = parse_number(argv[start + 4], K, K_UNIT);
+	} else {
+		param.packet_size = DEF_PACKET_SIZE;
+	}
+
+	/* Optional: rate in kbps (default: 10) */
+	if (argc > 5) {
+		param.rate_kbps = (parse_number(argv[start + 5], K, K_UNIT) + 999) / 1000;
+	} else {
+		param.rate_kbps = DEF_RATE_KBPS;
+	}
+
+	/* Print configuration */
+	shell_fprintf(sh, SHELL_NORMAL, "Raw TX configuration:\n");
+	shell_fprintf(sh, SHELL_NORMAL, "  Interface index: %d\n", param.if_index);
+	shell_fprintf(sh, SHELL_NORMAL, "  Header: %u bytes\n", param.hdr_len);
+	shell_fprintf(sh, SHELL_NORMAL, "  Duration: ");
+	print_number_64(sh, (uint64_t)param.duration_ms * USEC_PER_MSEC, TIME_US, TIME_US_UNIT);
+	shell_fprintf(sh, SHELL_NORMAL, "\n");
+	shell_fprintf(sh, SHELL_NORMAL, "  Packet size: %u bytes\n", param.packet_size);
+	shell_fprintf(sh, SHELL_NORMAL, "  Rate: ");
+	print_number(sh, param.rate_kbps, KBPS, KBPS_UNIT);
+	shell_fprintf(sh, SHELL_NORMAL, "\n");
+
+	if (async) {
+		ret = zperf_raw_upload_async(&param, raw_upload_cb, (void *)sh);
+		if (ret < 0) {
+			shell_fprintf(sh, SHELL_ERROR,
+				      "Failed to start async raw TX upload (%d)\n", ret);
+			return ret;
+		}
+		shell_fprintf(sh, SHELL_NORMAL, "Async raw TX upload started\n");
+	} else {
+		shell_fprintf(sh, SHELL_NORMAL, "Starting raw TX upload...\n");
+		ret = zperf_raw_upload(&param, &results);
+		if (ret < 0) {
+			shell_fprintf(sh, SHELL_ERROR, "Raw TX upload failed (%d)\n", ret);
+			return ret;
+		}
+		shell_raw_upload_print_stats(sh, &results);
+	}
+
+	return 0;
+}
+
+static int cmd_raw(const struct shell *sh, size_t argc, char *argv[])
+{
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	shell_help(sh);
+	return -ENOEXEC;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(zperf_cmd_raw,
+	SHELL_CMD(upload, NULL,
+		  "[-a] <if_index> <header_hex> [<duration_sec>] [<packet_size>] [<rate_kbps>]\n"
+		  "Send raw packets. User provides full header (vendor metadata + frame hdr).\n"
+		  "<if_index>     Network interface index\n"
+		  "<header_hex>   Header as hex bytes (vendor metadata + 802.11/Eth header)\n"
+		  "<duration_sec> Duration in seconds (default: 1)\n"
+		  "<packet_size>  Total packet size in bytes (default: 256)\n"
+		  "<rate_kbps>    Target rate in Kbps, 0 = unlimited (default: 10)\n"
+		  "Options:\n"
+		  "  -a: Asynchronous mode\n"
+		  "Example: raw upload 1 12345678000400030000000000<frame_hdr> 5 256 1000\n",
+		  cmd_raw_upload),
+	SHELL_SUBCMD_SET_END
+);
+
+#endif /* CONFIG_NET_ZPERF_RAW_TX */
+
 SHELL_STATIC_SUBCMD_SET_CREATE(zperf_commands,
 	SHELL_CMD(connectap, NULL,
 		  "Connect to AP",
@@ -2070,6 +2362,11 @@ SHELL_STATIC_SUBCMD_SET_CREATE(zperf_commands,
 	SHELL_CMD(jobs, &zperf_cmd_jobs,
 		  "Show currently active tests",
 		  cmd_jobs),
+#ifdef CONFIG_NET_ZPERF_RAW_TX
+	SHELL_CMD(raw, &zperf_cmd_raw,
+		  "Raw packet TX operations",
+		  cmd_raw),
+#endif /* CONFIG_NET_ZPERF_RAW_TX */
 	SHELL_CMD(setip, NULL,
 		  "Set IP address\n"
 		  "<my ip> <prefix len>\n"

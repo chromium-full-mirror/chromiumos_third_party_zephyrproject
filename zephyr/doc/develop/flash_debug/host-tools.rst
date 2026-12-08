@@ -12,6 +12,61 @@ hardware supports them and your Zephyr board directory's :file:`board.cmake`
 file declares that support properly. See :ref:`west-build-flash-debug` for
 more information on these commands.
 
+.. _runner_alif_flash:
+
+Alif Security Toolkit (SETOOLS)
+*******************************
+
+The Alif Security Toolkit (SETOOLS) programs the MRAM of Alif Ensemble devices
+through the Secure Enclave UART (SE-UART). The ``alif_flash`` runner wraps SETOOLS: it generates
+an Application Table of Contents (ATOC) package for the core the application was built for with
+``app-gen-toc``, then writes it to MRAM with ``app-write-mram``. The runner supports
+``west flash`` only. Boards that use it debug through another runner, such as
+:ref:`runner_jlink`.
+
+Setting up SETOOLS:
+
+#. Download the SETOOLS release for your host from the "Kits & Software" tab of your kit's
+   product page and unpack it. The `Alif Security Toolkit Quick Start Guide`_ describes the
+   release contents.
+
+#. Point the runner to the unpacked release:
+
+   .. code-block:: console
+
+      export ALIF_SE_TOOLS_DIR=$HOME/app-release-exec-linux
+
+   The ``--tools-dir`` runner argument overrides ``ALIF_SE_TOOLS_DIR``.
+
+#. Connect the board's SE-UART to the host, then let SETOOLS probe the device and select the
+   matching part number and baud rate:
+
+   .. code-block:: console
+
+      cd $ALIF_SE_TOOLS_DIR
+      ./tools-config -a
+
+   SETOOLS defaults to the Ensemble E8, so this step is required for every other part. The part
+   can also be selected manually with ``./tools-config -p "<Part#>"``. The runner checks the
+   configured part against the board's ``--device`` argument and refuses to flash on a mismatch.
+
+How the SE-UART is selected depends on the board, typically with a switch or jumpers; see the
+board's documentation.
+
+Flash with:
+
+.. code-block:: console
+
+   west flash --port=/dev/ttyACM0
+
+``--port`` selects the SE-UART and is stored in the SETOOLS ISP configuration; on Linux,
+a value without the ``/dev/`` prefix is expanded to ``/dev/tty<value>``, so ``USB0`` selects
+``/dev/ttyUSB0``. Options for ``app-write-mram`` are passed with
+``--tool-opt``, for example ``--tool-opt="-b 55000"`` to override the baud rate. Images for the
+Cortex-A32 APSS cores also need a BL32 image built with Alif's TF-A, passed with ``--bl32-bin``.
+
+Refer to the `Alif Security Toolkit User Guide`_ for details on the tools.
+
 .. _runner_blackmagicprobe:
 
 Black Magic Probe
@@ -118,17 +173,19 @@ A typical flash layout for devices without a ROM bootloader is:
 
 	&flash0 {
 		partitions {
-			compatible = "fixed-partitions";
 			#address-cells = <1>;
 			#size-cells = <1>;
+			ranges;
 
 			boot_partition: partition@0 {
+				compatible = "zephyr,mapped-partition";
 				label = "sam-ba";
 				reg = <0x00000000 0x2000>;
 				read-only;
 			};
 
 			code_partition: partition@2000 {
+				compatible = "zephyr,mapped-partition";
 				label = "code";
 				reg = <0x2000 0x3a000>;
 				read-only;
@@ -140,6 +197,7 @@ A typical flash layout for devices without a ROM bootloader is:
 			* if enabled.
 			*/
 			storage_partition: partition@3c000 {
+				compatible = "zephyr,mapped-partition";
 				label = "storage";
 				reg = <0x0003c000 0x00004000>;
 			};
@@ -159,11 +217,12 @@ partition is:
 
 	&flash0 {
 		partitions {
-			compatible = "fixed-partitions";
 			#address-cells = <1>;
 			#size-cells = <1>;
+			ranges;
 
 			code_partition: partition@0 {
+				compatible = "zephyr,mapped-partition";
 				label = "code";
 				reg = <0x0 0xF0000>;
 				read-only;
@@ -175,6 +234,7 @@ partition is:
 			* if enabled.
 			*/
 			storage_partition: partition@F0000 {
+				compatible = "zephyr,mapped-partition";
 				label = "storage";
 				reg = <0x000F0000 0x00100000>;
 			};
@@ -302,6 +362,16 @@ LinkServer west runner   ``--probe`` option to pass the probe index.
    you would like to single step from the start of their application, you
    will need to add a breakpoint at ``main`` or the reset handler manually.
 
+5. That breakpoint, and any other GDB command, can be installed automatically
+   with ``--gdb-init``, which this runner appends to the GDB client for
+   ``west debug`` and ``west attach``, e.g.:
+
+   .. code-block:: console
+
+      west debug --runner=linkserver --gdb-init 'b main'
+
+   See :ref:`gdb-init-runner-option`.
+
 .. _jlink-debug-host-tools:
 .. _runner_jlink:
 
@@ -332,6 +402,41 @@ drivers. RTT Viewer and SystemView can be downloaded separately, but are not
 required.
 
 Note that the J-Link GDB server does not yet support Zephyr RTOS-awareness.
+
+.. _gdb-init-runner-option:
+
+Passing Extra GDB Commands
+--------------------------
+
+The ``jlink`` runner accepts ``--gdb-init``, which appends a command to the GDB
+client started by ``west debug`` and ``west attach``. The option can be given
+multiple times and the commands run in the order given, last of everything the
+runner sends to GDB and before the target is resumed. Since they are only
+appended, they cannot change the runner's own connect, load and reset sequence.
+``west flash``, ``west reset``, ``west rtt`` and ``west debugserver`` are
+unaffected.
+
+For example, to enable J-Link semihosting for the duration of a debug session:
+
+.. code-block:: console
+
+   west debug -r jlink --gdb-init 'monitor semihosting enable' \
+     --gdb-init 'monitor semihosting basedir .'
+
+The same commands can be made the default for a board by adding them to its
+:file:`board.cmake`:
+
+.. code-block:: cmake
+
+   board_runner_args(jlink "--gdb-init=monitor semihosting enable")
+
+Note that ``--gdb-init`` only reaches the GDB client. Options for the J-Link GDB
+server itself are passed with ``--tool-opt``, and J-Link Commander commands run
+while flashing are passed with ``--pre-script-cmd``.
+
+The ``linkserver``, ``openocd`` and ``intel_cyclonev`` runners accept the same
+option. Which commands it applies to, and where the commands are inserted, is up
+to each runner.
 
 .. _openocd-debug-host-tools:
 .. _runner_openocd:
@@ -550,7 +655,7 @@ STM32CubeCLT Flash & Debug Host Tools
 *************************************
 
 STMicroelectronics provides `STM32CubeCLT`_ as an official all-in-one toolset compatible with
-Linux |reg|, macOS |reg| and Windows |reg|, allowing the use of STMicroelectronics proprietary
+Linux®, macOS® and Windows®, allowing the use of STMicroelectronics proprietary
 tools within third-party development environments.
 
 It notably provides a GDB debugging server (the *ST-LINK GDB Server*) that can be used to debug
@@ -594,7 +699,7 @@ STM32CubeProgrammer Flash Host Tools
 ************************************
 
 STMicroelectronics provides `STM32CubeProgrammer`_ (STM32CubeProg) as an official programming tool
-for STM32 boards on Linux |reg|, macOS |reg|, and Windows |reg| operating systems.
+for STM32 boards on Linux®, macOS®, and Windows® operating systems.
 
 It provides an easy-to-use and efficient environment for reading, writing, and verifying device memory
 through both the debug interface (JTAG and SWD) and the bootloader interface (UART and USB DFU, I2C, SPI, and CAN).
@@ -636,6 +741,46 @@ It can be used through the ``west flash`` command to flash Zephyr applications.
 
 For advanced usage via the GUI or CLI, check out the `STM32CubeProgrammer User Manual`_.
 
+.. _runner_xsdb:
+
+XSDB Flash & Debug Host Tools
+*****************************
+
+The AMD XSDB utility (Xilinx Software Command-line Tool for Debug) is the
+command-line tool used to program and debug many AMD adaptive SoC and FPGA
+platforms.
+It is **not** included in the Zephyr SDK: install `AMD Vitis`_ (or the equivalent
+AMD toolchain distribution for your platform) and ensure the ``xsdb``
+executable is on your system :ref:`PATH <env_vars>`.
+
+Boards that select the ``xsdb`` west runner normally ship a board-specific
+``support/xsdb.cfg`` next to the board definition. See your board's documentation
+for required boot artifacts (PDI, bitstream, FSBL, etc.).
+
+Supported west commands include ``flash``, ``debug``, and ``debugserver``.
+
+For this runner, ``west debug`` and ``west debugserver`` both start the same
+native XSDB interactive session. Unlike GDB-based runners (where
+``debugserver`` starts a remote stub for an IDE), the xsdb runner always
+launches XSDB directly, loads the application through the board ``xsdb.cfg``,
+and leaves you at the XSDB prompt.
+
+.. code-block:: console
+
+   west flash --runner xsdb
+
+   west debug --runner xsdb
+
+   west debugserver --runner xsdb
+
+.. note::
+
+   This is the same class of dependency as other proprietary host tools in this
+   chapter (for example :ref:`J-Link <jlink-debug-host-tools>` or
+   :ref:`STM32CubeCLT <stm32cubeclt-host-tools>`): Zephyr integrates with the
+   tool via the west runner; obtaining and licensing the toolchain is the user's
+   responsibility.
+
 .. _runner_uf2:
 
 UF2 Uploader
@@ -657,6 +802,56 @@ If the UF2 volume is not automatically detected, you may need to manually specif
 using the ``--device`` option:
 
 For more about the UF2 format and its tooling, see `USB Flashing Format (UF2)`_.
+
+.. _runner_rtkprog:
+
+Realtek Alternate Flash Programmer (rtkprog)
+********************************************
+
+``rtkprog`` is an open source implementation of the protocol needed to flash Realtek Bee family SoCs via UART.
+
+.. code-block:: console
+
+   west flash --runner rtkprog
+
+.. _rtkprog Source Code: https://github.com/a-labs-io/rtkprog
+.. _rtkprog Python package: https://pypi.org/p/rtkprog
+
+
+.. _runner_mpcli:
+
+Realtek Bee Flash Programmer (MPCli) Host Tools
+***********************************************
+
+Realtek provides `Realtek Flash Programmer (MPCli)`_ as an official programming tool for the Bee
+series, supporting Linux, macOS, and Windows operating systems. MPCli enables In‑System Programming
+(ISP) via a UART interface, eliminating the need for external programming hardware. On most
+official Bee‑series evaluation boards, a built‑in UART‑to‑USB converter is included for
+ready‑to‑use programming and logging.
+
+After downloading the archive of MPCli, extract it and choose the version compatible with your
+operating system. Then, add the directory containing the ``mpcli`` executable to your system
+:ref:`PATH environment variable <env_vars>`.
+
+Before starting, ensure your board is in download mode. Please refer to the board documentation
+at: `Realtek Supported Boards`_
+
+.. code-block:: console
+
+   west flash [--runner mpcli] --port /dev/ttyX
+
+
+.. _iar-debug-host-tools:
+.. _runner_iar:
+
+IAR EW & C-Spy Host Tools
+*************************
+
+IAR provides Embedded Workbench and CSpyBat for debugging and flashing. The iar runner works with
+EWARM 10.10 or newer.
+
+.. _AMD Vitis:
+   https://www.amd.com/en/products/software/adaptive-socs-and-fpgas/vitis.html
 
 .. _J-Link Software and Documentation Pack:
    https://www.segger.com/downloads/jlink/#J-LinkSoftwareAndDocumentationPack
@@ -695,7 +890,7 @@ For more about the UF2 format and its tooling, see `USB Flashing Format (UF2)`_.
 	https://www.nxp.com/design/software/development-software/mcuxpresso-software-and-tools-/mcuxpresso-for-visual-studio-code:MCUXPRESSO-VSC
 
 .. _MCUXpresso Installer:
-	https://github.com/nxp-mcuxpresso/vscode-for-mcux/wiki/Dependency-Installation
+	https://mcuxpresso.nxp.com/mcux-vscode/latest/html/MCUXpresso-Installer.html
 
 .. _NXP S32 Design Studio for S32 Platform:
    https://www.nxp.com/design/software/development-software/s32-design-studio-ide/s32-design-studio-for-s32-platform:S32DS-S32PLATFORM
@@ -735,3 +930,15 @@ For more about the UF2 format and its tooling, see `USB Flashing Format (UF2)`_.
 
 .. _USB Flashing Format (UF2):
    https://github.com/microsoft/uf2
+
+.. _Realtek Flash Programmer (MPCli):
+   https://docs.realmcu.com/tools/mpcli_tool/en/latest/mpcli/text_en/README.html
+
+.. _Realtek Supported Boards:
+   https://docs.zephyrproject.org/latest/boards/realtek/index.html
+
+.. _Alif Security Toolkit Quick Start Guide:
+   https://alifsemi.com/download/AQSG0002
+
+.. _Alif Security Toolkit User Guide:
+   https://alifsemi.com/download/AUGD0005

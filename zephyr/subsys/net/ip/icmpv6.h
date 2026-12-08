@@ -16,8 +16,14 @@
 #include <zephyr/sys/slist.h>
 #include <zephyr/types.h>
 
+#include <zephyr/net/icmp.h>
 #include <zephyr/net/net_ip.h>
 #include <zephyr/net/net_pkt.h>
+
+/* Names of the MLD message types in the IP stack and its tests */
+#define NET_ICMPV6_MLDv1_REPORT NET_ICMPV6_MLDV1_REPORT
+#define NET_ICMPV6_MLDv1_DONE   NET_ICMPV6_MLDV1_DONE
+#define NET_ICMPV6_MLDv2        NET_ICMPV6_MLDV2
 
 struct net_icmpv6_ns_hdr {
 	uint32_t reserved;
@@ -106,7 +112,7 @@ struct net_icmpv6_mld_query {
 	uint16_t max_response_code;
 	uint16_t reserved;
 	uint8_t mcast_address[NET_IPV6_ADDR_SIZE];
-	uint16_t flagg; /*S, QRV & QQIC */
+	uint16_t flag; /*S, QRV & QQIC */
 	uint16_t num_sources;
 } __packed;
 
@@ -128,6 +134,7 @@ struct net_icmpv6_ptb {
 #define NET_ICMPV6_ND_OPT_TLLAO       2
 #define NET_ICMPV6_ND_OPT_PREFIX_INFO 3
 #define NET_ICMPV6_ND_OPT_MTU         5
+#define NET_ICMPV6_ND_OPT_NONCE       14
 #define NET_ICMPV6_ND_OPT_ROUTE       24
 #define NET_ICMPV6_ND_OPT_RDNSS       25
 #define NET_ICMPV6_ND_OPT_DNSSL       31
@@ -140,19 +147,12 @@ struct net_icmpv6_ptb {
 #define NET_ICMPV6_NA_FLAG_ROUTER     0x80
 #define NET_ICMPV6_NA_FLAG_SOLICITED  0x40
 #define NET_ICMPV6_NA_FLAG_OVERRIDE   0x20
+/* Router Advertisement header flags, RFC 4861 ch. 4.2 */
+#define NET_ICMPV6_RA_HDR_FLAG_MANAGED 0x80
+#define NET_ICMPV6_RA_HDR_FLAG_OTHER   0x40
+
 #define NET_ICMPV6_RA_FLAG_ONLINK     0x80
 #define NET_ICMPV6_RA_FLAG_AUTONOMOUS 0x40
-
-#define NET_ICMPV6_DST_UNREACH    1	/* Destination unreachable */
-#define NET_ICMPV6_PACKET_TOO_BIG 2	/* Packet too big */
-#define NET_ICMPV6_TIME_EXCEEDED  3	/* Time exceeded */
-#define NET_ICMPV6_PARAM_PROBLEM  4	/* IPv6 header is bad */
-#define NET_ICMPV6_MLD_QUERY    130	/* Multicast Listener Query */
-#define NET_ICMPV6_RS           133	/* Router Solicitation */
-#define NET_ICMPV6_RA           134	/* Router Advertisement */
-#define NET_ICMPV6_NS           135	/* Neighbor Solicitation */
-#define NET_ICMPV6_NA           136	/* Neighbor Advertisement */
-#define NET_ICMPV6_MLDv2        143	/* Multicast Listener Report v2 */
 
 /* Codes for ICMPv6 Destination Unreachable message */
 #define NET_ICMPV6_DST_UNREACH_NO_ROUTE  0 /* No route to destination */
@@ -187,8 +187,24 @@ int net_icmpv6_send_error(struct net_pkt *pkt, uint8_t type, uint8_t code,
 			  uint32_t param);
 
 #if defined(CONFIG_NET_NATIVE_IPV6)
-enum net_verdict net_icmpv6_input(struct net_pkt *pkt,
-				  struct net_ipv6_hdr *ip_hdr);
+/**
+ * @brief Validate the header of a received ICMPv6 message.
+ * @param pkt Network packet, with the cursor at the ICMPv6 header. The
+ * cursor is moved behind the header.
+ * @param icmp_access Data access for the ICMPv6 header.
+ * @return ICMPv6 header, NULL if the message has to be dropped.
+ */
+struct net_icmp_hdr *net_icmpv6_input(struct net_pkt *pkt, struct net_pkt_data_access *icmp_access);
+
+/**
+ * @brief Pass a received ICMPv6 message to its handlers.
+ * @param pkt Network packet validated by net_icmpv6_input().
+ * @param ip_hdr IPv6 header of the packet.
+ * @param icmp_hdr ICMPv6 header returned by net_icmpv6_input().
+ * @return NET_OK if the packet was consumed, NET_DROP otherwise.
+ */
+enum net_verdict net_icmpv6_process(struct net_pkt *pkt, struct net_ipv6_hdr *ip_hdr,
+				    struct net_icmp_hdr *icmp_hdr);
 
 int net_icmpv6_create(struct net_pkt *pkt, uint8_t icmp_type, uint8_t icmp_code);
 int net_icmpv6_finalize(struct net_pkt *pkt, bool force_chksum);

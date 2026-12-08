@@ -6,6 +6,9 @@
 
 #include <zephyr/kernel.h>
 #include <zephyr/mem_mgmt/mem_attr.h>
+#include <zephyr/sys/math_extras.h>
+
+#include <string.h>
 
 #define _BUILD_MEM_ATTR_REGION(node_id)					\
 	{								\
@@ -49,8 +52,10 @@ int mem_attr_check_buf(void *v_addr, size_t size, uint32_t attr)
 
 		/* Check if the buffer is in the region */
 		if ((addr >= region->dt_addr) && (addr < region_end)) {
+			size_t buf_end;
+
 			/* Check if the buffer is entirely contained in the region */
-			if ((addr + size) <= region_end) {
+			if (!size_add_overflow(addr, size, &buf_end) && (buf_end <= region_end)) {
 				/* check if the attribute is correct */
 				return (region->dt_attr & attr) == attr ? 0 : -EINVAL;
 			}
@@ -58,4 +63,21 @@ int mem_attr_check_buf(void *v_addr, size_t size, uint32_t attr)
 		}
 	}
 	return -ENOBUFS;
+}
+
+int mem_attr_get_region_index_by_name(const char *target_name)
+{
+	const struct mem_attr_region_t *regions;
+	size_t num_regions;
+
+	num_regions = mem_attr_get_regions(&regions);
+
+	for (int i = 0; i < num_regions; ++i) {
+		if (regions[i].dt_name != NULL &&
+		    strcmp(regions[i].dt_name, target_name) == 0) {
+			return i;
+		}
+	}
+
+	return -ENOENT;
 }

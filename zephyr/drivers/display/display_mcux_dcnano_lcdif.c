@@ -1,13 +1,15 @@
 /*
- * Copyright 2023-2025 NXP
+ * Copyright 2023-2026 NXP
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 
 #define DT_DRV_COMPAT nxp_dcnano_lcdif
 
+#include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/display.h>
 #include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/reset.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/irq.h>
@@ -20,7 +22,7 @@
 
 LOG_MODULE_REGISTER(display_mcux_dcnano_lcdif, CONFIG_DISPLAY_LOG_LEVEL);
 
-#if DT_ENUM_IDX_OR(DT_NODELABEL(lcdif), version, 0) == 1
+#if DT_INST_ENUM_HAS_VALUE(0, version, dc8000)
 #define MCUX_DCNANO_LCDIF_FB_PITCH_ALIGN (64)
 #else
 #define MCUX_DCNANO_LCDIF_FB_PITCH_ALIGN (1)
@@ -29,7 +31,10 @@ LOG_MODULE_REGISTER(display_mcux_dcnano_lcdif, CONFIG_DISPLAY_LOG_LEVEL);
 struct mcux_dcnano_lcdif_config {
 	LCDIF_Type *base;
 	void (*irq_config_func)(const struct device *dev);
+	const struct device *clock_dev;
+	clock_control_subsys_t clock_subsys;
 	const struct gpio_dt_spec backlight_gpio;
+	struct reset_dt_spec reset;
 	lcdif_dpi_config_t dpi_config;
 	/* Pointer to start of first framebuffer */
 	uint8_t *fb_ptr;
@@ -47,7 +52,20 @@ struct mcux_dcnano_lcdif_data {
 	uint32_t fb_bytes;
 	/* Tracks index of next active driver framebuffer */
 	uint8_t next_idx;
+	/* The next framebuffer contains an unfinished partial update. */
+	bool draw_pending;
 };
+
+static void mcux_dcnano_lcdif_flush_rows(uint8_t *row, size_t row_bytes, size_t pitch_bytes,
+					 uint16_t height)
+{
+#if defined(CONFIG_HAS_MCUX_CACHE) && defined(CONFIG_MCUX_DCNANO_LCDIF_MAINTAIN_CACHE)
+	if (height > 0U) {
+		CACHE64_CleanCacheByRange((uint32_t)row,
+					  ((size_t)(height - 1U) * pitch_bytes) + row_bytes);
+	}
+#endif
+}
 
 static int mcux_dcnano_lcdif_write(const struct device *dev, const uint16_t x,
 			     const uint16_t y,
@@ -59,26 +77,31 @@ static int mcux_dcnano_lcdif_write(const struct device *dev, const uint16_t x,
 	uint32_t h_idx;
 	const uint8_t *src;
 	uint8_t *dst;
+	uint8_t *row;
 
 	__ASSERT((data->pixel_bytes * desc->pitch * desc->height) <=
 		desc->buf_size, "Input buffer too small");
 
 	LOG_DBG("W=%d, H=%d @%d,%d", desc->width, desc->height, x, y);
 
-	if ((x == 0) && (y == 0) &&
-		(desc->width == config->dpi_config.panelWidth) &&
-		(desc->height == config->dpi_config.panelHeight) &&
-		(desc->pitch == desc->width)) {
+	if ((x == 0) && (y == 0) && (desc->width == config->dpi_config.panelWidth) &&
+	    (desc->height == config->dpi_config.panelHeight) && (desc->pitch == desc->width) &&
+	    ((data->pixel_bytes * desc->pitch) == data->pitch_bytes)) {
 		/* We can use the display buffer directly, without copying */
 		LOG_DBG("Setting FB from %p->%p",
 			(void *)data->active_fb, (void *)buf);
 		data->active_fb = buf;
+		data->draw_pending = false;
+
+#if defined(CONFIG_HAS_MCUX_CACHE) && defined(CONFIG_MCUX_DCNANO_LCDIF_MAINTAIN_CACHE)
+		CACHE64_CleanCacheByRange((uint32_t)data->active_fb, data->fb_bytes);
+#endif
 	} else {
 		/* We must use partial framebuffer copy */
 		if (CONFIG_MCUX_DCNANO_LCDIF_FB_NUM == 0)  {
 			LOG_ERR("Partial display refresh requires driver framebuffers");
 			return -ENOTSUP;
-		} else if (data->active_fb != data->fb[data->next_idx]) {
+		} else if (!data->draw_pending && (data->active_fb != data->fb[data->next_idx])) {
 			/*
 			 * Copy the entirety of the current framebuffer to new
 			 * buffer, since we are changing the active buffer address
@@ -86,27 +109,36 @@ static int mcux_dcnano_lcdif_write(const struct device *dev, const uint16_t x,
 			src = data->active_fb;
 			dst = data->fb[data->next_idx];
 			memcpy(dst, src, data->fb_bytes);
+
+#if defined(CONFIG_HAS_MCUX_CACHE) && defined(CONFIG_MCUX_DCNANO_LCDIF_MAINTAIN_CACHE)
+			CACHE64_CleanCacheByRange((uint32_t)dst, data->fb_bytes);
+#endif
 		}
 		/* Write the display update to the active framebuffer */
 		src = buf;
-		dst = data->fb[data->next_idx];
-		dst += data->pixel_bytes * x + (y * data->pitch_bytes);
+		row = data->fb[data->next_idx];
+		row += data->pixel_bytes * x + (y * data->pitch_bytes);
+		dst = row;
 
 		for (h_idx = 0; h_idx < desc->height; h_idx++) {
 			memcpy(dst, src, data->pixel_bytes * desc->width);
 			src += data->pixel_bytes * desc->pitch;
 			dst += data->pitch_bytes;
 		}
+
+		mcux_dcnano_lcdif_flush_rows(row, (size_t)data->pixel_bytes * desc->width,
+					     data->pitch_bytes, desc->height);
+
+		data->draw_pending = desc->frame_incomplete;
+		if (data->draw_pending) {
+			return 0;
+		}
+
 		LOG_DBG("Setting FB from %p->%p", (void *) data->active_fb,
 			(void *) data->fb[data->next_idx]);
 		/* Set new active framebuffer */
 		data->active_fb = data->fb[data->next_idx];
 	}
-
-#if defined(CONFIG_HAS_MCUX_CACHE) && defined(CONFIG_MCUX_DCNANO_LCDIF_MAINTAIN_CACHE)
-	CACHE64_CleanCacheByRange((uint32_t) data->active_fb,
-					data->fb_bytes);
-#endif
 
 	k_sem_reset(&data->sem);
 
@@ -116,7 +148,7 @@ static int mcux_dcnano_lcdif_write(const struct device *dev, const uint16_t x,
 		(uint32_t)data->active_fb);
 	LCDIF_SetFrameBufferConfig(config->base, 0, &data->fb_config);
 
-#if DT_ENUM_IDX_OR(DT_NODELABEL(lcdif), version, 0) == 1
+#if DT_INST_ENUM_HAS_VALUE(0, version, dc8000)
 	LCDIF_Start(config->base);
 	LCDIF_SetUpdateReady(config->base);
 #endif
@@ -131,29 +163,72 @@ static int mcux_dcnano_lcdif_write(const struct device *dev, const uint16_t x,
 	return 0;
 }
 
+static const pixel_format_t mcux_dcnano_lcdif_supported_pixel_formats[] = {
+	PIXEL_FORMAT_RGB_565,
+	PIXEL_FORMAT_ARGB_8888,
+#if DT_INST_ENUM_HAS_VALUE(0, version, dc8000)
+	PIXEL_FORMAT_RGB_888,
+	PIXEL_FORMAT_BGR_888,
+	PIXEL_FORMAT_ABGR_8888,
+	PIXEL_FORMAT_RGBA_8888,
+	PIXEL_FORMAT_BGRA_8888,
+#endif
+	0,
+};
+
 static void mcux_dcnano_lcdif_get_capabilities(const struct device *dev,
 		struct display_capabilities *capabilities)
 {
 	const struct mcux_dcnano_lcdif_config *config = dev->config;
 	struct mcux_dcnano_lcdif_data *data = dev->data;
 
-	memset(capabilities, 0, sizeof(struct display_capabilities));
-
 	capabilities->y_resolution = config->dpi_config.panelHeight;
 	capabilities->x_resolution = config->dpi_config.panelWidth;
-	capabilities->supported_pixel_formats = (PIXEL_FORMAT_RGB_565 | PIXEL_FORMAT_ARGB_8888);
+	capabilities->supported_pixel_formats = mcux_dcnano_lcdif_supported_pixel_formats;
 	capabilities->current_orientation = DISPLAY_ORIENTATION_NORMAL;
+
 	switch (data->fb_config.format) {
 	case kLCDIF_PixelFormatRGB565:
 		capabilities->current_pixel_format = PIXEL_FORMAT_RGB_565;
 		break;
-#if DT_ENUM_IDX_OR(DT_NODELABEL(lcdif), version, 0) == 1
+#if DT_INST_ENUM_HAS_VALUE(0, version, dc8000)
+	case kLCDIF_PixelFormatRGB888:
+		switch (data->fb_config.inOrder) {
+		case kLCDIF_PixelInputOrderARGB:
+			capabilities->current_pixel_format = PIXEL_FORMAT_RGB_888;
+			break;
+		case kLCDIF_PixelInputOrderABGR:
+			capabilities->current_pixel_format = PIXEL_FORMAT_BGR_888;
+			break;
+		default:
+			/* Other LCDIF formats don't have a Zephyr enum yet */
+			break;
+		}
+		break;
 	case kLCDIF_PixelFormatARGB8888:
+		switch (data->fb_config.inOrder) {
+		case kLCDIF_PixelInputOrderARGB:
+			capabilities->current_pixel_format = PIXEL_FORMAT_ARGB_8888;
+			break;
+		case kLCDIF_PixelInputOrderABGR:
+			capabilities->current_pixel_format = PIXEL_FORMAT_ABGR_8888;
+			break;
+		case kLCDIF_PixelInputOrderRGBA:
+			capabilities->current_pixel_format = PIXEL_FORMAT_RGBA_8888;
+			break;
+		case kLCDIF_PixelInputOrderBGRA:
+			capabilities->current_pixel_format = PIXEL_FORMAT_BGRA_8888;
+			break;
+		default:
+			/* Other LCDIF formats don't have a Zephyr enum yet */
+			break;
+		}
+		break;
 #else
 	case kLCDIF_PixelFormatXRGB8888:
-#endif
 		capabilities->current_pixel_format = PIXEL_FORMAT_ARGB_8888;
 		break;
+#endif
 	default:
 		/* Other LCDIF formats don't have a Zephyr enum yet */
 		return;
@@ -182,8 +257,7 @@ static int mcux_dcnano_lcdif_display_blanking_on(const struct device *dev)
 }
 
 static int mcux_dcnano_lcdif_set_pixel_format(const struct device *dev,
-					const enum display_pixel_format
-					pixel_format)
+					      const pixel_format_t pixel_format)
 {
 	struct mcux_dcnano_lcdif_data *data = dev->data;
 	const struct mcux_dcnano_lcdif_config *config = dev->config;
@@ -194,13 +268,41 @@ static int mcux_dcnano_lcdif_set_pixel_format(const struct device *dev,
 		data->pixel_bytes = 2;
 		break;
 	case PIXEL_FORMAT_ARGB_8888:
-#if DT_ENUM_IDX_OR(DT_NODELABEL(lcdif), version, 0) == 1
+#if DT_INST_ENUM_HAS_VALUE(0, version, dc8000)
 		data->fb_config.format = kLCDIF_PixelFormatARGB8888;
+		data->fb_config.inOrder = kLCDIF_PixelInputOrderARGB;
 #else
 		data->fb_config.format = kLCDIF_PixelFormatXRGB8888;
 #endif
 		data->pixel_bytes = 4;
 		break;
+#if DT_INST_ENUM_HAS_VALUE(0, version, dc8000)
+	case PIXEL_FORMAT_RGB_888:
+		data->fb_config.format = kLCDIF_PixelFormatRGB888;
+		data->fb_config.inOrder = kLCDIF_PixelInputOrderARGB;
+		data->pixel_bytes = 3;
+		break;
+	case PIXEL_FORMAT_BGR_888:
+		data->fb_config.format = kLCDIF_PixelFormatRGB888;
+		data->fb_config.inOrder = kLCDIF_PixelInputOrderABGR;
+		data->pixel_bytes = 3;
+		break;
+	case PIXEL_FORMAT_ABGR_8888:
+		data->fb_config.format = kLCDIF_PixelFormatARGB8888;
+		data->fb_config.inOrder = kLCDIF_PixelInputOrderABGR;
+		data->pixel_bytes = 4;
+		break;
+	case PIXEL_FORMAT_RGBA_8888:
+		data->fb_config.format = kLCDIF_PixelFormatARGB8888;
+		data->fb_config.inOrder = kLCDIF_PixelInputOrderRGBA;
+		data->pixel_bytes = 4;
+		break;
+	case PIXEL_FORMAT_BGRA_8888:
+		data->fb_config.format = kLCDIF_PixelFormatARGB8888;
+		data->fb_config.inOrder = kLCDIF_PixelInputOrderBGRA;
+		data->pixel_bytes = 4;
+		break;
+#endif
 	default:
 		return -ENOTSUP;
 	}
@@ -212,6 +314,17 @@ static int mcux_dcnano_lcdif_set_pixel_format(const struct device *dev,
 	data->pitch_bytes = ROUND_UP((config->dpi_config.panelWidth * data->pixel_bytes),
 						MCUX_DCNANO_LCDIF_FB_PITCH_ALIGN);
 	data->fb_bytes = data->pitch_bytes * config->dpi_config.panelHeight;
+
+	/* Update frame buffer pointer. */
+	for (int i = 0; i < CONFIG_MCUX_DCNANO_LCDIF_FB_NUM; i++) {
+		/* Record pointers to each driver framebuffer */
+		data->fb[i] = config->fb_ptr + (data->fb_bytes * i);
+	}
+	data->active_fb = config->fb_ptr;
+	data->draw_pending = false;
+
+	/* Clear the framebuffer since the frame size may be larger. */
+	memset(config->fb_ptr, 0, data->fb_bytes * CONFIG_MCUX_DCNANO_LCDIF_FB_NUM);
 
 	return 0;
 }
@@ -235,9 +348,33 @@ static int mcux_dcnano_lcdif_init(const struct device *dev)
 	struct mcux_dcnano_lcdif_data *data = dev->data;
 	int ret;
 
+	if (config->clock_dev != NULL) {
+		if (!device_is_ready(config->clock_dev)) {
+			return -ENODEV;
+		}
+
+		ret = clock_control_on(config->clock_dev, config->clock_subsys);
+		if (ret != 0) {
+			return ret;
+		}
+	}
+
 	ret = gpio_pin_configure_dt(&config->backlight_gpio, GPIO_OUTPUT_ACTIVE);
 	if (ret) {
 		return ret;
+	}
+
+	if (config->reset.dev != NULL) {
+		if (!device_is_ready(config->reset.dev)) {
+			LOG_ERR("reset controller not ready");
+			return -ENODEV;
+		}
+
+		ret = reset_line_deassert_dt(&config->reset);
+		if (ret != 0) {
+			LOG_ERR("Failed to deassert reset line (%d)", ret);
+			return ret;
+		}
 	}
 
 	/* Convert pixel format from devicetree to the format used by HAL */
@@ -250,7 +387,7 @@ static int mcux_dcnano_lcdif_init(const struct device *dev)
 
 	LCDIF_DpiModeSetConfig(config->base, 0, &config->dpi_config);
 
-#if DT_ENUM_IDX_OR(DT_NODELABEL(lcdif), version, 0) == 1
+#if DT_INST_ENUM_HAS_VALUE(0, version, dc8000)
 	lcdif_panel_config_t panel_config;
 
 	LCDIF_PanelGetDefaultConfig(&panel_config);
@@ -296,9 +433,9 @@ static DEVICE_API(display, mcux_dcnano_lcdif_api) = {
 	DT_INST_PROP(n, height)
 
 /* Place the frame buffer in secondary RAM if specified, otherwise use default RAM */
-#define MCUX_DCNANO_LCDIF_FB_PLACEMENT(n)					\
-	COND_CODE_1(DT_INST_NODE_HAS_PROP(n, ext_ram),				\
-	(Z_GENERIC_SECTION(LINKER_DT_NODE_REGION_NAME(DT_INST_PHANDLE(n, ext_ram)))), \
+#define MCUX_DCNANO_LCDIF_FB_PLACEMENT(n)						\
+	COND_CODE_1(DT_INST_NODE_HAS_PROP(n, ext_ram),					\
+	(Z_GENERIC_SECTION(LINKER_DT_NODE_REGION_NAME(DT_INST_PHANDLE(n, ext_ram)))),	\
 	())
 
 /* Use 4 Bpp to calculate the largest possible framebuffer size. */
@@ -310,7 +447,7 @@ static DEVICE_API(display, mcux_dcnano_lcdif_api) = {
 
 #define MCUX_DCNANO_LCDIF_FRAMEBUFFER(n) mcux_dcnano_lcdif_frame_buffer_##n
 
-#if DT_ENUM_IDX_OR(DT_NODELABEL(lcdif), version, 0) == 1
+#if DT_INST_ENUM_HAS_VALUE(0, version, dc8000)
 #define MCUX_DCNANO_LCDIF_FB_CONFIG(n)						\
 		.fb_config = {							\
 			.enable = true,						\
@@ -354,7 +491,13 @@ static DEVICE_API(display, mcux_dcnano_lcdif_api) = {
 	struct mcux_dcnano_lcdif_config mcux_dcnano_lcdif_config_##n = {	\
 		.base = (LCDIF_Type *) DT_INST_REG_ADDR(n),			\
 		.irq_config_func = mcux_dcnano_lcdif_config_func_##n,		\
+		.clock_dev = COND_CODE_1(DT_INST_NODE_HAS_PROP(n, clocks),	\
+			(DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(n))), (NULL)),	\
+		.clock_subsys = COND_CODE_1(DT_INST_NODE_HAS_PROP(n, clocks),	\
+			((clock_control_subsys_t)DT_INST_CLOCKS_CELL(n, name)),	\
+			((clock_control_subsys_t)0U)),				\
 		.backlight_gpio = GPIO_DT_SPEC_INST_GET(n, backlight_gpios),	\
+		.reset = RESET_DT_SPEC_INST_GET_OR(n, {0}),			\
 		.dpi_config = {							\
 			.panelWidth = DT_INST_PROP(n, width),			\
 			.panelHeight = DT_INST_PROP(n, height),			\

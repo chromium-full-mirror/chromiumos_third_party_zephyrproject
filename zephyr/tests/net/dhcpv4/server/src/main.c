@@ -44,6 +44,11 @@ static struct test_dhcpv4_server_ctx {
 	int lease_time;
 	bool broadcast;
 	bool send_echo_reply;
+	/* When true, append DHCP option 114 (RFC 8910 captive portal URI) to
+	 * the Parameter Request List in the next Discover/Request, and expect
+	 * the server reply to carry option 114.
+	 */
+	bool request_captive_portal;
 } test_ctx;
 
 struct test_lease_count {
@@ -57,7 +62,7 @@ struct test_lease_count {
 #define NO_LEASE_TIME -1
 #define TEST_XID 0x12345678
 
-#define TEST_TIMEOUT K_MSEC(100)
+#define TEST_TIMEOUT K_MSEC(500)
 
 static void server_iface_init(struct net_if *iface)
 {
@@ -123,7 +128,7 @@ static int server_send(const struct device *dev, struct net_pkt *pkt)
 	return 0;
 }
 
-static struct dummy_api server_if_api = {
+static DEVICE_API(dummy, server_if_api) = {
 	.iface_api.init = server_iface_init,
 	.send = server_send,
 };
@@ -205,8 +210,14 @@ static void client_prepare_test_msg(
 	}
 
 	net_pkt_write_u8(pkt, DHCPV4_OPTIONS_REQ_LIST);
-	net_pkt_write_u8(pkt, 1);
-	net_pkt_write_u8(pkt, DHCPV4_OPTIONS_SUBNET_MASK);
+	if (test_ctx.request_captive_portal) {
+		net_pkt_write_u8(pkt, 2);
+		net_pkt_write_u8(pkt, DHCPV4_OPTIONS_SUBNET_MASK);
+		net_pkt_write_u8(pkt, DHCPV4_OPTIONS_CAPTIVE_PORTAL);
+	} else {
+		net_pkt_write_u8(pkt, 1);
+		net_pkt_write_u8(pkt, DHCPV4_OPTIONS_SUBNET_MASK);
+	}
 
 	if (test_ctx.client_id) {
 		net_pkt_write_u8(pkt, DHCPV4_OPTIONS_CLIENT_ID);
@@ -291,7 +302,7 @@ static void client_send_release(void)
 		&test_ctx.assigned_ip);
 
 	/* Small delay to let the DHCP server process the packet */
-	k_msleep(10);
+	k_msleep(50);
 }
 
 static void client_send_decline(void)
@@ -302,7 +313,7 @@ static void client_send_decline(void)
 		&test_ctx.assigned_ip, NULL);
 
 	/* Small delay to let the DHCP server process the packet */
-	k_msleep(10);
+	k_msleep(50);
 }
 
 static void client_send_inform(void)
@@ -482,6 +493,59 @@ static void verify_option_uint8(struct net_pkt *pkt, uint8_t opt_type,
 	verify_option(pkt, opt_type, &optval, sizeof(optval));
 }
 
+#if defined(CONFIG_NET_DHCPV4_SERVER_OPTION_CAPTIVE_PORTAL)
+/* Build the URI the server is expected to return in DHCP option 114, mirroring
+ * the encoding logic in subsys/net/lib/dhcpv4/dhcpv4_server.c
+ * dhcpv4_encode_captive_portal_uri_option(): use the Kconfig override when
+ * non-empty, otherwise "http://<server_addr>/generate_204".
+ */
+static void verify_captive_portal_in_reply(struct net_pkt *pkt)
+{
+	char auto_uri[NET_IPV4_ADDR_LEN + sizeof("http://") + sizeof("/generate_204")];
+	const char *override = CONFIG_NET_DHCPV4_SERVER_OPTION_CAPTIVE_PORTAL_URI;
+	const char *expected;
+	size_t expected_len;
+
+	if (override[0] != '\0') {
+		expected = override;
+		expected_len = strlen(override);
+	} else {
+		char addr_str[NET_IPV4_ADDR_LEN];
+		int n;
+
+		zassert_not_null(net_addr_ntop(NET_AF_INET, &server_addr, addr_str,
+					       sizeof(addr_str)),
+				 "Could not format server address");
+		n = snprintk(auto_uri, sizeof(auto_uri), "http://%s/generate_204",
+			     addr_str);
+		zassert_true(n > 0 && (size_t)n < sizeof(auto_uri),
+			     "Auto captive portal URI did not fit");
+		expected = auto_uri;
+		expected_len = (size_t)n;
+	}
+
+	zassert_true(expected_len <= UINT8_MAX,
+		     "Expected captive portal URI exceeds DHCP option length");
+
+	verify_option(pkt, DHCPV4_OPTIONS_CAPTIVE_PORTAL, expected,
+		      (uint8_t)expected_len);
+}
+#endif /* CONFIG_NET_DHCPV4_SERVER_OPTION_CAPTIVE_PORTAL */
+
+static void verify_captive_portal_in_reply_or_absent(struct net_pkt *pkt)
+{
+	if (test_ctx.request_captive_portal) {
+#if defined(CONFIG_NET_DHCPV4_SERVER_OPTION_CAPTIVE_PORTAL)
+		verify_captive_portal_in_reply(pkt);
+#else
+		zassert_unreachable("request_captive_portal set without "
+				    "CONFIG_NET_DHCPV4_SERVER_OPTION_CAPTIVE_PORTAL");
+#endif
+	} else {
+		verify_no_option(pkt, DHCPV4_OPTIONS_CAPTIVE_PORTAL);
+	}
+}
+
 static void verify_offer(bool broadcast)
 {
 	NET_PKT_DATA_ACCESS_DEFINE(ipv4_access, struct net_ipv4_hdr);
@@ -571,6 +635,7 @@ static void verify_offer(bool broadcast)
 		      strlen(test_ctx.client_id));
 	verify_option(pkt, DHCPV4_OPTIONS_SUBNET_MASK, netmask.s4_addr,
 		      sizeof(struct net_in_addr));
+	verify_captive_portal_in_reply_or_absent(pkt);
 	verify_no_option(pkt, DHCPV4_OPTIONS_REQ_IPADDR);
 	verify_no_option(pkt, DHCPV4_OPTIONS_REQ_LIST);
 }
@@ -763,6 +828,7 @@ static void verify_ack(bool inform, bool renew)
 	}
 	verify_option(pkt, DHCPV4_OPTIONS_SUBNET_MASK, netmask.s4_addr,
 		      sizeof(struct net_in_addr));
+	verify_captive_portal_in_reply_or_absent(pkt);
 	verify_no_option(pkt, DHCPV4_OPTIONS_REQ_IPADDR);
 	verify_no_option(pkt, DHCPV4_OPTIONS_REQ_LIST);
 }
@@ -836,8 +902,8 @@ ZTEST(dhcpv4_server_tests, test_expiry)
 	test_ctx.lease_time = 1;
 	client_get_lease(true);
 
-	/* Add extra 10ms to avoid race. */
-	k_msleep(1000 + 10);
+	/* Add extra 50ms to avoid race. */
+	k_msleep(1000 + 50);
 	verify_lease_count(0, 0, 0);
 }
 
@@ -886,8 +952,8 @@ ZTEST(dhcpv4_server_tests, test_decline)
 	verify_lease_count(0, 0, 1);
 	verify_declined_address(&test_ctx.assigned_ip);
 
-	/* Add extra 10ms to avoid race. */
-	k_msleep(1000 + 10);
+	/* Add extra 50ms to avoid race. */
+	k_msleep(1000 + 50);
 	verify_lease_count(0, 0, 0);
 }
 
@@ -904,7 +970,7 @@ ZTEST(dhcpv4_server_tests, test_declined_reuse)
 			oldest_addr = test_ctx.assigned_ip;
 		}
 		client_send_decline();
-		k_msleep(10);
+		k_msleep(50);
 	}
 
 	verify_lease_count(0, 0, 4);
@@ -920,7 +986,7 @@ ZTEST(dhcpv4_server_tests, test_declined_reuse)
 	test_pkt_free();
 
 	zassert_equal(oldest_addr.s_addr, test_ctx.assigned_ip.s_addr,
-		      "Should've reassing oldest declined address");
+		      "Should've reassign oldest declined address");
 }
 
 /* Verify that the DHCP server replies with ACK for a Inform message, w/o
@@ -980,6 +1046,182 @@ ZTEST(dhcpv4_server_tests, test_icmp_probe)
 	verify_address_after_probe();
 }
 
+#define STOPPER_STACK_SIZE 2048
+
+static K_THREAD_STACK_DEFINE(stopper_stack, STOPPER_STACK_SIZE);
+static struct k_thread stopper_thread;
+static K_SEM_DEFINE(stopper_go, 0, 1);
+static K_SEM_DEFINE(stopper_done, 0, 1);
+static int stopper_ret;
+
+static void stopper_fn(void *p1, void *p2, void *p3)
+{
+	ARG_UNUSED(p1);
+	ARG_UNUSED(p2);
+	ARG_UNUSED(p3);
+
+	k_sem_take(&stopper_go, K_FOREVER);
+	stopper_ret = net_dhcpv4_server_stop(test_ctx.iface);
+	k_sem_give(&stopper_done);
+}
+
+static void hold_lock_until_timer_blocked_cb(struct net_if *iface,
+					     struct dhcpv4_addr_slot *lease,
+					     void *user_data)
+{
+	ARG_UNUSED(iface);
+	ARG_UNUSED(lease);
+	ARG_UNUSED(user_data);
+
+	/* The lease expires while the server lock is held here, so the lease
+	 * timer handler blocks on the lock.
+	 */
+	k_msleep(1000 + 100);
+
+	/* The stopper has a higher priority than the work queue, so it gets the
+	 * lock before the timer handler once the lock is released.
+	 */
+	k_sem_give(&stopper_go);
+	k_msleep(100);
+}
+
+/* Verify that stopping the server does not hang when the lease timer handler
+ * is waiting for the server lock.
+ */
+ZTEST(dhcpv4_server_tests, test_stop_with_timer_handler_waiting)
+{
+	struct test_lease_count count;
+	int ret;
+
+	test_ctx.lease_time = 1;
+	client_get_lease(true);
+
+	k_sem_reset(&stopper_go);
+	k_sem_reset(&stopper_done);
+	stopper_ret = -EINPROGRESS;
+
+	k_thread_create(&stopper_thread, stopper_stack,
+			K_THREAD_STACK_SIZEOF(stopper_stack), stopper_fn,
+			NULL, NULL, NULL, K_PRIO_COOP(0), 0, K_NO_WAIT);
+
+	ret = net_dhcpv4_server_foreach_lease(test_ctx.iface,
+					      hold_lock_until_timer_blocked_cb,
+					      NULL);
+	zassert_ok(ret, "Failed to iterate leases");
+
+	ret = k_sem_take(&stopper_done, K_SECONDS(5));
+	zassert_ok(ret, "Server stop did not complete");
+	zexpect_ok(stopper_ret, "Server stop failed");
+
+	ret = k_thread_join(&stopper_thread, K_SECONDS(1));
+	zexpect_ok(ret, "Stopper thread did not exit");
+
+	ret = net_dhcpv4_server_foreach_lease(test_ctx.iface, lease_count_cb,
+					      &count);
+	zexpect_equal(ret, -ENOENT, "Server still running after stop");
+
+	/* The slot can be used again after the stop. */
+	ret = net_dhcpv4_server_start(test_ctx.iface, &test_base_addr);
+	zexpect_ok(ret, "Failed to restart server");
+}
+
+static void inject_icmp_echo_reply(void)
+{
+	struct net_icmpv4_echo_req echo = { 0 };
+	struct net_pkt *reply;
+
+	reply = net_pkt_alloc_with_buffer(test_ctx.iface, sizeof(echo),
+					  NET_AF_INET, NET_IPPROTO_ICMP, K_FOREVER);
+	zassert_not_null(reply, "Failed to allocate echo reply");
+
+	zassert_ok(net_ipv4_create(reply, &test_base_addr, &server_addr),
+		   "Failed to create IPv4 header");
+	zassert_ok(net_icmpv4_create(reply, NET_ICMPV4_ECHO_REPLY, 0),
+		   "Failed to create ICMP header");
+	zassert_ok(net_pkt_write(reply, &echo, sizeof(echo)),
+		   "Failed to write echo reply");
+
+	net_pkt_cursor_init(reply);
+	net_ipv4_finalize(reply, NET_IPPROTO_ICMP);
+
+	zassert_ok(net_recv_data(test_ctx.iface, reply), "Failed to receive data");
+}
+
+static void hold_lock_until_echo_handler_blocked_cb(struct net_if *iface,
+						    struct dhcpv4_addr_slot *lease,
+						    void *user_data)
+{
+	ARG_UNUSED(iface);
+	ARG_UNUSED(lease);
+	ARG_UNUSED(user_data);
+
+	/* The RX thread passes the echo reply to the ICMP probe handler, which
+	 * blocks on the server lock held here.
+	 */
+	inject_icmp_echo_reply();
+	k_msleep(100);
+
+	/* The stopper has a higher priority than the RX thread, so it gets the
+	 * lock before the echo reply handler once the lock is released.
+	 */
+	k_sem_give(&stopper_go);
+	k_msleep(100);
+}
+
+/* Verify that stopping the server does not hang when the ICMP probe handler
+ * is waiting for the server lock.
+ */
+ZTEST(dhcpv4_server_tests, test_stop_with_echo_reply_handler_waiting)
+{
+	struct test_lease_count count;
+	int ret;
+
+	if (CONFIG_NET_DHCPV4_SERVER_ICMP_PROBE_TIMEOUT == 0) {
+		ztest_test_skip();
+	}
+
+	client_get_lease(true);
+
+	k_sem_reset(&stopper_go);
+	k_sem_reset(&stopper_done);
+	stopper_ret = -EINPROGRESS;
+
+	k_thread_create(&stopper_thread, stopper_stack,
+			K_THREAD_STACK_SIZEOF(stopper_stack), stopper_fn,
+			NULL, NULL, NULL, K_PRIO_COOP(0), 0, K_NO_WAIT);
+
+	ret = net_dhcpv4_server_foreach_lease(test_ctx.iface,
+					      hold_lock_until_echo_handler_blocked_cb,
+					      NULL);
+	zassert_ok(ret, "Failed to iterate leases");
+
+	ret = k_sem_take(&stopper_done, K_SECONDS(5));
+	zassert_ok(ret, "Server stop did not complete");
+	zexpect_ok(stopper_ret, "Server stop failed");
+
+	ret = k_thread_join(&stopper_thread, K_SECONDS(1));
+	zexpect_ok(ret, "Stopper thread did not exit");
+
+	ret = net_dhcpv4_server_foreach_lease(test_ctx.iface, lease_count_cb,
+					      &count);
+	zexpect_equal(ret, -ENOENT, "Server still running after stop");
+
+	/* Probing works after a restart. */
+	ret = net_dhcpv4_server_start(test_ctx.iface, &test_base_addr);
+	zassert_ok(ret, "Failed to restart server");
+
+	test_ctx.send_echo_reply = true;
+
+	client_send_discover();
+	verify_offer(false);
+	test_pkt_free();
+
+	verify_lease_count(1, 0, 1);
+	zexpect_not_equal(test_ctx.assigned_ip.s_addr,
+			  test_ctx.declined_ip.s_addr,
+			  "Server offered the conflicting address");
+}
+
 /* Verify that the DHCP server can start and validate input properly. */
 ZTEST(dhcpv4_server_tests_no_init, test_initialization)
 {
@@ -999,6 +1241,43 @@ ZTEST(dhcpv4_server_tests_no_init, test_initialization)
 	net_dhcpv4_server_stop(test_ctx.iface);
 }
 
+#if defined(CONFIG_NET_DHCPV4_SERVER_OPTION_CAPTIVE_PORTAL)
+/* Verify that the DHCP server includes option 114 (RFC 8910 captive portal URI)
+ * in the Offer when the client lists 114 in the Parameter Request List.
+ */
+ZTEST(dhcpv4_server_tests, test_discover_captive_portal)
+{
+	test_ctx.request_captive_portal = true;
+
+	client_send_discover();
+	verify_offer(false);
+	test_pkt_free();
+
+	verify_lease_count(1, 0, 0);
+	verify_reserved_address(&test_ctx.assigned_ip);
+}
+
+/* Verify that the DHCP server also includes option 114 in the Ack of a full
+ * Discover+Request cycle, not just in the Offer.
+ */
+ZTEST(dhcpv4_server_tests, test_request_captive_portal)
+{
+	test_ctx.request_captive_portal = true;
+
+	client_send_discover();
+	verify_offer(false);
+	verify_lease_count(1, 0, 0);
+	test_pkt_free();
+
+	client_send_request_solicit();
+	verify_ack(false, false);
+	test_pkt_free();
+
+	verify_lease_count(0, 1, 0);
+	verify_allocated_address(&test_ctx.assigned_ip);
+}
+#endif /* CONFIG_NET_DHCPV4_SERVER_OPTION_CAPTIVE_PORTAL */
+
 static void dhcpv4_server_tests_before(void *fixture)
 {
 	ARG_UNUSED(fixture);
@@ -1009,6 +1288,7 @@ static void dhcpv4_server_tests_before(void *fixture)
 	test_ctx.pkt = NULL;
 	test_ctx.lease_time = NO_LEASE_TIME;
 	test_ctx.send_echo_reply = false;
+	test_ctx.request_captive_portal = false;
 	memset(&test_ctx.assigned_ip, 0, sizeof(test_ctx.assigned_ip));
 
 	net_dhcpv4_server_start(test_ctx.iface, &test_base_addr);

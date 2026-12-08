@@ -14,6 +14,9 @@
 #include <zephyr/kernel.h>
 #include <kernel_internal.h>
 #include <zephyr/arch/cpu.h>
+#ifdef CONFIG_ARM_PAC_PER_THREAD
+#include <zephyr/arch/arm64/pac.h>
+#endif
 
 /*
  * Note about stack usage:
@@ -75,13 +78,6 @@
  *  values are reset accordingly in arch_user_mode_enter().
  */
 
-#ifdef CONFIG_USERSPACE
-static bool is_user(struct k_thread *thread)
-{
-	return (thread->base.user_options & K_USER) != 0;
-}
-#endif
-
 void arch_new_thread(struct k_thread *thread, k_thread_stack_t *stack,
 		     char *stack_ptr, k_thread_entry_t entry,
 		     void *p1, void *p2, void *p3)
@@ -120,7 +116,7 @@ void arch_new_thread(struct k_thread *thread, k_thread_stack_t *stack,
 	 * If the new thread is a user thread we jump into
 	 * arch_user_mode_enter() when still in EL1.
 	 */
-	if (is_user(thread)) {
+	if (k_thread_is_user_thread(thread)) {
 		pInitCtx->elr = (uint64_t)arch_user_mode_enter;
 	} else {
 		pInitCtx->elr = (uint64_t)z_thread_entry;
@@ -149,6 +145,11 @@ void arch_new_thread(struct k_thread *thread, k_thread_stack_t *stack,
 	thread->arch.stack_limit = (uint64_t)stack + Z_ARM64_STACK_GUARD_SIZE;
 	z_arm64_thread_mem_domains_init(thread);
 #endif
+
+#ifdef CONFIG_ARM_PAC_PER_THREAD
+	/* Generate unique PAC keys for this thread */
+	z_arm64_pac_keys_generate(&thread->arch.pac_keys);
+#endif
 }
 
 #ifdef CONFIG_USERSPACE
@@ -169,13 +170,21 @@ FUNC_NORETURN void arch_user_mode_enter(k_thread_entry_t user_entry,
 	/* Top of the privileged non-user-accessible part of the stack */
 	stack_el1 = (uintptr_t)(_current->stack_obj + ARCH_THREAD_STACK_RESERVED);
 
+	/* We don't want to be disturbed when playing with SPSR and ELR.
+	 *
+	 * Lock interrupts before pinning the entry point and arguments into
+	 * x0-x3 below. arch_irq_lock() is normally inlined, but when the build
+	 * disables inlining (e.g. code coverage adds -fno-inline) it is emitted
+	 * as a real call. Such a call between the register assignments and the
+	 * eret would clobber those caller-saved registers, so keep it ahead of
+	 * them: no function call must sit between the assignments and the eret.
+	 */
+	arch_irq_lock();
+
 	register void *x0 __asm__("x0") = user_entry;
 	register void *x1 __asm__("x1") = p1;
 	register void *x2 __asm__("x2") = p2;
 	register void *x3 __asm__("x3") = p3;
-
-	/* we don't want to be disturbed when playing with SPSR and ELR */
-	arch_irq_lock();
 
 	/* set up and drop into EL0 */
 	__asm__ volatile (

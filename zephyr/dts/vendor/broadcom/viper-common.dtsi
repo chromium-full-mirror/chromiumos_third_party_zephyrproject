@@ -7,8 +7,8 @@
 / {
 	soc {
 		sram0: memory@400000 {
-			device_type = "memory";
 			reg = <0x00400000 0x80000>;
+			device_type = "memory";
 		};
 
 		uart0: uart@40020000 {
@@ -44,7 +44,7 @@
 		#size-cells = <2>;
 
 		pcie0_ep: pcie@4e100000 {
-			compatible = "brcm,iproc-pcie-ep";
+			compatible = "brcm,iproc-pcie-ep-v2", "brcm,iproc-pcie-ep";
 			reg = <0x0 0x4e100000 0x0 0x2100>,
 			      <0x0 0x50000000 0x0 0x8000000>,
 			      <0x4 0x0 0x0 0x8000000>;

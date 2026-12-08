@@ -157,6 +157,8 @@ struct bt_hci_cmd_hdr {
 #define BT_FEAT_2EV3_PKT(feat)                  BT_FEAT_TEST(feat, 0, 5, 5)
 #define BT_FEAT_3EV3_PKT(feat)                  BT_FEAT_TEST(feat, 0, 5, 6)
 #define BT_FEAT_3SLOT_PKT(feat)                 BT_FEAT_TEST(feat, 0, 5, 7)
+/** Test if the Non-Flushable Packet Boundary Flag feature is supported */
+#define BT_FEAT_NON_FLUSH_PB(feat)              BT_FEAT_TEST(feat, 0, 6, 6)
 
 /* LE features */
 #define BT_LE_FEAT_BIT_ENC                      0
@@ -230,6 +232,9 @@ struct bt_hci_cmd_hdr {
 						  BT_LE_FEAT_BIT_PHY_CODED)
 #define BT_FEAT_LE_PRIVACY(feat)                  BT_LE_FEAT_TEST(feat, \
 						  BT_LE_FEAT_BIT_PRIVACY)
+/** Test if the Extended Scanner Filter Policies feature is supported */
+#define BT_FEAT_LE_EXT_SCAN(feat)                 BT_LE_FEAT_TEST(feat, \
+						  BT_LE_FEAT_BIT_EXT_SCAN)
 #define BT_FEAT_LE_EXT_ADV(feat)                  BT_LE_FEAT_TEST(feat, \
 						  BT_LE_FEAT_BIT_EXT_ADV)
 #define BT_FEAT_LE_EXT_PER_ADV(feat)              BT_LE_FEAT_TEST(feat, \
@@ -280,6 +285,9 @@ struct bt_hci_cmd_hdr {
 						  BT_LE_FEAT_BIT_ADV_CODING_SEL)
 #define BT_FEAT_LE_ADV_CODING_SEL_HOST(feat)	  BT_LE_FEAT_TEST(feat, \
 						  BT_LE_FEAT_BIT_ADV_CODING_SEL_HOST)
+/** Test if the Decision-Based Advertising Filtering feature is supported */
+#define BT_FEAT_LE_DECISION_ADV_FILTER(feat)      BT_LE_FEAT_TEST(feat, \
+						  BT_LE_FEAT_BIT_DECISION_ADV_FILTER)
 #define BT_FEAT_LE_PAWR_ADVERTISER(feat)	  BT_LE_FEAT_TEST(feat, \
 						  BT_LE_FEAT_BIT_PAWR_ADVERTISER)
 #define BT_FEAT_LE_PAWR_SCANNER(feat)             BT_LE_FEAT_TEST(feat, \
@@ -511,6 +519,16 @@ struct bt_hci_cp_accept_sync_conn_req {
 	uint16_t  pkt_type;
 } __packed;
 
+/** HCI Reject Synchronous Connection Request command opcode */
+#define BT_HCI_OP_REJECT_SYNC_CONN_REQ          BT_OP(BT_OGF_LINK_CTRL, 0x002a) /* 0x042a */
+/** HCI Reject Synchronous Connection Request command parameters */
+struct bt_hci_cp_reject_sync_conn_req {
+	/** Address of the device that requests the connection */
+	bt_addr_t bdaddr;
+	/** Reason of the rejection, 0x0D to 0x0F */
+	uint8_t   reason;
+} __packed;
+
 #define BT_HCI_OP_REJECT_CONN_REQ               BT_OP(BT_OGF_LINK_CTRL, 0x000a) /* 0x040a */
 struct bt_hci_cp_reject_conn_req {
 	bt_addr_t bdaddr;
@@ -547,6 +565,53 @@ struct bt_hci_rp_pin_code_neg_reply {
 	uint8_t   status;
 	bt_addr_t bdaddr;
 } __packed;
+
+/** HCI Change Connection Packet Type opcode */
+#define BT_HCI_OP_CHANGE_CONN_PACKET_TYPE       BT_OP(BT_OGF_LINK_CTRL, 0x000f) /* 0x040f */
+/** HCI Change Connection Packet Type command parameters */
+struct bt_hci_cp_change_conn_packet_type {
+	/** Connection handle */
+	uint16_t handle;
+	/** Packet type bitmask */
+	uint16_t packet_type;
+} __packed;
+
+/* ACL packet type bits for HCI_Change_Connection_Packet_Type command.
+ * BR packet types (set bit = may be used):
+ *   See Core Spec v6.0, Vol 4, Part E, Section 7.1.14
+ * EDR packet types (set bit = shall NOT be used):
+ *   Note: EDR bits use reverse logic compared to BR bits.
+ */
+/** 2-DH1 shall not be used */
+#define BT_HCI_ACL_PKT_TYPE_NO_2DH1            BIT(1)
+/** 3-DH1 shall not be used */
+#define BT_HCI_ACL_PKT_TYPE_NO_3DH1            BIT(2)
+/** DM1 may be used */
+#define BT_HCI_ACL_PKT_TYPE_DM1                BIT(3)
+/** DH1 may be used */
+#define BT_HCI_ACL_PKT_TYPE_DH1                BIT(4)
+/** 2-DH3 shall not be used */
+#define BT_HCI_ACL_PKT_TYPE_NO_2DH3            BIT(8)
+/** 3-DH3 shall not be used */
+#define BT_HCI_ACL_PKT_TYPE_NO_3DH3            BIT(9)
+/** DM3 may be used */
+#define BT_HCI_ACL_PKT_TYPE_DM3                BIT(10)
+/** DH3 may be used */
+#define BT_HCI_ACL_PKT_TYPE_DH3                BIT(11)
+/** 2-DH5 shall not be used */
+#define BT_HCI_ACL_PKT_TYPE_NO_2DH5            BIT(12)
+/** 3-DH5 shall not be used */
+#define BT_HCI_ACL_PKT_TYPE_NO_3DH5            BIT(13)
+/** DM5 may be used */
+#define BT_HCI_ACL_PKT_TYPE_DM5                BIT(14)
+/** DH5 may be used */
+#define BT_HCI_ACL_PKT_TYPE_DH5                BIT(15)
+
+/** Bitmask of all BR basic rate ACL packet types */
+#define BT_HCI_ACL_PKT_TYPE_BR_MASK \
+	(BT_HCI_ACL_PKT_TYPE_DM1 | BT_HCI_ACL_PKT_TYPE_DH1 | \
+	 BT_HCI_ACL_PKT_TYPE_DM3 | BT_HCI_ACL_PKT_TYPE_DH3 | \
+	 BT_HCI_ACL_PKT_TYPE_DM5 | BT_HCI_ACL_PKT_TYPE_DH5)
 
 #define BT_HCI_OP_AUTH_REQUESTED                BT_OP(BT_OGF_LINK_CTRL, 0x0011) /* 0x0411 */
 struct bt_hci_cp_auth_requested {
@@ -678,6 +743,28 @@ struct bt_hci_cp_exit_sniff_mode {
 	uint16_t handle;
 } __packed;
 
+/** HCI Sniff Subrating command opcode */
+#define BT_HCI_OP_SNIFF_SUBRATING              BT_OP(BT_OGF_LINK_POLICY, 0x0011) /* 0x0811 */
+/** HCI Sniff Subrating command parameters */
+struct bt_hci_cp_sniff_subrating {
+	/** ACL connection handle */
+	uint16_t handle;
+	/** Maximum latency */
+	uint16_t max_latency;
+	/** Minimum remote timeout */
+	uint16_t min_remote_timeout;
+	/** Minimum local timeout */
+	uint16_t min_local_timeout;
+} __packed;
+
+/** HCI Sniff Subrating return parameters */
+struct bt_hci_rp_sniff_subrating {
+	/** Status */
+	uint8_t  status;
+	/** ACL connection handle */
+	uint16_t handle;
+} __packed;
+
 #define BT_HCI_OP_SET_EVENT_MASK                BT_OP(BT_OGF_BASEBAND, 0x0001) /* 0x0c01 */
 struct bt_hci_cp_set_event_mask {
 	uint8_t  events[8];
@@ -712,75 +799,47 @@ struct bt_hci_rp_write_conn_accept_timeout {
 #define BT_BREDR_SCAN_INQUIRY                   0x01
 #define BT_BREDR_SCAN_PAGE                      0x02
 
+/** HCI opcode for Write Page Scan Activity. */
+#define BT_HCI_OP_WRITE_PAGE_SCAN_ACTIVITY      BT_OP(BT_OGF_BASEBAND, 0x001c) /* 0x0c1c */
+/** HCI command parameters for Write Page Scan Activity. */
+struct bt_hci_cp_write_page_scan_activity {
+	/** Page scan interval in 0.625 ms units. */
+	uint16_t interval;
+	/** Page scan window in 0.625 ms units. */
+	uint16_t window;
+} __packed;
+
+/** HCI opcode for Write Inquiry Scan Activity. */
+#define BT_HCI_OP_WRITE_INQUIRY_SCAN_ACTIVITY   BT_OP(BT_OGF_BASEBAND, 0x001e) /* 0x0c1e */
+/** HCI command parameters for Write Inquiry Scan Activity. */
+struct bt_hci_cp_write_inquiry_scan_activity {
+	/** Inquiry scan interval in 0.625 ms units. */
+	uint16_t interval;
+	/** Inquiry scan window in 0.625 ms units. */
+	uint16_t window;
+} __packed;
+
 #define BT_HCI_OP_READ_CLASS_OF_DEVICE          BT_OP(BT_OGF_BASEBAND, 0x0023) /* 0x0c23 */
 struct bt_hci_rp_read_class_of_device {
 	uint8_t  status;
 	uint8_t  class_of_device[3];
 } __packed;
 
-#define BT_COD(major_service, major_device, minor_device)                         \
-	(((uint32_t)major_service << 13) | ((uint32_t)major_device << 8) |            \
-	 ((uint32_t)minor_device << 2))
-#define BT_COD_VALID(cod) ((0 == (cod[0] & (BIT(0) | BIT(1)))) ? true : false)
-#define BT_COD_MAJOR_SERVICE_CLASSES(cod)                                         \
-	((((uint32_t)cod[2] & 0xFF) >> 5) | (((uint32_t)cod[1] & 0xD0) >> 5))
-#define BT_COD_MAJOR_DEVICE_CLASS(cod) ((((uint32_t)cod[1]) & 0x1FUL))
-#define BT_COD_MINOR_DEVICE_CLASS(cod) (((((uint32_t)cod[0]) & 0xFF) >> 2))
-
-#define BT_COD_MAJOR_MISC           0x00
-#define BT_COD_MAJOR_COMPUTER       0x01
-#define BT_COD_MAJOR_PHONE          0x02
-#define BT_COD_MAJOR_LAN_NETWORK_AP 0x03
-#define BT_COD_MAJOR_AUDIO_VIDEO    0x04
-#define BT_COD_MAJOR_PERIPHERAL     0x05
-#define BT_COD_MAJOR_IMAGING        0x06
-#define BT_COD_MAJOR_WEARABLE       0x07
-#define BT_COD_MAJOR_TOY            0x08
-#define BT_COD_MAJOR_HEALTH         0x09
-#define BT_COD_MAJOR_UNCATEGORIZED  0x1F
-
-/* Minor Device Class field - Computer Major Class */
-#define BT_COD_MAJOR_COMPUTER_MINOR_UNCATEGORIZED         0x00
-#define BT_COD_MAJOR_COMPUTER_MINOR_DESKTOP               0x01
-#define BT_COD_MAJOR_COMPUTER_MINOR_SERVER_CLASS_COMPUTER 0x02
-#define BT_COD_MAJOR_COMPUTER_MINOR_LAPTOP                0x03
-#define BT_COD_MAJOR_COMPUTER_MINOR_HANDHELD_PC_PDA       0x04
-#define BT_COD_MAJOR_COMPUTER_MINOR_PALM_SIZE_PC_PDA      0x05
-#define BT_COD_MAJOR_COMPUTER_MINOR_WEARABLE_COMPUTER     0x06
-#define BT_COD_MAJOR_COMPUTER_MINOR_TABLET                0x07
-
-/* Minor Device Class field - Phone Major Class */
-#define BT_COD_MAJOR_PHONE_MINOR_UNCATEGORIZED             0x00
-#define BT_COD_MAJOR_PHONE_MINOR_CELLULAR                  0x01
-#define BT_COD_MAJOR_PHONE_MINOR_CORDLESS                  0x02
-#define BT_COD_MAJOR_PHONE_MINOR_SMARTPHONE                0x03
-#define BT_COD_MAJOR_PHONE_MINOR_WIRED_MODEM_VOICE_GATEWAY 0x04
-#define BT_COD_MAJOR_PHONE_MINOR_ISDN                      0x05
-
-/* Minor Device Class field - Audio/Video Major Class */
-#define BT_COD_MAJOR_AUDIO_VIDEO_MINOR_UNCATEGORIZED             0x00
-#define BT_COD_MAJOR_AUDIO_VIDEO_MINOR_WEARABLE_HEADSET          0x01
-#define BT_COD_MAJOR_AUDIO_VIDEO_MINOR_HANDS_FREE                0x02
-#define BT_COD_MAJOR_AUDIO_VIDEO_MINOR_RFU                       0x03
-#define BT_COD_MAJOR_AUDIO_VIDEO_MINOR_MICROPHONE                0x04
-#define BT_COD_MAJOR_AUDIO_VIDEO_MINOR_LOUDSPEAKER               0x05
-#define BT_COD_MAJOR_AUDIO_VIDEO_MINOR_HEADPHONES                0x06
-#define BT_COD_MAJOR_AUDIO_VIDEO_MINOR_PORTABLE_AUDIO            0x07
-#define BT_COD_MAJOR_AUDIO_VIDEO_MINOR_CAR_AUDIO                 0x08
-#define BT_COD_MAJOR_AUDIO_VIDEO_MINOR_SET_TOP_BOX               0x09
-#define BT_COD_MAJOR_AUDIO_VIDEO_MINOR_HIFI_AUDIO                0x0A
-#define BT_COD_MAJOR_AUDIO_VIDEO_MINOR_VCR                       0x0B
-#define BT_COD_MAJOR_AUDIO_VIDEO_MINOR_VIDEO_CAMERA              0x0C
-#define BT_COD_MAJOR_AUDIO_VIDEO_MINOR_CAMCORDER                 0x0D
-#define BT_COD_MAJOR_AUDIO_VIDEO_MINOR_VIDEO_MONITOR             0x0E
-#define BT_COD_MAJOR_AUDIO_VIDEO_MINOR_VIDEO_DISPLAY_LOUDSPEAKER 0x0F
-#define BT_COD_MAJOR_AUDIO_VIDEO_MINOR_VIDEO_CONFERENCING        0x10
-#define BT_COD_MAJOR_AUDIO_VIDEO_MINOR_RFU2                      0x11
-#define BT_COD_MAJOR_AUDIO_VIDEO_MINOR_GAME_TOY                  0x12
-
 #define BT_HCI_OP_WRITE_CLASS_OF_DEVICE         BT_OP(BT_OGF_BASEBAND, 0x0024) /* 0x0c24 */
 struct bt_hci_cp_write_class_of_device {
 	uint8_t  class_of_device[3];
+} __packed;
+
+/** Write Automatic Flush Timeout command opcode */
+#define BT_HCI_OP_WRITE_AUTO_FLUSH_TIMEOUT      BT_OP(BT_OGF_BASEBAND, 0x0028) /* 0x0c28 */
+/** Largest Automatic Flush Timeout, 0x07ff x 0.625 ms = 1279.375 ms */
+#define BT_HCI_AUTO_FLUSH_TIMEOUT_MAX           0x07ffU
+/** Write Automatic Flush Timeout command parameters */
+struct bt_hci_cp_write_auto_flush_timeout {
+	/** Connection handle */
+	uint16_t handle;
+	/** Flush timeout in 0.625 ms units, 0x0000 means never flush */
+	uint16_t timeout;
 } __packed;
 
 #define BT_TX_POWER_LEVEL_CURRENT               0x00
@@ -903,6 +962,33 @@ struct bt_hci_cp_host_num_completed_packets {
 	struct bt_hci_handle_count h[0];
 } __packed;
 
+/** HCI opcode for Read Link Supervision Timeout. */
+#define BT_HCI_OP_READ_LINK_SUPERVISION_TIMEOUT     BT_OP(BT_OGF_BASEBAND, 0x0036) /* 0x0c36 */
+/** HCI command parameters for Read Link Supervision Timeout. */
+struct bt_hci_cp_read_link_supervision_timeout {
+	/** Connection handle. */
+	uint16_t handle;
+} __packed;
+/** HCI response parameters for Read Link Supervision Timeout. */
+struct bt_hci_rp_read_link_supervision_timeout {
+	/** Status. */
+	uint8_t  status;
+	/** Connection handle. */
+	uint16_t handle;
+	/** Link supervision timeout. */
+	uint16_t timeout;
+} __packed;
+
+/** HCI opcode for Write Link Supervision Timeout. */
+#define BT_HCI_OP_WRITE_LINK_SUPERVISION_TIMEOUT    BT_OP(BT_OGF_BASEBAND, 0x0037) /* 0x0c37 */
+/** HCI command parameters for Write Link Supervision Timeout. */
+struct bt_hci_cp_write_link_supervision_timeout {
+	/** Connection handle. */
+	uint16_t handle;
+	/** Link supervision timeout. */
+	uint16_t timeout;
+} __packed;
+
 #define BT_HCI_OP_WRITE_CURRENT_IAC_LAP         BT_OP(BT_OGF_BASEBAND, 0x003a) /* 0x0c3a */
 struct bt_hci_iac_lap {
 	uint8_t iac[3];
@@ -913,9 +999,37 @@ struct bt_hci_cp_write_current_iac_lap {
 	struct bt_hci_iac_lap lap[0];
 } __packed;
 
+/** HCI opcode for Write Inquiry Scan Type. */
+#define BT_HCI_OP_WRITE_INQUIRY_SCAN_TYPE       BT_OP(BT_OGF_BASEBAND, 0x0043) /* 0x0c43 */
+/** HCI command parameters for Write Inquiry Scan Type. */
+struct bt_hci_cp_write_inquiry_scan_type {
+	/** Inquiry scan type. */
+	uint8_t type;
+} __packed;
+
 #define BT_HCI_OP_WRITE_INQUIRY_MODE            BT_OP(BT_OGF_BASEBAND, 0x0045) /* 0x0c45 */
 struct bt_hci_cp_write_inquiry_mode {
 	uint8_t  mode;
+} __packed;
+
+/** HCI opcode for Write Page Scan Type. */
+#define BT_HCI_OP_WRITE_PAGE_SCAN_TYPE          BT_OP(BT_OGF_BASEBAND, 0x0047) /* 0x0c47 */
+/** HCI command parameters for Write Page Scan Type. */
+struct bt_hci_cp_write_page_scan_type {
+	/** Page scan type. */
+	uint8_t type;
+} __packed;
+
+/** Maximum length of Extended Inquiry Response data. */
+#define BT_HCI_EIR_MAX_DATA_LEN                 240
+/** HCI opcode for Write Extended Inquiry Response. */
+#define BT_HCI_OP_WRITE_EXT_INQUIRY_RESPONSE    BT_OP(BT_OGF_BASEBAND, 0x0052) /* 0x0c52 */
+/** HCI command parameters for Write Extended Inquiry Response. */
+struct bt_hci_cp_write_ext_inquiry_response {
+	/** FEC encoding required. */
+	uint8_t fec_required;
+	/** Extended inquiry response data. */
+	uint8_t eir[BT_HCI_EIR_MAX_DATA_LEN];
 } __packed;
 
 #define BT_HCI_OP_WRITE_SSP_MODE                BT_OP(BT_OGF_BASEBAND, 0x0056) /* 0x0c56 */
@@ -973,24 +1087,34 @@ struct bt_hci_rp_configure_data_path {
 	uint8_t  status;
 } __packed;
 
+/** HCI Set Min Encryption Key Size command opcode */
+#define BT_HCI_OP_SET_MIN_ENCRYPTION_KEY_SIZE   BT_OP(BT_OGF_BASEBAND, 0x0084) /* 0x0c84 */
+/** HCI Set Min Encryption Key Size command parameters */
+struct bt_hci_cp_set_min_encryption_key_size {
+	/** Minimum encryption key size in octets */
+	uint8_t  min_encryption_key_size;
+} __packed;
+
 /* HCI version from Assigned Numbers */
-#define BT_HCI_VERSION_1_0B                     0
-#define BT_HCI_VERSION_1_1                      1
-#define BT_HCI_VERSION_1_2                      2
-#define BT_HCI_VERSION_2_0                      3
-#define BT_HCI_VERSION_2_1                      4
-#define BT_HCI_VERSION_3_0                      5
-#define BT_HCI_VERSION_4_0                      6
-#define BT_HCI_VERSION_4_1                      7
-#define BT_HCI_VERSION_4_2                      8
-#define BT_HCI_VERSION_5_0                      9
-#define BT_HCI_VERSION_5_1                      10
-#define BT_HCI_VERSION_5_2                      11
-#define BT_HCI_VERSION_5_3                      12
-#define BT_HCI_VERSION_5_4                      13
-#define BT_HCI_VERSION_6_0                      14
-#define BT_HCI_VERSION_6_1                      15
-#define BT_HCI_VERSION_6_2                      16
+#define BT_HCI_VERSION_1_0B                     0x00U /**< 1.0b */
+#define BT_HCI_VERSION_1_1                      0x01U /**< 1.1  */
+#define BT_HCI_VERSION_1_2                      0x02U /**< 1.2  */
+#define BT_HCI_VERSION_2_0                      0x03U /**< 2.0  */
+#define BT_HCI_VERSION_2_1                      0x04U /**< 2.1  */
+#define BT_HCI_VERSION_3_0                      0x05U /**< 3.0  */
+#define BT_HCI_VERSION_4_0                      0x06U /**< 4.0  */
+#define BT_HCI_VERSION_4_1                      0x07U /**< 4.1  */
+#define BT_HCI_VERSION_4_2                      0x08U /**< 4.2  */
+#define BT_HCI_VERSION_5_0                      0x09U /**< 5.0  */
+#define BT_HCI_VERSION_5_1                      0x0aU /**< 5.1  */
+#define BT_HCI_VERSION_5_2                      0x0bU /**< 5.2  */
+#define BT_HCI_VERSION_5_3                      0x0cU /**< 5.3  */
+#define BT_HCI_VERSION_5_4                      0x0dU /**< 5.4  */
+#define BT_HCI_VERSION_6_0                      0x0eU /**< 6.0  */
+#define BT_HCI_VERSION_6_1                      0x0fU /**< 6.1  */
+#define BT_HCI_VERSION_6_2                      0x10U /**< 6.2  */
+#define BT_HCI_VERSION_6_3                      0x11U /**< 6.3  */
+#define BT_HCI_VERSION_7_0                      0x12U /**< 7.0  */
 
 #define BT_HCI_OP_READ_LOCAL_VERSION_INFO       BT_OP(BT_OGF_INFO, 0x0001) /* 0x1001 */
 struct bt_hci_rp_read_local_version_info {
@@ -1213,6 +1337,8 @@ struct bt_hci_cp_le_set_random_address {
 
 #define BT_LE_ADV_INTERVAL_MIN                  0x0020
 #define BT_LE_ADV_INTERVAL_MAX                  0x4000
+/** Maximum LE Extended Advertising interval (0xFFFFFF, 0.625ms units). */
+#define BT_LE_EXT_ADV_INTERVAL_MAX              0xFFFFFFU
 #define BT_LE_ADV_INTERVAL_DEFAULT              0x0800
 
 #define BT_LE_ADV_CHAN_MAP_CHAN_37              0x01
@@ -1382,8 +1508,10 @@ struct bt_hci_rp_le_rand {
 #define BT_HCI_OP_LE_START_ENCRYPTION           BT_OP(BT_OGF_LE, 0x0019) /* 0x2019 */
 struct bt_hci_cp_le_start_encryption {
 	uint16_t handle;
-	uint64_t rand;
-	uint16_t ediv;
+	/** 64-bit random number for LTK identification. */
+	uint8_t  rand[8];
+	/** 16-bit encrypted diversifier for LTK identification. */
+	uint8_t  ediv[2];
 	uint8_t  ltk[16];
 } __packed;
 
@@ -1660,6 +1788,12 @@ struct bt_hci_cp_le_set_adv_set_random_addr {
 #define BT_HCI_LE_ADV_PROP_LEGACY               BIT(4)
 #define BT_HCI_LE_ADV_PROP_ANON                 BIT(5)
 #define BT_HCI_LE_ADV_PROP_TX_POWER             BIT(6)
+/** Use decision PDUs when advertising */
+#define BT_HCI_LE_ADV_PROP_DECISION             BIT(7)
+/** Include AdvA in the extended header of all decision PDUs */
+#define BT_HCI_LE_ADV_PROP_DECISION_ADVA        BIT(8)
+/** Include ADI in the extended header of all decision PDUs */
+#define BT_HCI_LE_ADV_PROP_DECISION_ADI         BIT(9)
 
 #define BT_HCI_LE_PRIM_ADV_INTERVAL_MIN         0x000020
 #define BT_HCI_LE_PRIM_ADV_INTERVAL_MAX         0xFFFFFF
@@ -1667,6 +1801,11 @@ struct bt_hci_cp_le_set_adv_set_random_addr {
 #define BT_HCI_LE_ADV_SCAN_REQ_ENABLE  1
 #define BT_HCI_LE_ADV_SCAN_REQ_DISABLE 0
 
+/** Minimum advertising TX power in dBm (Core Spec Vol 4, Part E, 7.8.53). */
+#define BT_HCI_LE_ADV_TX_POWER_MIN     -127
+/** Maximum advertising TX power in dBm (Core Spec Vol 4, Part E, 7.8.53). */
+#define BT_HCI_LE_ADV_TX_POWER_MAX      20
+/** Advertising TX power: no preference, let the controller choose. */
 #define BT_HCI_LE_ADV_TX_POWER_NO_PREF 0x7F
 
 #define BT_HCI_LE_ADV_HANDLE_MAX       0xEF
@@ -1826,6 +1965,14 @@ struct bt_hci_ext_scan_phy {
 #define BT_HCI_LE_EXT_SCAN_PHY_2M               BIT(1)
 #define BT_HCI_LE_EXT_SCAN_PHY_CODED            BIT(2)
 
+/* Extends BT_HCI_LE_SCAN_FP_* */
+/** Scanning filter policy bits that select the decision mode */
+#define BT_HCI_LE_SCAN_FP_DECISION_MASK         (BIT(2) | BIT(3))
+/** Process decision PDUs and all other advertising PDUs */
+#define BT_HCI_LE_SCAN_FP_DECISION_ALL_PDUS     BIT(2)
+/** Process only decision PDUs and ignore all other advertising PDUs */
+#define BT_HCI_LE_SCAN_FP_DECISION_ONLY         (BIT(2) | BIT(3))
+
 struct bt_hci_cp_le_set_ext_scan_param {
 	uint8_t  own_addr_type;
 	uint8_t  filter_policy;
@@ -1857,6 +2004,14 @@ struct bt_hci_ext_conn_phy {
 	uint16_t max_ce_len;
 } __packed;
 
+/* Extends BT_HCI_LE_CREATE_CONN_FP_*, valid only for LE Extended Create Connection */
+/** Process only decision PDUs, the Filter Accept List is not used */
+#define BT_HCI_LE_CREATE_CONN_FP_DECISION_ONLY         0x02
+/** Process PDUs from devices in the Filter Accept List, decision PDUs must pass the instructions */
+#define BT_HCI_LE_CREATE_CONN_FP_FILTER_AND_DECISION   0x03
+/** Process all decision PDUs, and other PDUs from devices in the Filter Accept List */
+#define BT_HCI_LE_CREATE_CONN_FP_DECISION_OR_FILTER    0x04
+
 struct bt_hci_cp_le_ext_create_conn {
 	uint8_t      filter_policy;
 	uint8_t      own_addr_type;
@@ -1873,6 +2028,134 @@ struct bt_hci_cp_le_ext_create_conn_v2 {
 	bt_addr_le_t peer_addr;
 	uint8_t      phys;
 	struct bt_hci_ext_conn_phy p[0];
+} __packed;
+
+/** LE Set Decision Data command opcode */
+#define BT_HCI_OP_LE_SET_DECISION_DATA          BT_OP(BT_OGF_LE, 0x0080) /* 0x2080 */
+/** Test if the Controller supports the LE Set Decision Data command */
+#define BT_LE_SET_DECISION_DATA_SUPPORTED(cmd)  BT_CMD_TEST(cmd, 46, 3)
+
+/** Decision_Type_Flags bit. A Resolvable Tag subfield is present in the decision data */
+#define BT_HCI_LE_DECISION_TYPE_RESOLVABLE_TAG  BIT(0)
+
+/** Maximum length of the decision data in octets */
+#define BT_HCI_LE_DECISION_DATA_LEN_MAX         8
+/** Length of a Resolvable Tag in octets. A 3-octet hash followed by a 3-octet random value */
+#define BT_HCI_LE_DECISION_RESOLVABLE_TAG_LEN   6
+
+/** LE Set Decision Data command parameters */
+struct bt_hci_cp_le_set_decision_data {
+	/** Advertising handle */
+	uint8_t handle;
+	/** Subfields present in the decision data, see BT_HCI_LE_DECISION_TYPE_* */
+	uint8_t type_flags;
+	/** Length of @ref data in octets */
+	uint8_t len;
+	/** Decision data */
+	uint8_t data[];
+} __packed;
+
+/** LE Set Decision Instructions command opcode */
+#define BT_HCI_OP_LE_SET_DECISION_INSTRUCTIONS  BT_OP(BT_OGF_LE, 0x0081) /* 0x2081 */
+/** Test if the Controller supports the LE Set Decision Instructions command */
+#define BT_LE_SET_DECISION_INSTRUCTIONS_SUPPORTED(cmd) BT_CMD_TEST(cmd, 46, 4)
+
+/** Test_Flags bit: the test starts a new test group */
+#define BT_HCI_LE_DECISION_TEST_FLAG_NEW_GROUP     BIT(0)
+/** Test_Flags bit: the test passes if the field is present and the check passes */
+#define BT_HCI_LE_DECISION_TEST_FLAG_PASS_MATCH    BIT(1)
+/** Test_Flags bit: the test passes if the field is present and the check fails */
+#define BT_HCI_LE_DECISION_TEST_FLAG_PASS_NO_MATCH BIT(2)
+/** Test_Flags bit: the test passes if the field is absent */
+#define BT_HCI_LE_DECISION_TEST_FLAG_PASS_ABSENT   BIT(3)
+
+/** Test_Field: Resolvable Tag */
+#define BT_HCI_LE_DECISION_TEST_FIELD_RESOLVABLE_TAG     0
+/** Test_Field: AdvMode, which is always present */
+#define BT_HCI_LE_DECISION_TEST_FIELD_ADV_MODE           6
+/** Test_Field: RSSI */
+#define BT_HCI_LE_DECISION_TEST_FIELD_RSSI               7
+/** Test_Field: path loss, computed from the TxPower field and the RSSI */
+#define BT_HCI_LE_DECISION_TEST_FIELD_PATH_LOSS          8
+/** Test_Field: AdvA */
+#define BT_HCI_LE_DECISION_TEST_FIELD_ADVA               9
+/** Test_Field: Arbitrary Data of exactly @p len octets, where @p len is 1 to 8 */
+#define BT_HCI_LE_DECISION_TEST_FIELD_DATA_EXACT(len)    (16 + (len))
+/** Test_Field: Arbitrary Data of at least @p len octets, where @p len is 1 to 8 */
+#define BT_HCI_LE_DECISION_TEST_FIELD_DATA_AT_LEAST(len) (32 + (len))
+/** Test_Field: Arbitrary Data of 1 to @p len octets, where @p len is 1 to 8 */
+#define BT_HCI_LE_DECISION_TEST_FIELD_DATA_AT_MOST(len)  (48 + (len))
+/** Test_Field: first vendor-specific field */
+#define BT_HCI_LE_DECISION_TEST_FIELD_VS_MIN             240
+
+/** AdvMode test: pass for non-connectable and non-scannable undirected events */
+#define BT_HCI_LE_DECISION_ADV_MODE_NON_CONN_NON_SCAN BIT(0)
+/** AdvMode test: pass for connectable undirected events */
+#define BT_HCI_LE_DECISION_ADV_MODE_CONN              BIT(1)
+/** AdvMode test: pass for scannable undirected events */
+#define BT_HCI_LE_DECISION_ADV_MODE_SCAN              BIT(2)
+
+/** AdvA test: pass if the advertiser is in the Filter Accept List */
+#define BT_HCI_LE_DECISION_ADVA_CHECK_FAL             0x00
+/** AdvA test: pass if the advertiser is Address 1 */
+#define BT_HCI_LE_DECISION_ADVA_CHECK_ADDR_1          0x01
+/** AdvA test: pass if the advertiser is Address 1 or Address 2 */
+#define BT_HCI_LE_DECISION_ADVA_CHECK_ADDR_1_OR_2     0x02
+
+/** Size of the Test_Parameters of a test in octets */
+#define BT_HCI_LE_DECISION_TEST_PARAMS_LEN      16
+/** Size of the mask and of the target of an Arbitrary Data test in octets */
+#define BT_HCI_LE_DECISION_TEST_DATA_LEN        8
+
+/* Test_Parameters layouts for each Test_Field, zero-padded to BT_HCI_LE_DECISION_TEST_PARAMS_LEN */
+/** Test_Parameters of an RSSI test */
+struct bt_hci_le_decision_params_rssi {
+	/** Minimum RSSI in dBm */
+	int8_t min;
+	/** Maximum RSSI in dBm */
+	int8_t max;
+} __packed;
+
+/** Test_Parameters of a path loss test */
+struct bt_hci_le_decision_params_path_loss {
+	/** Minimum path loss in dB */
+	uint8_t min;
+	/** Maximum path loss in dB */
+	uint8_t max;
+} __packed;
+
+/** Test_Parameters of an AdvA test */
+struct bt_hci_le_decision_params_adva {
+	/** Check to apply, see BT_HCI_LE_DECISION_ADVA_CHECK_* */
+	uint8_t      check;
+	/** Address 1 and Address 2, each of type public or random */
+	bt_addr_le_t addr[2];
+} __packed;
+
+/** Test_Parameters of an Arbitrary Data test */
+struct bt_hci_le_decision_params_data {
+	/** Mask applied to the Arbitrary Data, padded with zeros to 8 octets */
+	uint8_t mask[BT_HCI_LE_DECISION_TEST_DATA_LEN];
+	/** Value the masked Arbitrary Data must equal */
+	uint8_t target[BT_HCI_LE_DECISION_TEST_DATA_LEN];
+} __packed;
+
+/** A single test of the LE Set Decision Instructions command */
+struct bt_hci_le_decision_test {
+	/** Test_Flags, see BT_HCI_LE_DECISION_TEST_FLAG_* */
+	uint8_t flags;
+	/** Test_Field, see BT_HCI_LE_DECISION_TEST_FIELD_* */
+	uint8_t field;
+	/** Test_Parameters, with a layout that depends on @ref field */
+	uint8_t params[BT_HCI_LE_DECISION_TEST_PARAMS_LEN];
+} __packed;
+
+/** LE Set Decision Instructions command parameters */
+struct bt_hci_cp_le_set_decision_instructions {
+	/** Number of tests */
+	uint8_t                        num_tests;
+	/** Tests */
+	struct bt_hci_le_decision_test tests[];
 } __packed;
 
 #define BT_HCI_OP_LE_SET_PER_ADV_SUBEVENT_DATA  BT_OP(BT_OGF_LE, 0x0082) /* 0x2082 */
@@ -2626,6 +2909,62 @@ struct bt_hci_rp_le_read_local_supported_capabilities {
 	uint8_t  tx_snr_capability;
 } __packed;
 
+/** HCI opcode for LE Read Local Supported Capabilities (v2). */
+#define BT_HCI_OP_LE_CS_READ_LOCAL_SUPPORTED_CAPABILITIES_V2 BT_OP(BT_OGF_LE, 0x00A5) /* 0x20A5 */
+/** Test if LE Read Local Supported Capabilities v2 command is supported (octet 49, bit 2). */
+#define BT_LE_CS_READ_LOCAL_SUPPORTED_CAPABILITIES_V2_SUPPORTED(cmd) \
+	BT_CMD_TEST(cmd, 49, 2)
+
+/** HCI response parameters for LE Read Local Supported Capabilities command (v2). */
+struct bt_hci_rp_le_read_local_supported_capabilities_v2 {
+	/** Status. */
+	uint8_t  status;
+	/** Number of CS configurations supported. */
+	uint8_t  num_config_supported;
+	/** Maximum consecutive procedures supported. */
+	uint16_t max_consecutive_procedures_supported;
+	/** Number of antennas supported. */
+	uint8_t  num_antennas_supported;
+	/** Maximum antenna paths supported. */
+	uint8_t  max_antenna_paths_supported;
+	/** Roles supported. */
+	uint8_t  roles_supported;
+	/** Modes supported. */
+	uint8_t  modes_supported;
+	/** RTT capability. */
+	uint8_t  rtt_capability;
+	/** RTT AA-only N. */
+	uint8_t  rtt_aa_only_n;
+	/** RTT sounding N. */
+	uint8_t  rtt_sounding_n;
+	/** RTT random payload N. */
+	uint8_t  rtt_random_payload_n;
+	/** NADM sounding capability. */
+	uint16_t nadm_sounding_capability;
+	/** NADM random capability. */
+	uint16_t nadm_random_capability;
+	/** CS sync PHYs supported. */
+	uint8_t  cs_sync_phys_supported;
+	/** Subfeatures supported. */
+	uint16_t subfeatures_supported;
+	/** T_IP1 times supported. */
+	uint16_t t_ip1_times_supported;
+	/** T_IP2 times supported. */
+	uint16_t t_ip2_times_supported;
+	/** T_FCS times supported. */
+	uint16_t t_fcs_times_supported;
+	/** T_PM times supported. */
+	uint16_t t_pm_times_supported;
+	/** T_SW time supported. */
+	uint8_t  t_sw_time_supported;
+	/** TX SNR capability. */
+	uint8_t  tx_snr_capability;
+	/** T_IP2 IPT times supported. */
+	uint16_t  t_ip2_ipt_times_supported;
+	/** T_SW IPT time supported. */
+	uint8_t  t_sw_ipt_time_supported;
+} __packed;
+
 #define BT_HCI_OP_LE_CS_READ_REMOTE_SUPPORTED_CAPABILITIES BT_OP(BT_OGF_LE, 0x008A) /* 0x208A */
 
 struct bt_hci_cp_le_read_remote_supported_capabilities {
@@ -2657,6 +2996,60 @@ struct bt_hci_cp_le_write_cached_remote_supported_capabilities {
 	uint16_t t_pm_times_supported;
 	uint8_t  t_sw_time_supported;
 	uint8_t  tx_snr_capability;
+} __packed;
+
+/** HCI opcode for LE CS Write Cached Remote Supported Capabilities (v2). */
+#define BT_HCI_OP_LE_CS_WRITE_CACHED_REMOTE_SUPPORTED_CAPABILITIES_V2 \
+	BT_OP(BT_OGF_LE, 0x00A6) /* 0x20A6 */
+
+/** HCI command parameters for LE CS Write Cached Remote Supported Capabilities (v2). */
+struct bt_hci_cp_le_write_cached_remote_supported_capabilities_v2 {
+	/** Connection handle. */
+	uint16_t handle;
+	/** Number of CS configurations supported. */
+	uint8_t  num_config_supported;
+	/** Maximum consecutive procedures supported. */
+	uint16_t max_consecutive_procedures_supported;
+	/** Number of antennas supported. */
+	uint8_t  num_antennas_supported;
+	/** Maximum antenna paths supported. */
+	uint8_t  max_antenna_paths_supported;
+	/** Roles supported. */
+	uint8_t  roles_supported;
+	/** Modes supported. */
+	uint8_t  modes_supported;
+	/** RTT capability. */
+	uint8_t  rtt_capability;
+	/** RTT AA-only N. */
+	uint8_t  rtt_aa_only_n;
+	/** RTT sounding N. */
+	uint8_t  rtt_sounding_n;
+	/** RTT random payload N. */
+	uint8_t  rtt_random_payload_n;
+	/** NADM sounding capability. */
+	uint16_t nadm_sounding_capability;
+	/** NADM random capability. */
+	uint16_t nadm_random_capability;
+	/** CS sync PHYs supported. */
+	uint8_t  cs_sync_phys_supported;
+	/** Subfeatures supported. */
+	uint16_t subfeatures_supported;
+	/** T_IP1 times supported. */
+	uint16_t t_ip1_times_supported;
+	/** T_IP2 times supported. */
+	uint16_t t_ip2_times_supported;
+	/** T_FCS times supported. */
+	uint16_t t_fcs_times_supported;
+	/** T_PM times supported. */
+	uint16_t t_pm_times_supported;
+	/** T_SW time supported. */
+	uint8_t  t_sw_time_supported;
+	/** TX SNR capability. */
+	uint8_t  tx_snr_capability;
+	/** T_IP2 IPT times supported. */
+	uint16_t  t_ip2_ipt_times_supported;
+	/** T_SW IPT time supported. */
+	uint8_t  t_sw_ipt_time_supported;
 } __packed;
 
 #define BT_HCI_OP_LE_CS_SECURITY_ENABLE BT_OP(BT_OGF_LE, 0x008C) /* 0x208C */
@@ -2865,7 +3258,8 @@ struct bt_hci_op_le_cs_test {
 	uint8_t  t_pm_time;
 	uint8_t  t_sw_time;
 	uint8_t  tone_antenna_config_selection;
-	uint8_t  reserved;
+	/** CS enhancements 1. */
+	uint8_t  cs_enhancements_1;
 	uint8_t  snr_control_initiator;
 	uint8_t  snr_control_reflector;
 	uint16_t drbg_nonce;
@@ -2895,7 +3289,8 @@ struct bt_hci_cp_le_cs_create_config {
 	uint8_t  channel_selection_type;
 	uint8_t  ch3c_shape;
 	uint8_t  ch3c_jump;
-	uint8_t  reserved;
+	/** CS enhancements 1. */
+	uint8_t  cs_enhancements_1;
 } __packed;
 
 #define BT_HCI_OP_LE_CS_REMOVE_CONFIG BT_OP(BT_OGF_LE, 0x0091) /* 0x2091 */
@@ -3152,6 +3547,28 @@ struct bt_hci_evt_data_buf_overflow {
 	uint8_t  link_type;
 } __packed;
 
+/** HCI Max Slots Change event. */
+#define BT_HCI_EVT_MAX_SLOTS_CHANGE             0x1b
+/** HCI Max Slots Change event parameters. */
+struct bt_hci_evt_max_slots_change {
+	/** ACL connection handle. */
+	uint16_t handle;
+	/** Maximum number of slots for locally transmitted Baseband packets: 1, 3 or 5. */
+	uint8_t lmp_max_slots;
+} __packed;
+
+/** HCI Connection Packet Type Changed event. */
+#define BT_HCI_EVT_CONN_PKT_TYPE_CHANGED        0x1d
+/** HCI Connection Packet Type Changed event parameters. */
+struct bt_hci_evt_conn_pkt_type_changed {
+	/** HCI status. */
+	uint8_t  status;
+	/** Connection handle. */
+	uint16_t handle;
+	/** Packet type bitmask. */
+	uint16_t packet_type;
+} __packed;
+
 #define BT_HCI_EVT_INQUIRY_RESULT_WITH_RSSI     0x22
 struct bt_hci_evt_inquiry_result_with_rssi {
 	bt_addr_t addr;
@@ -3367,12 +3784,17 @@ struct bt_hci_evt_le_advertising_report {
 } __packed;
 
 /** All limits according to BT Core Spec v5.4 [Vol 4, Part E]. */
-#define BT_HCI_LE_INTERVAL_MIN           0x0006
-#define BT_HCI_LE_INTERVAL_MAX           0x0c80
+#define BT_HCI_LE_INTERVAL_MIN            0x0006
+#define BT_HCI_LE_INTERVAL_MAX            0x0c80
 #define BT_HCI_LE_PERIPHERAL_LATENCY_MIN (0x0000U)
-#define BT_HCI_LE_PERIPHERAL_LATENCY_MAX 0x01f3
-#define BT_HCI_LE_SUPERVISON_TIMEOUT_MIN 0x000a
-#define BT_HCI_LE_SUPERVISON_TIMEOUT_MAX 0x0c80
+#define BT_HCI_LE_PERIPHERAL_LATENCY_MAX  0x01f3
+/** Minimum LE supervision timeout (10 ms) */
+#define BT_HCI_LE_SUPERVISION_TIMEOUT_MIN 0x000a
+/** Maximum LE supervision timeout (3200 ms) */
+#define BT_HCI_LE_SUPERVISION_TIMEOUT_MAX 0x0c80
+/* Deprecated misspelled aliases: use BT_HCI_LE_SUPERVISION_TIMEOUT_{MIN,MAX} instead. */
+#define BT_HCI_LE_SUPERVISON_TIMEOUT_MIN BT_HCI_LE_SUPERVISION_TIMEOUT_MIN __DEPRECATED_MACRO
+#define BT_HCI_LE_SUPERVISON_TIMEOUT_MAX BT_HCI_LE_SUPERVISION_TIMEOUT_MAX __DEPRECATED_MACRO
 
 #define BT_HCI_LE_INTERVAL_UNIT_US (1250U)
 
@@ -3395,8 +3817,10 @@ struct bt_hci_evt_le_remote_feat_complete {
 #define BT_HCI_EVT_LE_LTK_REQUEST               0x05
 struct bt_hci_evt_le_ltk_request {
 	uint16_t handle;
-	uint64_t rand;
-	uint16_t ediv;
+	/** 64-bit random number used to identify the LTK. */
+	uint8_t  rand[8];
+	/** 16-bit encrypted diversifier used to identify the LTK. */
+	uint8_t  ediv[2];
 } __packed;
 
 #define BT_HCI_EVT_LE_CONN_PARAM_REQ            0x06
@@ -3498,6 +3922,9 @@ struct bt_hci_evt_le_ext_advertising_info {
 	uint8_t      length;
 	uint8_t      data[0];
 } __packed;
+
+/** Maximum number of reports in an LE Extended Advertising Report. */
+#define BT_HCI_LE_EXT_ADV_REPORT_MAX_NUM_REPORTS 0x0a
 struct bt_hci_evt_le_ext_advertising_report {
 	uint8_t num_reports;
 	struct bt_hci_evt_le_ext_advertising_info adv_info[0];
@@ -3624,6 +4051,27 @@ struct bt_hci_evt_le_past_received {
 	uint16_t     interval;
 	uint8_t      clock_accuracy;
 } __packed;
+
+/** Minimum sync delay for CIGs as defined by 7.7.65.25 LE CIS Established event */
+#define BT_HCI_LE_CIG_SYNC_DELAY_MIN           0x0000F2U
+/** Maximum sync delay for CIGs as defined by 7.7.65.25 LE CIS Established event */
+#define BT_HCI_LE_CIG_SYNC_DELAY_MAX           0x7FFFFFU
+/** Minimum sync delay for CISs as defined by 7.7.65.25 LE CIS Established event */
+#define BT_HCI_LE_CIS_SYNC_DELAY_MIN           0x0000F2U
+/** Maximum sync delay for CISs as defined by 7.7.65.25 LE CIS Established event */
+#define BT_HCI_LE_CIS_SYNC_DELAY_MAX           0x7FFFFFU
+/** Minimum transport latency central to peripheral as defined by 7.7.65.25 LE CIS Established event
+ */
+#define BT_HCI_LE_TRANSPORT_LATENCY_C_TO_P_MIN 0x0000F2U
+/** Maximum transport latency central to peripheral as defined by 7.7.65.25 LE CIS Established event
+ */
+#define BT_HCI_LE_TRANSPORT_LATENCY_C_TO_P_MAX 0x7FFFFFU
+/** Minimum transport latency peripheral to central as defined by 7.7.65.25 LE CIS Established event
+ */
+#define BT_HCI_LE_TRANSPORT_LATENCY_P_TO_C_MIN 0x0000F2U
+/** Maximum transport latency peripheral to central as defined by 7.7.65.25 LE CIS Established event
+ */
+#define BT_HCI_LE_TRANSPORT_LATENCY_P_TO_C_MAX 0x7FFFFFU
 
 #define BT_HCI_EVT_LE_CIS_ESTABLISHED           0x19
 struct bt_hci_evt_le_cis_established {
@@ -3834,6 +4282,8 @@ struct bt_hci_evt_le_read_all_remote_feat_complete {
 #define BT_HCI_LE_CS_SUBFEATURE_NO_TX_FAE_MASK BIT(1)
 #define BT_HCI_LE_CS_SUBFEATURE_CHSEL_ALG_3C_MASK BIT(2)
 #define BT_HCI_LE_CS_SUBFEATURE_PBR_FROM_RTT_SOUNDING_SEQ_MASK BIT(3)
+/** Subfeature: CS with IPT in the reflector. */
+#define BT_HCI_LE_CS_SUBFEATURE_CS_IPT_REFLECTOR_MASK BIT(4)
 
 #define BT_HCI_LE_CS_T_IP1_TIME_10US_MASK BIT(0)
 #define BT_HCI_LE_CS_T_IP1_TIME_20US_MASK BIT(1)
@@ -3871,6 +4321,7 @@ struct bt_hci_evt_le_read_all_remote_feat_complete {
 #define BT_HCI_LE_CS_TX_SNR_CAPABILITY_30DB_MASK BIT(4)
 
 #define BT_HCI_EVT_LE_CS_READ_REMOTE_SUPPORTED_CAPABILITIES_COMPLETE 0x2C
+
 struct bt_hci_evt_le_cs_read_remote_supported_capabilities_complete {
 	uint8_t  status;
 	uint16_t conn_handle;
@@ -3894,6 +4345,61 @@ struct bt_hci_evt_le_cs_read_remote_supported_capabilities_complete {
 	uint16_t t_pm_times_supported;
 	uint8_t  t_sw_time_supported;
 	uint8_t  tx_snr_capability;
+} __packed;
+
+/** HCI LE CS Read Remote Supported Capabilities Complete event (v2). */
+#define BT_HCI_EVT_LE_CS_READ_REMOTE_SUPPORTED_CAPABILITIES_COMPLETE_V2 0x38
+
+/** HCI event parameters for LE CS Read Remote Supported Capabilities Complete (v2). */
+struct bt_hci_evt_le_cs_read_remote_supported_capabilities_complete_v2 {
+	/** Status. */
+	uint8_t  status;
+	/** Connection handle. */
+	uint16_t conn_handle;
+	/** Number of CS configurations supported. */
+	uint8_t  num_config_supported;
+	/** Maximum consecutive procedures supported. */
+	uint16_t max_consecutive_procedures_supported;
+	/** Number of antennas supported. */
+	uint8_t  num_antennas_supported;
+	/** Maximum antenna paths supported. */
+	uint8_t  max_antenna_paths_supported;
+	/** Roles supported. */
+	uint8_t  roles_supported;
+	/** Modes supported. */
+	uint8_t  modes_supported;
+	/** RTT capability. */
+	uint8_t  rtt_capability;
+	/** RTT AA-only N. */
+	uint8_t  rtt_aa_only_n;
+	/** RTT sounding N. */
+	uint8_t  rtt_sounding_n;
+	/** RTT random payload N. */
+	uint8_t  rtt_random_payload_n;
+	/** NADM sounding capability. */
+	uint16_t nadm_sounding_capability;
+	/** NADM random capability. */
+	uint16_t nadm_random_capability;
+	/** CS sync PHYs supported. */
+	uint8_t  cs_sync_phys_supported;
+	/** Subfeatures supported. */
+	uint16_t subfeatures_supported;
+	/** T_IP1 times supported. */
+	uint16_t t_ip1_times_supported;
+	/** T_IP2 times supported. */
+	uint16_t t_ip2_times_supported;
+	/** T_FCS times supported. */
+	uint16_t t_fcs_times_supported;
+	/** T_PM times supported. */
+	uint16_t t_pm_times_supported;
+	/** T_SW time supported. */
+	uint8_t  t_sw_time_supported;
+	/** TX SNR capability. */
+	uint8_t  tx_snr_capability;
+	/** T_IP2 IPT times supported. */
+	uint16_t t_ip2_ipt_times_supported;
+	/** T_SW IPT time supported. */
+	uint8_t  t_sw_ipt_time_supported;
 } __packed;
 
 #define BT_HCI_EVT_LE_CS_READ_REMOTE_FAE_TABLE_COMPLETE 0x2D
@@ -3932,7 +4438,8 @@ struct bt_hci_evt_le_cs_config_complete {
 	uint8_t  channel_selection_type;
 	uint8_t  ch3c_shape;
 	uint8_t  ch3c_jump;
-	uint8_t  reserved;
+	/** CS enhancements 1. */
+	uint8_t  cs_enhancements_1;
 	uint8_t  t_ip1_time;
 	uint8_t  t_ip2_time;
 	uint8_t  t_fcs_time;
@@ -4044,7 +4551,7 @@ struct bt_hci_le_cs_step_data_mode_1 {
 	union {
 		int16_t toa_tod_initiator;
 		int16_t tod_toa_reflector;
-	};
+	} __packed;
 	uint8_t packet_antenna;
 } __packed;
 
@@ -4062,7 +4569,7 @@ struct bt_hci_le_cs_step_data_mode_1_ss_rtt {
 	union {
 		int16_t toa_tod_initiator;
 		int16_t tod_toa_reflector;
-	};
+	} __packed;
 	uint8_t packet_antenna;
 	uint8_t packet_pct1[4];
 	uint8_t packet_pct2[4];
@@ -4101,7 +4608,7 @@ struct bt_hci_le_cs_step_data_mode_3 {
 	union {
 		int16_t toa_tod_initiator;
 		int16_t tod_toa_reflector;
-	};
+	} __packed;
 	uint8_t packet_antenna;
 	uint8_t antenna_permutation_index;
 	struct bt_hci_le_cs_step_data_tone_info tone_info[];
@@ -4121,7 +4628,7 @@ struct bt_hci_le_cs_step_data_mode_3_ss_rtt {
 	union {
 		int16_t toa_tod_initiator;
 		int16_t tod_toa_reflector;
-	};
+	} __packed;
 	uint8_t packet_antenna;
 	uint8_t packet_pct1[4];
 	uint8_t packet_pct2[4];
@@ -4234,10 +4741,15 @@ struct bt_hci_evt_le_conn_rate_change {
 #define BT_EVT_MASK_REMOTE_VERSION_INFO          BT_EVT_BIT(11)
 #define BT_EVT_MASK_HARDWARE_ERROR               BT_EVT_BIT(15)
 #define BT_EVT_MASK_ROLE_CHANGE                  BT_EVT_BIT(17)
+#define BT_EVT_MASK_MODE_CHANGE                  BT_EVT_BIT(19)
 #define BT_EVT_MASK_PIN_CODE_REQ                 BT_EVT_BIT(21)
 #define BT_EVT_MASK_LINK_KEY_REQ                 BT_EVT_BIT(22)
 #define BT_EVT_MASK_LINK_KEY_NOTIFY              BT_EVT_BIT(23)
 #define BT_EVT_MASK_DATA_BUFFER_OVERFLOW         BT_EVT_BIT(25)
+/** Event mask bit for Max Slots Change event. */
+#define BT_EVT_MASK_MAX_SLOTS_CHANGE             BT_EVT_BIT(26)
+/** Event mask bit for Connection Packet Type Changed event. */
+#define BT_EVT_MASK_CONN_PKT_TYPE_CHANGED        BT_EVT_BIT(28)
 #define BT_EVT_MASK_INQUIRY_RESULT_WITH_RSSI     BT_EVT_BIT(33)
 #define BT_EVT_MASK_REMOTE_EXT_FEATURES          BT_EVT_BIT(34)
 #define BT_EVT_MASK_SYNC_CONN_COMPLETE           BT_EVT_BIT(43)
@@ -4323,6 +4835,9 @@ struct bt_hci_evt_le_conn_rate_change {
 #define BT_EVT_MASK_LE_FRAME_SPACE_UPDATE_COMPLETE BT_EVT_BIT(52)
 #define BT_EVT_MASK_LE_CONN_RATE_CHANGE            BT_EVT_BIT(54)
 
+/** Event mask for LE CS Read Remote Supported Capabilities Complete (v2). */
+#define BT_EVT_MASK_LE_CS_READ_REMOTE_SUPPORTED_CAPABILITIES_COMPLETE_V2 BT_EVT_BIT(55)
+
 /** HCI Error Codes, BT Core Spec v5.4 [Vol 1, Part F]. */
 #define BT_HCI_ERR_SUCCESS                      0x00
 #define BT_HCI_ERR_UNKNOWN_CMD                  0x01
@@ -4365,6 +4880,7 @@ struct bt_hci_evt_le_conn_rate_change {
 #define BT_HCI_ERR_LINK_KEY_CANNOT_BE_CHANGED   0x26
 #define BT_HCI_ERR_REQUESTED_QOS_NOT_SUPPORTED  0x27
 #define BT_HCI_ERR_INSTANT_PASSED               0x28
+/** Pairing with Unit Key Not Supported. This error is only valid for BR/EDR. */
 #define BT_HCI_ERR_PAIRING_NOT_SUPPORTED        0x29
 #define BT_HCI_ERR_DIFF_TRANS_COLLISION         0x2a
 #define BT_HCI_ERR_QOS_UNACCEPTABLE_PARAM       0x2c

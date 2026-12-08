@@ -13,28 +13,20 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/irq.h>
 #include <zephyr/sys/barrier.h>
-#include <hal/nrf_rramc.h>
+
+#if !defined(CONFIG_TRUSTED_EXECUTION_NONSECURE)
+#include <nrfx_rramc.h>
+#endif
 
 #include <zephyr/../../drivers/flash/soc_flash_nrf.h>
+#include <soc_secure.h>
 
 /* Note that it is supported to compile this driver for both secure
  * and non-secure images, but non-secure images cannot call
- * nrf_rramc_config_set because NRF_RRAMC_NS does not exist.
+ * nrfx_rramc_write_enable_set() because NRF_RRAMC_NS does not exist.
  *
- * Instead, when TF-M boots, it will configure RRAMC with this static
- * configuration:
- *
- * nrf_rramc_config_t config = {
- *   .mode_write = true,
- *   .write_buff_size = WRITE_BUFFER_SIZE
- * };
- *
- * nrf_rramc_ready_next_timeout_t params = {
- *   .value = CONFIG_NRF_RRAM_READYNEXT_TIMEOUT_VALUE,
- *   .enable = true,
- * };
- *
- * For more details see NCSDK-26982.
+ * Instead, when TF-M boots, it will configure RRAMC with static configuration
+ * (write mode, buffer size, preload timeout). For more details see NCSDK-26982.
  */
 
 LOG_MODULE_REGISTER(flash_nrf_rram, CONFIG_FLASH_LOG_LEVEL);
@@ -57,11 +49,12 @@ LOG_MODULE_REGISTER(flash_nrf_rram, CONFIG_FLASH_LOG_LEVEL);
 #ifdef CONFIG_MULTITHREADING
 static struct k_sem sem_lock;
 #define SYNC_INIT()   k_sem_init(&sem_lock, 1, 1)
-#define SYNC_LOCK()   k_sem_take(&sem_lock, K_FOREVER)
+/* Writes may come from ISR context (e.g. a fatal-error coredump), where blocking is not allowed. */
+#define SYNC_LOCK()   k_sem_take(&sem_lock, k_is_in_isr() ? K_NO_WAIT : K_FOREVER)
 #define SYNC_UNLOCK() k_sem_give(&sem_lock)
 #else
 #define SYNC_INIT()
-#define SYNC_LOCK()
+#define SYNC_LOCK()   0
 #define SYNC_UNLOCK()
 #endif /* CONFIG_MULTITHREADING */
 
@@ -84,20 +77,8 @@ BUILD_ASSERT((PAGE_SIZE % (WRITE_LINE_SIZE) == 0),
 
 #ifndef CONFIG_SOC_FLASH_NRF_RADIO_SYNC_NONE
 
-#if (WRITE_BUFFER_SIZE < 2)
-#define FLASH_SLOT_WRITE 500
-#elif (WRITE_BUFFER_SIZE < 4)
-#define FLASH_SLOT_WRITE 1000
-#elif (WRITE_BUFFER_SIZE < 9)
-#define FLASH_SLOT_WRITE 2000
-#elif (WRITE_BUFFER_SIZE < 17)
-#define FLASH_SLOT_WRITE 4000
-#else
-#define FLASH_SLOT_WRITE 8000 /* longest write takes 7107 us */
-#endif
-
 static int write_op(void *context); /* instance of flash_op_handler_t */
-static int write_synchronously(off_t addr, const void *data, size_t len);
+static int write_synchronously(off_t addr, const void *data, uint8_t fill_val, size_t len);
 
 #endif /* !CONFIG_SOC_FLASH_NRF_RADIO_SYNC_NONE */
 
@@ -112,7 +93,7 @@ static inline bool is_within_bounds(off_t addr, size_t len, off_t boundary_start
 static void commit_changes(off_t addr, size_t len)
 {
 #if !defined(CONFIG_TRUSTED_EXECUTION_NONSECURE)
-	if (nrf_rramc_empty_buffer_check(NRF_RRAMC)) {
+	if (nrfx_rramc_write_buffer_empty_check()) {
 		/* The internal write-buffer has been committed to RRAM and is now empty. */
 		return;
 	}
@@ -126,7 +107,7 @@ static void commit_changes(off_t addr, size_t len)
 #if !defined(CONFIG_TRUSTED_EXECUTION_NONSECURE)
 	ARG_UNUSED(addr);
 
-	nrf_rramc_task_trigger(NRF_RRAMC, NRF_RRAMC_TASK_COMMIT_WRITEBUF);
+	nrfx_rramc_write_buffer_commit();
 #else
 	/*
 	 * When the commit task is unavailable we need to get creative to
@@ -143,7 +124,7 @@ static void commit_changes(off_t addr, size_t len)
 	 * write-only memory, then one would have to rely on
 	 * READYNEXTTIMEOUT to eventually commit the write.
 	 */
-	volatile uint8_t dummy_read = *(volatile uint8_t *)(addr + len - 1);
+	volatile uint8_t dummy_read = *(volatile uint8_t *)(uintptr_t)(addr + len - 1);
 	ARG_UNUSED(dummy_read);
 #endif
 
@@ -151,42 +132,23 @@ static void commit_changes(off_t addr, size_t len)
 }
 #endif
 
-static void rram_write(off_t addr, const void *data, size_t len)
+/*
+ * Write a single block of @p len bytes at @p addr.
+ * This primitive never sleeps, so it is safe to call from the
+ * radio-sync timeslot (interrupt) context via write_op().
+ */
+static void rram_write(off_t addr, const void *data, uint8_t fill_val, size_t len)
 {
-#if !defined(CONFIG_TRUSTED_EXECUTION_NONSECURE)
-	nrf_rramc_config_t config = {.mode_write = true, .write_buff_size = WRITE_BUFFER_SIZE};
-
-	nrf_rramc_config_set(NRF_RRAMC, &config);
-#endif
-
-	size_t chunk_len = len;
-
-#ifdef CONFIG_SOC_FLASH_NRF_THROTTLING
-	while (len > 0) {
-		chunk_len = MIN(len, CONFIG_NRF_RRAM_THROTTLING_DATA_BLOCK * WRITE_LINE_SIZE);
-#endif /* CONFIG_SOC_FLASH_NRF_THROTTLING */
-		if (data) {
-			memcpy((void *)addr, data, chunk_len);
-		} else {
-			memset((void *)addr, ERASE_VALUE, chunk_len);
-		}
-#ifdef CONFIG_SOC_FLASH_NRF_THROTTLING
-		addr += chunk_len;
-		data = (const uint8_t *)data + chunk_len;
-		len -= chunk_len;
-		k_usleep(CONFIG_NRF_RRAM_THROTTLING_DELAY);
+	if (data) {
+		memcpy((void *)(uintptr_t)addr, data, len);
+	} else {
+		memset((void *)(uintptr_t)addr, fill_val, len);
 	}
-#endif /* CONFIG_SOC_FLASH_NRF_THROTTLING */
 
 	barrier_dmem_fence_full(); /* Barrier following our last write. */
 
 #if WRITE_BUFFER_ENABLE
 	commit_changes(addr, len);
-#endif
-
-#if !defined(CONFIG_TRUSTED_EXECUTION_NONSECURE)
-	config.mode_write = false;
-	nrf_rramc_config_set(NRF_RRAMC, &config);
 #endif
 }
 
@@ -208,7 +170,16 @@ static int write_op(void *context)
 	struct flash_context *w_ctx = context;
 	size_t len;
 
+#ifndef CONFIG_SOC_FLASH_NRF_THROTTLING
 	uint32_t i = 0U;
+#endif
+
+#if !defined(CONFIG_TRUSTED_EXECUTION_NONSECURE)
+	/* Defensive re-program of RRAMC write mode at the start of every radio time slot.
+	 * Setting it again here makes write_op() self-contained.
+	 */
+	nrfx_rramc_write_enable_set(true, WRITE_BUFFER_SIZE);
+#endif
 
 	if (w_ctx->enable_time_limit) {
 		nrf_flash_sync_get_timestamp_begin();
@@ -217,73 +188,202 @@ static int write_op(void *context)
 	while (w_ctx->len > 0) {
 		len = (WRITE_BUFFER_MAX_SIZE < w_ctx->len) ? WRITE_BUFFER_MAX_SIZE : w_ctx->len;
 
-		rram_write(w_ctx->flash_addr, (const void *)w_ctx->data_addr, len);
+		rram_write(w_ctx->flash_addr, (const void *)w_ctx->data_addr,
+			   w_ctx->fill_val, len);
 
 		shift_write_context(len, w_ctx);
 
-		if (w_ctx->len > 0) {
-			i++;
+		if (w_ctx->len == 0) {
+			break;
+		}
 
-			if (w_ctx->enable_time_limit) {
-				if (nrf_flash_sync_check_time_limit(i)) {
-					return FLASH_OP_ONGOING;
-				}
+#ifdef CONFIG_SOC_FLASH_NRF_THROTTLING
+		/* Throttling: emit exactly one write block per timeslot and let
+		 * the sync backend space the next timeslot by the throttling
+		 * delay.
+		 */
+		nrf_flash_sync_set_delay(CONFIG_NRF_RRAM_THROTTLING_DELAY);
+		return FLASH_OP_ONGOING;
+#else
+		i++;
+
+		if (w_ctx->enable_time_limit) {
+			if (nrf_flash_sync_check_time_limit(i)) {
+				return FLASH_OP_ONGOING;
 			}
 		}
+#endif /* CONFIG_SOC_FLASH_NRF_THROTTLING */
 	}
 
 	return FLASH_OP_DONE;
 }
 
-static int write_synchronously(off_t addr, const void *data, size_t len)
+static int write_synchronously(off_t addr, const void *data, uint8_t fill_val, size_t len)
 {
 	struct flash_context context = {
 		.data_addr = (uint32_t)data,
 		.flash_addr = addr,
 		.len = len,
+		.fill_val = fill_val,
 		.enable_time_limit = 1 /* enable time limit */
 	};
 
 	struct flash_op_desc flash_op_desc = {.handler = write_op, .context = &context};
 
-	nrf_flash_sync_set_context(FLASH_SLOT_WRITE);
+	nrf_flash_sync_set_context(NRF_RRAM_WRITE_WINDOW_US(WRITE_BUFFER_SIZE));
 	return nrf_flash_sync_exe(&flash_op_desc);
 }
 
+#ifdef CONFIG_SOC_FLASH_NRF_THROTTLING
+/* Weak fallback for sync backends that cannot control inter-timeslot spacing */
+__weak void nrf_flash_sync_set_delay(uint32_t delay_us)
+{
+	ARG_UNUSED(delay_us);
+}
+#endif /* CONFIG_SOC_FLASH_NRF_THROTTLING */
+
 #endif /* !CONFIG_SOC_FLASH_NRF_RADIO_SYNC_NONE */
 
-static int nrf_write(off_t addr, const void *data, size_t len)
+/* Internal write workhorse. Callers (flash_nrf_rram_write /
+ * flash_nrf_rram_fill_impl) are responsible for validating @p addr and
+ * @p len against RRAM_SIZE and for upholding the WRITE_LINE_SIZE
+ * alignment contract before reaching this helper - mirroring the layering
+ * used by flash_nrf_rram_read.
+ */
+static int nrf_write(off_t addr, const void *data, uint8_t fill_val, size_t len)
 {
 	int ret = 0;
-
-	if (!is_within_bounds(addr, len, 0, RRAM_SIZE)) {
-		return -EINVAL;
-	}
 	addr += RRAM_START;
 
 	if (!len) {
 		return 0;
 	}
 
-	LOG_DBG("Write: %p:%zu", (void *)addr, len);
+	LOG_DBG("Write: %p:%zu", (void *)(uintptr_t)addr, len);
 
-	SYNC_LOCK();
+	if (SYNC_LOCK() != 0) {
+		return -EBUSY;
+	}
+
+#if !defined(CONFIG_TRUSTED_EXECUTION_NONSECURE)
+	/* Enable RRAMC write mode once for the whole API call.
+	 * The SYNC_LOCK above guarantees no concurrent driver call
+	 * touches RRAMC config in between. write_op() additionally
+	 * re-programs write mode at the start of every radio slot for
+	 * defence in depth.
+	 */
+	nrfx_rramc_write_enable_set(true, WRITE_BUFFER_SIZE);
+#endif
 
 #ifndef CONFIG_SOC_FLASH_NRF_RADIO_SYNC_NONE
 	if (nrf_flash_sync_is_required()) {
-		ret = write_synchronously(addr, data, len);
+		ret = write_synchronously(addr, data, fill_val, len);
 	} else
 #endif /* !CONFIG_SOC_FLASH_NRF_RADIO_SYNC_NONE */
 	{
-		rram_write(addr, data, len);
+#ifdef CONFIG_SOC_FLASH_NRF_THROTTLING
+		/* Thread-context throttling: write one block at a time and
+		 * sleep after each block to spread the RRAM write current over
+		 * time.
+		 */
+		while (len > 0) {
+			size_t chunk_len =
+				MIN(len, CONFIG_NRF_RRAM_THROTTLING_DATA_BLOCK * WRITE_LINE_SIZE);
+
+			rram_write(addr, data, fill_val, chunk_len);
+
+			addr += chunk_len;
+			/* Only advance the source pointer for real data. The
+			 * erase-emulation path passes data == NULL and relies on
+			 * rram_write() dispatching to memset() for every chunk;
+			 * advancing NULL would fabricate a bogus pointer and turn
+			 * later chunks into memcpy() from low memory.
+			 */
+			if (data != NULL) {
+				data = (const uint8_t *)data + chunk_len;
+			}
+			len -= chunk_len;
+
+			if (!k_is_in_isr()) {
+				k_usleep(CONFIG_NRF_RRAM_THROTTLING_DELAY);
+			}
+		}
+#else
+		rram_write(addr, data, fill_val, len);
+#endif /* CONFIG_SOC_FLASH_NRF_THROTTLING */
 	}
+
+#if !defined(CONFIG_TRUSTED_EXECUTION_NONSECURE)
+	nrfx_rramc_write_enable_set(false, WRITE_BUFFER_SIZE);
+#endif
 
 	SYNC_UNLOCK();
 
 	return ret;
 }
 
-static int nrf_rram_read(const struct device *dev, off_t addr, void *data, size_t len)
+#ifdef CONFIG_NRF_RRAM_FILL_SKIP_IF_FILLED
+static inline bool rram_line_holds(const uint8_t *line, uint32_t pat)
+{
+	__ASSERT(((uintptr_t)line & (WRITE_LINE_SIZE - 1U)) == 0,
+		 "line must be write-line aligned");
+	const uint32_t *w = (const uint32_t *)line;
+
+	BUILD_ASSERT(WRITE_LINE_SIZE == 16,
+		     "skip-if-filled fast path assumes WRITE_LINE_SIZE == 16");
+	return (w[0] == pat) && (w[1] == pat) && (w[2] == pat) && (w[3] == pat);
+}
+#endif /* CONFIG_NRF_RRAM_FILL_SKIP_IF_FILLED */
+
+/**
+ * @brief Internal helper used by both erase emulation and the api->fill
+ *        callback. Writes @p len bytes of @p val starting at flash @p addr,
+ *        going through the same locking, throttling, RRAMC config and
+ *        radio-sync paths as a regular write.
+ *
+ * When CONFIG_NRF_RRAM_FILL_SKIP_IF_FILLED is enabled the helper first
+ * scans the target region in write-line granularity and skips lines that
+ * already hold @p val. Consecutive dirty lines are batched into a single
+ * underlying nrf_write() call. The optimisation works for any @p val,
+ * not only the device ERASE_VALUE.
+ */
+static int flash_nrf_rram_fill_impl(off_t addr, uint8_t val, size_t len)
+{
+#ifdef CONFIG_NRF_RRAM_FILL_SKIP_IF_FILLED
+	const uint32_t pat = (uint32_t)val * 0x01010101U;
+	int ret = 0;
+	off_t cur = addr;
+	const off_t end = addr + (off_t)len;
+
+	while (cur < end) {
+		while (cur < end &&
+		       rram_line_holds((const uint8_t *)((uintptr_t)cur + RRAM_START), pat)) {
+			cur += WRITE_LINE_SIZE;
+		}
+		if (cur >= end) {
+			break;
+		}
+
+		const off_t dirty_start = cur;
+
+		while (cur < end &&
+		       !rram_line_holds((const uint8_t *)((uintptr_t)cur + RRAM_START), pat)) {
+			cur += WRITE_LINE_SIZE;
+		}
+
+		ret = nrf_write(dirty_start, NULL, val, (size_t)(cur - dirty_start));
+		if (ret) {
+			return ret;
+		}
+	}
+
+	return ret;
+#else
+	return nrf_write(addr, NULL, val, len);
+#endif /* CONFIG_NRF_RRAM_FILL_SKIP_IF_FILLED */
+}
+
+static int flash_nrf_rram_read(const struct device *dev, off_t addr, void *data, size_t len)
 {
 	ARG_UNUSED(dev);
 
@@ -292,12 +392,15 @@ static int nrf_rram_read(const struct device *dev, off_t addr, void *data, size_
 	}
 	addr += RRAM_START;
 
-	memcpy(data, (void *)addr, len);
+	if (soc_secure_flash_range_is_secure((uintptr_t)addr, len)) {
+		return soc_secure_mem_read(data, (void *)(uintptr_t)addr, len);
+	}
 
+	memcpy(data, (void *)(uintptr_t)addr, len);
 	return 0;
 }
 
-static int nrf_rram_write(const struct device *dev, off_t addr, const void *data, size_t len)
+static int flash_nrf_rram_write(const struct device *dev, off_t addr, const void *data, size_t len)
 {
 	ARG_UNUSED(dev);
 
@@ -305,17 +408,58 @@ static int nrf_rram_write(const struct device *dev, off_t addr, const void *data
 		return -EINVAL;
 	}
 
-	return nrf_write(addr, data, len);
+	if ((addr % WRITE_LINE_SIZE) != 0 || (len % WRITE_LINE_SIZE) != 0) {
+		return -EINVAL;
+	}
+
+	if (!is_within_bounds(addr, len, 0, RRAM_SIZE)) {
+		return -EINVAL;
+	}
+
+	return nrf_write(addr, data, 0 /* fill_val unused for data writes */, len);
 }
 
-static int nrf_rram_erase(const struct device *dev, off_t addr, size_t len)
+static int flash_nrf_rram_erase(const struct device *dev, off_t addr, size_t len)
 {
 	ARG_UNUSED(dev);
 
-	return nrf_write(addr, NULL, len);
+	if (len == 0) {
+		return 0;
+	}
+
+	if ((addr % PAGE_SIZE) != 0 || (len % PAGE_SIZE) != 0) {
+		return -EINVAL;
+	}
+
+	if (!is_within_bounds(addr, len, 0, RRAM_SIZE)) {
+		return -EINVAL;
+	}
+
+	return flash_nrf_rram_fill_impl(addr, ERASE_VALUE, len);
 }
 
-int nrf_rram_get_size(const struct device *dev, uint64_t *size)
+#if defined(CONFIG_FLASH_HAS_DRIVER_FILL)
+static int flash_nrf_rram_fill(const struct device *dev, uint8_t val, off_t addr, size_t len)
+{
+	ARG_UNUSED(dev);
+
+	if (len == 0) {
+		return 0;
+	}
+
+	if ((addr % WRITE_LINE_SIZE) != 0 || (len % WRITE_LINE_SIZE) != 0) {
+		return -EINVAL;
+	}
+
+	if (!is_within_bounds(addr, len, 0, RRAM_SIZE)) {
+		return -EINVAL;
+	}
+
+	return flash_nrf_rram_fill_impl(addr, val, len);
+}
+#endif /* CONFIG_FLASH_HAS_DRIVER_FILL */
+
+int flash_nrf_rram_get_size(const struct device *dev, uint64_t *size)
 {
 	ARG_UNUSED(dev);
 
@@ -324,7 +468,7 @@ int nrf_rram_get_size(const struct device *dev, uint64_t *size)
 	return 0;
 }
 
-static const struct flash_parameters *nrf_rram_get_parameters(const struct device *dev)
+static const struct flash_parameters *flash_nrf_rram_get_parameters(const struct device *dev)
 {
 	ARG_UNUSED(dev);
 
@@ -340,8 +484,9 @@ static const struct flash_parameters *nrf_rram_get_parameters(const struct devic
 }
 
 #if defined(CONFIG_FLASH_PAGE_LAYOUT)
-static void nrf_rram_page_layout(const struct device *dev, const struct flash_pages_layout **layout,
-				 size_t *layout_size)
+static void flash_nrf_rram_page_layout(const struct device *dev,
+				       const struct flash_pages_layout **layout,
+				       size_t *layout_size)
 {
 	ARG_UNUSED(dev);
 
@@ -355,18 +500,21 @@ static void nrf_rram_page_layout(const struct device *dev, const struct flash_pa
 }
 #endif
 
-static DEVICE_API(flash, nrf_rram_api) = {
-	.read = nrf_rram_read,
-	.write = nrf_rram_write,
-	.erase = nrf_rram_erase,
-	.get_size = nrf_rram_get_size,
-	.get_parameters = nrf_rram_get_parameters,
+static DEVICE_API(flash, flash_nrf_rram_api) = {
+	.read = flash_nrf_rram_read,
+	.write = flash_nrf_rram_write,
+	.erase = flash_nrf_rram_erase,
+#if defined(CONFIG_FLASH_HAS_DRIVER_FILL)
+	.fill = flash_nrf_rram_fill,
+#endif
+	.get_size = flash_nrf_rram_get_size,
+	.get_parameters = flash_nrf_rram_get_parameters,
 #if defined(CONFIG_FLASH_PAGE_LAYOUT)
-	.page_layout = nrf_rram_page_layout,
+	.page_layout = flash_nrf_rram_page_layout,
 #endif
 };
 
-static int nrf_rram_init(const struct device *dev)
+static int flash_nrf_rram_init(const struct device *dev)
 {
 	ARG_UNUSED(dev);
 
@@ -376,17 +524,26 @@ static int nrf_rram_init(const struct device *dev)
 	nrf_flash_sync_init();
 #endif /* !CONFIG_SOC_FLASH_NRF_RADIO_SYNC_NONE */
 
-#if !defined(CONFIG_TRUSTED_EXECUTION_NONSECURE) && CONFIG_NRF_RRAM_READYNEXT_TIMEOUT_VALUE > 0
-	nrf_rramc_ready_next_timeout_t params = {
-		.value = CONFIG_NRF_RRAM_READYNEXT_TIMEOUT_VALUE,
-		.enable = true,
-	};
+#if !defined(CONFIG_TRUSTED_EXECUTION_NONSECURE)
+	nrfx_rramc_config_t config = NRFX_RRAMC_DEFAULT_CONFIG(WRITE_BUFFER_SIZE);
 
-	nrf_rramc_ready_next_timeout_set(NRF_RRAMC, &params);
+#if CONFIG_NRF_RRAM_READYNEXT_TIMEOUT_VALUE > 0
+	config.preload_timeout_enable = true;
+	config.preload_timeout = CONFIG_NRF_RRAM_READYNEXT_TIMEOUT_VALUE;
+#else
+	config.preload_timeout_enable = false;
+	config.preload_timeout = 0;
+#endif
+
+	int err = nrfx_rramc_init(&config, NULL);
+
+	if (err != 0 && err != -EALREADY) {
+		return err;
+	}
 #endif
 
 	return 0;
 }
 
-DEVICE_DT_INST_DEFINE(0, nrf_rram_init, NULL, NULL, NULL, POST_KERNEL, CONFIG_FLASH_INIT_PRIORITY,
-		      &nrf_rram_api);
+DEVICE_DT_INST_DEFINE(0, flash_nrf_rram_init, NULL, NULL, NULL, POST_KERNEL,
+		      CONFIG_FLASH_INIT_PRIORITY, &flash_nrf_rram_api);

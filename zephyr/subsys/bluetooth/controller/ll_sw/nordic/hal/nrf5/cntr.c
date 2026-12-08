@@ -6,10 +6,11 @@
  */
 
 #include <stdint.h>
+#include <soc.h>
 
 #include "hal/cntr.h"
-
 #include "hal/debug.h"
+#include "hal/swi.h"
 
 #if !defined(CONFIG_BT_CTLR_NRF_GRTC)
 #include <hal/nrf_rtc.h>
@@ -56,16 +57,7 @@ void cntr_init(void)
 
 	nrf_grtc_event_clear(NRF_GRTC, HAL_CNTR_GRTC_EVENT_COMPARE_TICKER);
 
-	/* FIXME: Replace with nrf_grtc_int_enable when is available,
-	 *        with ability to select/set IRQ group.
-	 *        Shared interrupts is an option? It may add ISR latencies?
-	 */
-	NRF_GRTC->INTENSET1 = HAL_CNTR_GRTC_INTENSET_COMPARE_TICKER_Msk;
-	if (IS_ENABLED(CONFIG_SOC_SERIES_BSIM_NRF54LX)) {
-		extern void nhw_GRTC_regw_sideeffects_INTENSET(uint32_t inst, uint32_t n);
-
-		nhw_GRTC_regw_sideeffects_INTENSET(0, 1);
-	}
+	nrf_grtc_int_group_enable(NRF_GRTC, 1U, HAL_CNTR_GRTC_INTENSET_COMPARE_TICKER_Msk);
 
 #if defined(CONFIG_BT_CTLR_NRF_GRTC_START)
 	NRF_GRTC->MODE = ((GRTC_MODE_SYSCOUNTEREN_Enabled <<
@@ -91,6 +83,29 @@ void cntr_init(void)
 	nrf_rtc_event_enable(NRF_RTC, RTC_EVTENSET_COMPARE0_Msk);
 	nrf_rtc_int_enable(NRF_RTC, RTC_INTENSET_COMPARE0_Msk);
 #endif /* !CONFIG_BT_CTLR_NRF_GRTC */
+}
+
+void cntr_deinit(void)
+{
+#if defined(CONFIG_BT_CTLR_NRF_GRTC)
+	/* GRTC is shared with the system timer and keeps running after cntr_stop().
+	 * Disarm controller compares and clear their events after disabling the
+	 * controller IRQ, and disconnect the radio compare's hardware trigger.
+	 */
+	nrf_grtc_int_group_disable(NRF_GRTC, 1U, HAL_CNTR_GRTC_INTENSET_COMPARE_TICKER_Msk);
+	nrf_grtc_sys_counter_compare_event_disable(NRF_GRTC, HAL_CNTR_GRTC_CC_IDX_TICKER);
+	nrf_grtc_sys_counter_compare_event_disable(NRF_GRTC, HAL_CNTR_GRTC_CC_IDX_RADIO);
+	nrf_grtc_event_clear(NRF_GRTC, HAL_CNTR_GRTC_EVENT_COMPARE_TICKER);
+	nrf_grtc_publish_clear(NRF_GRTC, HAL_CNTR_GRTC_EVENT_COMPARE_RADIO);
+	nrf_grtc_event_clear(NRF_GRTC, HAL_CNTR_GRTC_EVENT_COMPARE_RADIO);
+#else /* !CONFIG_BT_CTLR_NRF_GRTC */
+	nrf_rtc_int_disable(NRF_RTC, RTC_INTENCLR_COMPARE0_Msk);
+	nrf_rtc_event_disable(NRF_RTC, RTC_EVTENCLR_COMPARE0_Msk);
+	nrf_rtc_event_clear(NRF_RTC, NRF_RTC_EVENT_COMPARE_0);
+#endif /* !CONFIG_BT_CTLR_NRF_GRTC */
+
+	/* Clear any pending interrupt requests for the ticker IRQ */
+	NVIC_ClearPendingIRQ(HAL_RTC_IRQn);
 }
 
 uint32_t cntr_start(void)

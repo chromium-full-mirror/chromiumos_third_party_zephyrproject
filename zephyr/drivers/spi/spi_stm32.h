@@ -22,24 +22,28 @@ typedef void (*irq_config_func_t)(const struct device *port);
 struct spi_stm32_config {
 	SPI_TypeDef *spi;
 	const struct pinctrl_dev_config *pcfg;
+	const struct stm32_pclken *pclken;
+	size_t pclk_len;
+	int datawidth;
+	int fifo_byte_threshold; /* Threshold value (in bytes) */
 #ifdef CONFIG_SPI_STM32_INTERRUPT
 	irq_config_func_t irq_config;
 #ifdef CONFIG_SOC_SERIES_STM32H7X
 	uint32_t irq_line;
 #endif /* CONFIG_SOC_SERIES_STM32H7X */
 #endif
-#if DT_HAS_COMPAT_STATUS_OKAY(st_stm32_spi_subghz)
-	bool use_subghzspi_nss;
-#endif
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
 	int midi_clocks;
 	int mssi_clocks;
+	uint32_t fifo_max_transfer_size;
+	uint8_t fifo_size;
+	bool gpio_control: 1;
 #endif
-	size_t pclk_len;
-	const struct stm32_pclken *pclken;
-	int datawidth;
-	bool fifo_enabled: 1;
 	bool ioswp: 1;
+	bool soft_nss: 1;
+#if DT_HAS_COMPAT_STATUS_OKAY(st_stm32_spi_subghz)
+	bool is_subghzspi: 1;
+#endif
 };
 
 #ifdef CONFIG_SPI_STM32_DMA
@@ -49,6 +53,8 @@ struct spi_stm32_config {
 #define SPI_STM32_DMA_TX_DONE_FLAG	0x04
 #define SPI_STM32_DMA_DONE_FLAG	\
 	(SPI_STM32_DMA_RX_DONE_FLAG | SPI_STM32_DMA_TX_DONE_FLAG)
+/* MASRX suspend with the RX FIFO still full: the waiting thread releases it */
+#define SPI_STM32_DMA_SUSPEND_FLAG	0x08
 
 #define SPI_STM32_DMA_TX	0x01
 #define SPI_STM32_DMA_RX	0x02
@@ -70,6 +76,9 @@ struct spi_stm32_data {
 	struct spi_rtio *rtio_ctx;
 #endif /* CONFIG_SPI_RTIO */
 	struct spi_context ctx;
+	uint32_t tx_len;
+	uint32_t rx_len;
+	uint8_t fifo_threshold; /* Threshold value (in number of data frames) */
 #ifdef CONFIG_SPI_STM32_DMA
 	struct k_sem status_sem;
 	volatile uint32_t status_flags;
@@ -80,15 +89,13 @@ struct spi_stm32_data {
 };
 
 #ifdef CONFIG_SPI_STM32_DMA
-static inline uint32_t ll_func_dma_get_reg_addr(SPI_TypeDef *spi, uint32_t location)
+static inline uint32_t ll_dma_get_reg_addr(SPI_TypeDef *spi, uint32_t location)
 {
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
 	if (location == SPI_STM32_DMA_TX) {
-		/* use direct register location until the LL_SPI_DMA_GetTxRegAddr exists */
-		return (uint32_t)&(spi->TXDR);
+		return LL_SPI_DMA_GetTxRegAddr(spi);
 	}
-	/* use direct register location until the LL_SPI_DMA_GetRxRegAddr exists */
-	return (uint32_t)&(spi->RXDR);
+	return LL_SPI_DMA_GetRxRegAddr(spi);
 #else
 	ARG_UNUSED(location);
 	return (uint32_t)LL_SPI_DMA_GetRegAddr(spi);
@@ -96,7 +103,7 @@ static inline uint32_t ll_func_dma_get_reg_addr(SPI_TypeDef *spi, uint32_t locat
 }
 
 /* checks that DMA Tx packet is fully transmitted over the SPI */
-static inline uint32_t ll_func_spi_dma_busy(SPI_TypeDef *spi)
+static inline uint32_t ll_spi_dma_busy(SPI_TypeDef *spi)
 {
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
 	if (LL_SPI_GetTransferSize(spi) == 0) {
@@ -112,7 +119,46 @@ static inline uint32_t ll_func_spi_dma_busy(SPI_TypeDef *spi)
 }
 #endif /* st_stm32h7_spi */
 
-static inline uint32_t ll_func_tx_is_not_full(SPI_TypeDef *spi)
+static inline void ll_set_transfer_direction(SPI_TypeDef *spi, uint32_t direction)
+{
+	LL_SPI_SetTransferDirection(spi, direction);
+#if defined(CONFIG_STM32_HAL2)
+	LL_SPI_SetHalfDuplexDirection(spi, direction);
+#endif /* CONFIG_STM32_HAL2 */
+}
+
+static inline uint32_t ll_get_transfer_direction(SPI_TypeDef *spi)
+{
+#if defined(CONFIG_STM32_HAL2)
+	uint32_t xfer_dir = LL_SPI_GetTransferDirection(spi);
+	uint32_t hd_dir = LL_SPI_GetHalfDuplexDirection(spi);
+
+	return hd_dir | xfer_dir;
+#else
+	return LL_SPI_GetTransferDirection(spi);
+#endif /* CONFIG_STM32_HAL2 */
+}
+
+static inline void ll_set_transfer_size(SPI_TypeDef *spi, uint32_t size)
+{
+#if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
+	LL_SPI_SetTransferSize(spi, size);
+#endif /* st_stm32h7_spi */
+}
+
+static inline uint32_t ll_get_transfer_size(SPI_TypeDef *spi)
+{
+#if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
+	return LL_SPI_GetTransferSize(spi);
+#else
+	/* Series that don't support transfer sizes behave the same way as st_stm32h7_spi
+	 * compatibles with a TSIZE set to 0.
+	 */
+	return 0;
+#endif /* st_stm32h7_spi */
+}
+
+static inline uint32_t ll_tx_is_not_full(SPI_TypeDef *spi)
 {
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
 	return LL_SPI_IsActiveFlag_TXP(spi);
@@ -121,7 +167,7 @@ static inline uint32_t ll_func_tx_is_not_full(SPI_TypeDef *spi)
 #endif /* st_stm32h7_spi */
 }
 
-static inline uint32_t ll_func_rx_is_not_empty(SPI_TypeDef *spi)
+static inline uint32_t ll_rx_is_not_empty(SPI_TypeDef *spi)
 {
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
 	return LL_SPI_IsActiveFlag_RXP(spi);
@@ -130,7 +176,7 @@ static inline uint32_t ll_func_rx_is_not_empty(SPI_TypeDef *spi)
 #endif /* st_stm32h7_spi */
 }
 
-static inline void ll_func_enable_int_tx_empty(SPI_TypeDef *spi)
+static inline void ll_enable_int_tx_empty(SPI_TypeDef *spi)
 {
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
 	LL_SPI_EnableIT_TXP(spi);
@@ -139,7 +185,7 @@ static inline void ll_func_enable_int_tx_empty(SPI_TypeDef *spi)
 #endif /* st_stm32h7_spi */
 }
 
-static inline void ll_func_enable_int_rx_not_empty(SPI_TypeDef *spi)
+static inline void ll_enable_int_rx_not_empty(SPI_TypeDef *spi)
 {
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
 	LL_SPI_EnableIT_RXP(spi);
@@ -148,7 +194,7 @@ static inline void ll_func_enable_int_rx_not_empty(SPI_TypeDef *spi)
 #endif /* st_stm32h7_spi */
 }
 
-static inline void ll_func_enable_int_errors(SPI_TypeDef *spi)
+static inline void ll_enable_int_errors(SPI_TypeDef *spi)
 {
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
 	LL_SPI_EnableIT_UDR(spi);
@@ -161,7 +207,21 @@ static inline void ll_func_enable_int_errors(SPI_TypeDef *spi)
 #endif /* st_stm32h7_spi */
 }
 
-static inline void ll_func_disable_int_tx_empty(SPI_TypeDef *spi)
+static inline void ll_enable_int_dxp(SPI_TypeDef *spi)
+{
+#if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
+	LL_SPI_EnableIT_DXP(spi);
+#endif /* st_stm32h7_spi */
+}
+
+static inline void ll_enable_int_eot(SPI_TypeDef *spi)
+{
+#if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
+	LL_SPI_EnableIT_EOT(spi);
+#endif /* st_stm32h7_spi */
+}
+
+static inline void ll_disable_int_tx_empty(SPI_TypeDef *spi)
 {
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
 	LL_SPI_DisableIT_TXP(spi);
@@ -170,7 +230,7 @@ static inline void ll_func_disable_int_tx_empty(SPI_TypeDef *spi)
 #endif /* st_stm32h7_spi */
 }
 
-static inline void ll_func_disable_int_rx_not_empty(SPI_TypeDef *spi)
+static inline void ll_disable_int_rx_not_empty(SPI_TypeDef *spi)
 {
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
 	LL_SPI_DisableIT_RXP(spi);
@@ -179,7 +239,7 @@ static inline void ll_func_disable_int_rx_not_empty(SPI_TypeDef *spi)
 #endif /* st_stm32h7_spi */
 }
 
-static inline void ll_func_disable_int_errors(SPI_TypeDef *spi)
+static inline void ll_disable_int_errors(SPI_TypeDef *spi)
 {
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
 	LL_SPI_DisableIT_UDR(spi);
@@ -192,7 +252,21 @@ static inline void ll_func_disable_int_errors(SPI_TypeDef *spi)
 #endif /* st_stm32h7_spi */
 }
 
-static inline bool ll_func_are_int_disabled(SPI_TypeDef *spi)
+static inline void ll_disable_int_dxp(SPI_TypeDef *spi)
+{
+#if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
+	LL_SPI_DisableIT_DXP(spi);
+#endif /* st_stm32h7_spi */
+}
+
+static inline void ll_disable_int_eot(SPI_TypeDef *spi)
+{
+#if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
+	LL_SPI_DisableIT_EOT(spi);
+#endif /* st_stm32h7_spi */
+}
+
+static inline bool ll_are_int_disabled(SPI_TypeDef *spi)
 {
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
 	return (spi->IER == 0U);
@@ -203,7 +277,21 @@ static inline bool ll_func_are_int_disabled(SPI_TypeDef *spi)
 #endif
 }
 
-static inline uint32_t ll_func_spi_is_busy(SPI_TypeDef *spi)
+static inline void ll_clear_eot_flag(SPI_TypeDef *spi)
+{
+#if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
+	LL_SPI_ClearFlag_EOT(spi);
+#endif /* st_stm32h7_spi */
+}
+
+static inline void ll_clear_txtf_flag(SPI_TypeDef *spi)
+{
+#if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
+	LL_SPI_ClearFlag_TXTF(spi);
+#endif /* st_stm32h7_spi */
+}
+
+static inline uint32_t ll_spi_is_busy(SPI_TypeDef *spi)
 {
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
 	if (LL_SPI_GetTransferSize(spi) == 0) {
@@ -216,37 +304,22 @@ static inline uint32_t ll_func_spi_is_busy(SPI_TypeDef *spi)
 #endif /* st_stm32h7_spi */
 }
 
-/* Header is compiled first, this switch avoid the compiler to lookup for
- * non-existing LL FIFO functions for SoC without SPI FIFO
- */
-#if DT_HAS_COMPAT_STATUS_OKAY(st_stm32_spi_fifo)
-static inline void ll_func_set_fifo_threshold_8bit(SPI_TypeDef *spi)
-{
-#if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
-	LL_SPI_SetFIFOThreshold(spi, LL_SPI_FIFO_TH_01DATA);
-#else
-	LL_SPI_SetRxFIFOThreshold(spi, LL_SPI_RX_FIFO_TH_QUARTER);
-#endif /* st_stm32h7_spi */
-}
-
-static inline void ll_func_set_fifo_threshold_16bit(SPI_TypeDef *spi)
-{
-#if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
-	LL_SPI_SetFIFOThreshold(spi, LL_SPI_FIFO_TH_02DATA);
-#else
-	LL_SPI_SetRxFIFOThreshold(spi, LL_SPI_RX_FIFO_TH_HALF);
-#endif /* st_stm32h7_spi */
-}
-#endif /* st_stm32_spi_fifo */
-
-static inline void ll_func_disable_spi(SPI_TypeDef *spi)
+static inline void ll_disable_spi(SPI_TypeDef *spi)
 {
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32_spi_fifo)
 	/* Flush RX buffer */
-	while (ll_func_rx_is_not_empty(spi)) {
+	while (ll_rx_is_not_empty(spi)) {
 		(void) LL_SPI_ReceiveData8(spi);
 	}
 #endif /* DT_HAS_COMPAT_STATUS_OKAY(st_stm32_spi_fifo) */
+
+#if defined(CONFIG_SPI_STM32_INTERRUPT) && defined(CONFIG_SOC_SERIES_STM32H7X)
+	/* Errata ES0392, ES0445, ES0491, ES0478: TXP interrupt occurring while SPI disabled.
+	 * Workaround: disable TXP and EOT interrupts before disabling SPI.
+	 */
+	LL_SPI_DisableIT_EOT(spi);
+	LL_SPI_DisableIT_TXP(spi);
+#endif /* CONFIG_SPI_STM32_INTERRUPT && CONFIG_SOC_SERIES_STM32H7X */
 
 	LL_SPI_Disable(spi);
 
@@ -255,4 +328,15 @@ static inline void ll_func_disable_spi(SPI_TypeDef *spi)
 	}
 }
 
-#endif	/* ZEPHYR_DRIVERS_SPI_SPI_STM32_H_ */
+#if defined(SPI_CFG2_IOSWP)
+static inline void ll_spi_swap_sdo_sdi(SPI_TypeDef *spi)
+{
+#if defined(CONFIG_STM32_HAL2)
+	LL_SPI_EnableMosiMisoSwap(spi);
+#else /* CONFIG_STM32_HAL2 */
+	LL_SPI_EnableIOSwap(spi);
+#endif /* CONFIG_STM32_HAL2 */
+}
+#endif /* SPI_CFG2_IOSWP */
+
+#endif	/* ZEPHYR_DRIVERS_SPI_SPI_LL_STM32_H_ */

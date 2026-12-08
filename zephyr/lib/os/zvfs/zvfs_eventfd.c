@@ -8,7 +8,6 @@
 
 #include <zephyr/kernel.h>
 #include <zephyr/net/socket.h>
-#include <zephyr/posix/fcntl.h>
 #include <zephyr/zvfs/eventfd.h>
 #include <zephyr/sys/bitarray.h>
 #include <zephyr/sys/fdtable.h>
@@ -28,8 +27,8 @@ struct zvfs_eventfd {
 static ssize_t zvfs_eventfd_rw_op(void *obj, void *buf, size_t sz,
 			     int (*op)(struct zvfs_eventfd *efd, zvfs_eventfd_t *value));
 
-SYS_BITARRAY_DEFINE_STATIC(efds_bitarray, CONFIG_ZVFS_EVENTFD_MAX);
-static struct zvfs_eventfd efds[CONFIG_ZVFS_EVENTFD_MAX];
+SYS_BITARRAY_DEFINE_STATIC(efds_bitarray, ZVFS_EVENTFD_SIZE);
+static struct zvfs_eventfd efds[ZVFS_EVENTFD_SIZE];
 static const struct fd_op_vtable zvfs_eventfd_fd_vtable;
 
 static inline bool zvfs_eventfd_is_in_use(struct zvfs_eventfd *efd)
@@ -54,8 +53,7 @@ static int zvfs_eventfd_poll_prepare(struct zvfs_eventfd *efd,
 {
 	if (pfd->events & ZSOCK_POLLIN) {
 		if (*pev == pev_end) {
-			errno = ENOMEM;
-			return -1;
+			return -ENOMEM;
 		}
 
 		(*pev)->obj = &efd->read_sig;
@@ -67,8 +65,7 @@ static int zvfs_eventfd_poll_prepare(struct zvfs_eventfd *efd,
 
 	if (pfd->events & ZSOCK_POLLOUT) {
 		if (*pev == pev_end) {
-			errno = ENOMEM;
-			return -1;
+			return -ENOMEM;
 		}
 
 		(*pev)->obj = &efd->write_sig;
@@ -189,9 +186,6 @@ static int zvfs_eventfd_close_op(void *obj)
 	__ASSERT_NO_MSG(lock != NULL);
 	__ASSERT_NO_MSG(cond != NULL);
 
-	err = k_mutex_lock(lock, K_FOREVER);
-	__ASSERT(err == 0, "k_mutex_lock() failed: %d", err);
-
 	key = k_spin_lock(&efd->lock);
 
 	if (!zvfs_eventfd_is_in_use(efd)) {
@@ -211,10 +205,53 @@ static int zvfs_eventfd_close_op(void *obj)
 unlock:
 	k_spin_unlock(&efd->lock, key);
 	/* when closing an zvfs_eventfd, broadcast to all waiters */
-	err = k_condvar_broadcast(cond);
-	__ASSERT(err == 0, "k_condvar_broadcast() failed: %d", err);
-	err = k_mutex_unlock(lock);
-	__ASSERT(err == 0, "k_mutex_unlock() failed: %d", err);
+	k_condvar_broadcast(cond);
+
+	return ret;
+}
+
+static int zvfs_eventfd_poll_prepare_op(void *obj, struct zvfs_pollfd *pfd,
+			struct k_poll_event **pev, struct k_poll_event *pev_end)
+{
+	int ret;
+	k_spinlock_key_t key;
+	struct zvfs_eventfd *efd = obj;
+
+	/* note: zvfs_poll_internal() has already taken the mutex */
+	key = k_spin_lock(&efd->lock);
+
+	if (!zvfs_eventfd_is_in_use(efd)) {
+		ret = -EBADF;
+		goto unlock;
+	}
+
+	ret = zvfs_eventfd_poll_prepare(efd, pfd, pev, pev_end);
+
+unlock:
+	k_spin_unlock(&efd->lock, key);
+
+	return ret;
+}
+
+static int zvfs_eventfd_poll_update_op(void *obj, struct zvfs_pollfd *pfd,
+			struct k_poll_event **pev)
+{
+	int ret;
+	k_spinlock_key_t key;
+	struct zvfs_eventfd *efd = obj;
+
+	/* note: zvfs_poll_internal() has already taken the mutex */
+	key = k_spin_lock(&efd->lock);
+
+	if (!zvfs_eventfd_is_in_use(efd)) {
+		ret = -EBADF;
+		goto unlock;
+	}
+
+	ret = zvfs_eventfd_poll_update(efd, pfd, pev);
+
+unlock:
+	k_spin_unlock(&efd->lock, key);
 
 	return ret;
 }
@@ -225,7 +262,6 @@ static int zvfs_eventfd_ioctl_op(void *obj, unsigned int request, va_list args)
 	k_spinlock_key_t key;
 	struct zvfs_eventfd *efd = (struct zvfs_eventfd *)obj;
 
-	/* note: zsock_poll_internal() has already taken the mutex */
 	key = k_spin_lock(&efd->lock);
 
 	if (!zvfs_eventfd_is_in_use(efd)) {
@@ -235,11 +271,11 @@ static int zvfs_eventfd_ioctl_op(void *obj, unsigned int request, va_list args)
 	}
 
 	switch (request) {
-	case F_GETFL:
+	case ZVFS_F_GETFL:
 		ret = efd->flags & ZVFS_EFD_FLAGS_SET;
 		break;
 
-	case F_SETFL: {
+	case ZVFS_F_SETFL: {
 		int flags;
 
 		flags = va_arg(args, int);
@@ -253,28 +289,6 @@ static int zvfs_eventfd_ioctl_op(void *obj, unsigned int request, va_list args)
 			efd->flags = flags | prev_flags;
 			ret = 0;
 		}
-	} break;
-
-	case ZFD_IOCTL_POLL_PREPARE: {
-		struct zsock_pollfd *pfd;
-		struct k_poll_event **pev;
-		struct k_poll_event *pev_end;
-
-		pfd = va_arg(args, struct zsock_pollfd *);
-		pev = va_arg(args, struct k_poll_event **);
-		pev_end = va_arg(args, struct k_poll_event *);
-
-		ret = zvfs_eventfd_poll_prepare(obj, pfd, pev, pev_end);
-	} break;
-
-	case ZFD_IOCTL_POLL_UPDATE: {
-		struct zsock_pollfd *pfd;
-		struct k_poll_event **pev;
-
-		pfd = va_arg(args, struct zsock_pollfd *);
-		pev = va_arg(args, struct k_poll_event **);
-
-		ret = zvfs_eventfd_poll_update(obj, pfd, pev);
 	} break;
 
 	default:
@@ -294,6 +308,8 @@ static const struct fd_op_vtable zvfs_eventfd_fd_vtable = {
 	.write = zvfs_eventfd_write_op,
 	.close = zvfs_eventfd_close_op,
 	.ioctl = zvfs_eventfd_ioctl_op,
+	.poll_prepare = zvfs_eventfd_poll_prepare_op,
+	.poll_update = zvfs_eventfd_poll_update_op,
 };
 
 /* common to both zvfs_eventfd_read_op() and zvfs_eventfd_write_op() */
@@ -351,10 +367,7 @@ static ssize_t zvfs_eventfd_rw_op(void *obj, void *buf, size_t sz,
 	__ASSERT_NO_MSG(lock != NULL);
 	__ASSERT_NO_MSG(cond != NULL);
 
-	/* do not hold a spinlock when taking a mutex */
 	k_spin_unlock(&efd->lock, key);
-	err = k_mutex_lock(lock, K_FOREVER);
-	__ASSERT(err == 0, "k_mutex_lock() failed: %d", err);
 
 	while (true) {
 		/* retake the spinlock */
@@ -368,13 +381,13 @@ static ssize_t zvfs_eventfd_rw_op(void *obj, void *buf, size_t sz,
 		case 0:
 			/* success! */
 			ret = sizeof(zvfs_eventfd_t);
-			goto unlock_mutex;
+			goto unlock;
 		default:
 			/* some other error */
 			__ASSERT_NO_MSG(ret < 0);
 			errno = -ret;
 			ret = -1;
-			goto unlock_mutex;
+			goto unlock;
 		}
 
 		/* do not hold a spinlock when taking a mutex */
@@ -385,13 +398,11 @@ static ssize_t zvfs_eventfd_rw_op(void *obj, void *buf, size_t sz,
 		__ASSERT(err == 0, "k_condvar_wait() failed: %d", err);
 	}
 
-unlock_mutex:
+unlock:
 	k_spin_unlock(&efd->lock, key);
 	/* only wake a single waiter */
 	err = k_condvar_signal(cond);
 	__ASSERT(err == 0, "k_condvar_signal() failed: %d", err);
-	err = k_mutex_unlock(lock);
-	__ASSERT(err == 0, "k_mutex_unlock() failed: %d", err);
 	goto out;
 
 unlock_spin:
@@ -450,14 +461,29 @@ int zvfs_eventfd_read(int fd, zvfs_eventfd_t *value)
 {
 	int ret;
 	void *obj;
+	int err;
+	struct k_mutex *lock = NULL;
+	struct k_condvar *cond = NULL;
 
 	obj = zvfs_get_fd_obj(fd, &zvfs_eventfd_fd_vtable, EBADF);
 	if (obj == NULL) {
 		return -1;
 	}
 
+	err = (int)zvfs_get_obj_lock_and_cond(obj, &zvfs_eventfd_fd_vtable, &lock, &cond);
+	__ASSERT((bool)err, "zvfs_get_obj_lock_and_cond() failed");
+	__ASSERT_NO_MSG(lock != NULL);
+	__ASSERT_NO_MSG(cond != NULL);
+
+	err = k_mutex_lock(lock, K_FOREVER);
+	__ASSERT(err == 0, "k_mutex_lock() failed: %d", err);
+
 	ret = zvfs_eventfd_rw_op(obj, value, sizeof(zvfs_eventfd_t), zvfs_eventfd_read_locked);
 	__ASSERT_NO_MSG(ret == -1 || ret == sizeof(zvfs_eventfd_t));
+
+	err = k_mutex_unlock(lock);
+	__ASSERT(err == 0, "k_mutex_unlock() failed: %d", err);
+
 	if (ret < 0) {
 		return -1;
 	}
@@ -469,14 +495,29 @@ int zvfs_eventfd_write(int fd, zvfs_eventfd_t value)
 {
 	int ret;
 	void *obj;
+	int err;
+	struct k_mutex *lock = NULL;
+	struct k_condvar *cond = NULL;
 
 	obj = zvfs_get_fd_obj(fd, &zvfs_eventfd_fd_vtable, EBADF);
 	if (obj == NULL) {
 		return -1;
 	}
 
+	err = (int)zvfs_get_obj_lock_and_cond(obj, &zvfs_eventfd_fd_vtable, &lock, &cond);
+	__ASSERT((bool)err, "zvfs_get_obj_lock_and_cond() failed");
+	__ASSERT_NO_MSG(lock != NULL);
+	__ASSERT_NO_MSG(cond != NULL);
+
+	err = k_mutex_lock(lock, K_FOREVER);
+	__ASSERT(err == 0, "k_mutex_lock() failed: %d", err);
+
 	ret = zvfs_eventfd_rw_op(obj, &value, sizeof(zvfs_eventfd_t), zvfs_eventfd_write_locked);
 	__ASSERT_NO_MSG(ret == -1 || ret == sizeof(zvfs_eventfd_t));
+
+	err = k_mutex_unlock(lock);
+	__ASSERT(err == 0, "k_mutex_unlock() failed: %d", err);
+
 	if (ret < 0) {
 		return -1;
 	}

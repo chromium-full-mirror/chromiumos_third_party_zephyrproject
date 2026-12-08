@@ -86,11 +86,11 @@ extern "C" {
 #define LL_AHB1_GRP1_PERIPH_RAMCFG          RCC_AHB1ENR1_RAMCFGEN
 #define LL_AHB1_GRP1_PERIPH_GTZC1           RCC_AHB1ENR1_GTZC1EN
 #define LL_AHB1_GRP1_PERIPH_ICACHE          RCC_AHB1SLPENR1_ICACHESLPEN
-#if defined(SRAM4)
+#if defined(SRAM4_BASE)
 #define LL_AHB1_GRP1_PERIPH_SRAM4           RCC_AHB1ENR1_SRAM4EN
 #else
 #define LL_AHB1_GRP1_PERIPH_SRAM4           0U
-#endif /* #if defined(SRAM4) */
+#endif /* #if defined(SRAM4_BASE) */
 #define LL_AHB1_GRP1_PERIPH_SRAM1           RCC_AHB1ENR1_SRAM1EN
 #define LL_AHB1_GRP1_PERIPH_ALL             (LL_AHB1_GRP1_PERIPH_GPDMA1 | \
                                              LL_AHB1_GRP1_PERIPH_ADF1   | \
@@ -122,7 +122,11 @@ extern "C" {
 #define LL_AHB2_GRP1_PERIPH_GPIOB           RCC_AHB2ENR1_GPIOBEN
 #define LL_AHB2_GRP1_PERIPH_GPIOC           RCC_AHB2ENR1_GPIOCEN
 #define LL_AHB2_GRP1_PERIPH_GPIOD           RCC_AHB2ENR1_GPIODEN
+#if defined(GPIOE)
 #define LL_AHB2_GRP1_PERIPH_GPIOE           RCC_AHB2ENR1_GPIOEEN
+#else
+#define LL_AHB2_GRP1_PERIPH_GPIOE           0U
+#endif /* #if defined(GPIOE) */
 #if defined(GPIOF)
 #define LL_AHB2_GRP1_PERIPH_GPIOF           RCC_AHB2ENR1_GPIOFEN
 #else
@@ -172,11 +176,11 @@ extern "C" {
 #define LL_AHB2_GRP1_PERIPH_SDMMC1          0U
 #endif /* SDMMC1 */
 #define LL_AHB2_GRP1_PERIPH_SRAM2           RCC_AHB2ENR1_SRAM2EN
-#if defined(SRAM3)
+#if defined(SRAM3_BASE)
 #define LL_AHB2_GRP1_PERIPH_SRAM3           RCC_AHB2ENR1_SRAM3EN
 #else
 #define LL_AHB2_GRP1_PERIPH_SRAM3           0U
-#endif /* #if defined(SRAM3) */
+#endif /* #if defined(SRAM3_BASE) */
 #define LL_AHB2_GRP1_PERIPH_ALL             (LL_AHB2_GRP1_PERIPH_GPIOA  | \
                                              LL_AHB2_GRP1_PERIPH_GPIOB  | \
                                              LL_AHB2_GRP1_PERIPH_GPIOC  | \
@@ -205,7 +209,12 @@ extern "C" {
   * @{
   */
 #define LL_AHB2_GRP2_PERIPH_OCTOSPI1        RCC_AHB2ENR2_OCTOSPI1EN
-#define LL_AHB2_GRP2_PERIPH_ALL             RCC_AHB2ENR2_OCTOSPI1EN
+#if defined(GFXPAND1)
+#define LL_AHB2_GRP2_PERIPH_GFXPAND1        RCC_AHB2ENR2_GFXPAND1EN
+#else
+#define LL_AHB2_GRP2_PERIPH_GFXPAND1        0U
+#endif /* GFXPAND1 */
+#define LL_AHB2_GRP2_PERIPH_ALL             (LL_AHB2_GRP2_PERIPH_OCTOSPI1 | LL_AHB2_GRP2_PERIPH_GFXPAND1)
 /**
   * @}
   */
@@ -2936,4 +2945,3 @@ __STATIC_INLINE void LL_APB3_GRP1_DisableClockStop(uint32_t Periphs)
 #endif
 
 #endif /* STM32U3xx_LL_BUS_H */
-

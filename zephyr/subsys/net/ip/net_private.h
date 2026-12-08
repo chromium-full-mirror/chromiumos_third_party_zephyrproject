@@ -10,12 +10,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#ifndef ZEPHYR_SUBSYS_NET_IP_NET_PRIVATE_H_
+#define ZEPHYR_SUBSYS_NET_IP_NET_PRIVATE_H_
+
 #include <errno.h>
 #include <zephyr/sys/printk.h>
+#include <zephyr/net/ethernet.h>
 #include <zephyr/net/net_context.h>
 #include <zephyr/net/net_pkt.h>
 #include <zephyr/net/icmp.h>
 #include <zephyr/net/net_core.h>
+#include <zephyr/kernel/dedicated_workq.h>
+
+/* The network stack submits its timers and deferred work with
+ * net_work_submit(), net_work_schedule() and net_work_reschedule(). They use
+ * a dedicated networking work queue if CONFIG_NET_DEDICATED_WORKQUEUE is
+ * enabled and the system work queue otherwise.
+ */
+K_DEDICATED_WORK_QUEUE_DECLARE(net, NET);
 
 #ifdef CONFIG_NET_MGMT_EVENT_INFO
 
@@ -40,10 +52,13 @@ union net_mgmt_events {
 #endif /* CONFIG_NET_L2_WIFI_MGMT */
 #if defined(CONFIG_NET_IPV6)
 	struct net_event_ipv6_prefix ipv6_prefix;
-#if defined(CONFIG_NET_IPV6_MLD)
+#if defined(CONFIG_NET_IPV6_ROUTE)
 	struct net_event_ipv6_route ipv6_route;
-#endif /* CONFIG_NET_IPV6_MLD */
+#endif /* CONFIG_NET_IPV6_ROUTE */
 #endif /* CONFIG_NET_IPV6 */
+#if defined(CONFIG_NET_IPV4_ROUTE)
+	struct net_event_ipv4_route ipv4_route;
+#endif /* CONFIG_NET_IPV4_ROUTE */
 #if defined(CONFIG_NET_HOSTNAME_ENABLE)
 	struct net_event_l4_hostname hostname;
 #endif /* CONFIG_NET_HOSTNAME_ENABLE */
@@ -66,14 +81,17 @@ extern void net_process_tx_packet(struct net_pkt *pkt);
 
 extern struct net_if_addr *net_if_ipv4_addr_get_first_by_index(int ifindex);
 
-extern int net_icmp_call_ipv4_handlers(struct net_pkt *pkt,
-				       struct net_ipv4_hdr *ipv4_hdr,
-				       struct net_icmp_hdr *icmp_hdr);
-extern int net_icmp_call_ipv6_handlers(struct net_pkt *pkt,
-				       struct net_ipv6_hdr *ipv6_hdr,
-				       struct net_icmp_hdr *icmp_hdr);
+extern enum net_verdict net_icmp_call_ipv4_handlers(struct net_pkt *pkt,
+						    struct net_ipv4_hdr *ipv4_hdr,
+						    struct net_icmp_hdr *icmp_hdr);
+extern enum net_verdict net_icmp_call_ipv6_handlers(struct net_pkt *pkt,
+						    struct net_ipv6_hdr *ipv6_hdr,
+						    struct net_icmp_hdr *icmp_hdr);
 
 extern struct net_if *net_ipip_get_virtual_interface(struct net_if *input_iface);
+
+/* True in a net_mgmt event callback or on the work queue delivering net_mgmt events */
+extern bool net_mgmt_is_event_context(void);
 
 #if defined(CONFIG_NET_STATISTICS_VIA_PROMETHEUS)
 extern void net_stats_prometheus_init(struct net_if *iface);
@@ -91,7 +109,135 @@ static inline void socket_service_init(void) { }
 #endif
 
 #if defined(CONFIG_NET_NATIVE) || defined(CONFIG_NET_OFFLOAD)
-extern void net_context_init(void);
+extern void net_pkt_init(void);
+#else
+static inline void net_pkt_init(void) { }
+#endif
+
+/**
+ * @brief Get views of a part of the data of a packet.
+ *
+ * Each view is a buffer without data of its own that points into one buffer
+ * of @p src and holds a reference on it, so the data stays allocated until
+ * the view is freed, even after @p src drops the buffer. The data must not be
+ * written through a view, and the views have no headroom or tailroom.
+ * Neither @p src nor its cursor change.
+ *
+ * @param src Packet whose data the views point into.
+ * @param pos Offset of the first byte in the data of @p src.
+ * @param len Number of bytes, more than zero.
+ * @param max_frags Largest number of views to return.
+ *
+ * @return Frag chain of views covering @p len bytes from @p pos, or NULL
+ *         when the range needs more than @p max_frags views, a buffer of
+ *         @p src holds too many references already, @p src is too short or
+ *         no view is free. Nothing stays allocated when NULL is returned.
+ */
+struct net_buf *net_pkt_get_view(struct net_pkt *src, size_t pos, size_t len, size_t max_frags);
+
+/* Length of the largest segment of a UDP block, IP header included */
+static inline size_t net_gso_max_segment_len(struct net_pkt *pkt)
+{
+	return net_pkt_ip_hdr_len(pkt) + net_pkt_ip_opts_len(pkt) + NET_UDPH_LEN +
+	       net_pkt_gso_size(pkt);
+}
+
+/* How long the allocation of one segment may wait at most, as long as a
+ * separate datagram waits in net_context.
+ */
+#define NET_GSO_BUF_TIMEOUT K_SECONDS(1)
+
+/* As net_if_try_send_data(). If a block could not be split at all, the
+ * verdict is NET_DROP and err is set to the reason. err is not changed
+ * otherwise.
+ */
+extern enum net_verdict net_if_try_send_data_err(struct net_if *iface, struct net_pkt *pkt,
+						 k_timeout_t timeout, int *err);
+
+#if defined(CONFIG_NET_GSO)
+/* Copy the attributes a clone gets, but not the data, from pkt to dst */
+extern void net_pkt_copy_attributes(struct net_pkt *pkt, struct net_pkt *dst);
+
+/* Append buffers for size bytes, which take exactly size bytes of writes */
+extern int net_pkt_alloc_buffer_exact(struct net_pkt *pkt, size_t size, k_timeout_t timeout);
+
+/* Called for every segment made from a block. The callback owns the
+ * segment.
+ */
+typedef void (*net_gso_deliver_t)(struct net_pkt *seg, void *user_data);
+
+/* Number of segments pkt stands for, 1 if it is not a block. */
+extern uint16_t net_gso_segment_count(struct net_pkt *pkt);
+
+/* Is pkt a block that iface cannot take as it is? */
+extern bool net_gso_needs_split(struct net_if *iface, struct net_pkt *pkt);
+
+/* Count count datagrams of the family of pkt as IP sent on its interface */
+extern void net_gso_update_sent_stats(struct net_pkt *pkt, size_t count);
+
+/* Count count datagrams of the family of blk as IP drops on its interface */
+extern void net_gso_update_drop_stats(struct net_pkt *blk, size_t count);
+
+/* Split the block blk into segments and pass each to deliver. timeout limits
+ * the waiting for packets and buffers in the whole split, and
+ * NET_GSO_BUF_TIMEOUT the waiting for one segment.
+ *
+ * Without keep_block, payload buffers are moved to the segments when a
+ * segment starts and ends on buffer boundaries, and copied otherwise.
+ * Returns 0 when the block was consumed. If a segment could not be made, the
+ * ones before it stay delivered and the rest are counted as IP drops. If it
+ * was the first one, a negative errno is returned, nothing is counted and
+ * the caller still owns the block, which is then only good for freeing.
+ *
+ * With keep_block, the block is never freed and its data and cursor are left
+ * unchanged. Returns a negative errno if a segment could not be made.
+ */
+extern int net_gso_segment(struct net_pkt *blk, bool keep_block, k_timeout_t timeout,
+			   net_gso_deliver_t deliver, void *user_data);
+#else
+typedef void (*net_gso_deliver_t)(struct net_pkt *seg, void *user_data);
+
+static inline uint16_t net_gso_segment_count(struct net_pkt *pkt)
+{
+	ARG_UNUSED(pkt);
+
+	return 1U;
+}
+
+static inline bool net_gso_needs_split(struct net_if *iface, struct net_pkt *pkt)
+{
+	ARG_UNUSED(iface);
+	ARG_UNUSED(pkt);
+
+	return false;
+}
+
+static inline void net_gso_update_sent_stats(struct net_pkt *pkt, size_t count)
+{
+	ARG_UNUSED(pkt);
+	ARG_UNUSED(count);
+}
+
+static inline void net_gso_update_drop_stats(struct net_pkt *blk, size_t count)
+{
+	ARG_UNUSED(blk);
+	ARG_UNUSED(count);
+}
+
+static inline int net_gso_segment(struct net_pkt *blk, bool keep_block, k_timeout_t timeout,
+				  net_gso_deliver_t deliver, void *user_data)
+{
+	ARG_UNUSED(blk);
+	ARG_UNUSED(keep_block);
+	ARG_UNUSED(timeout);
+	ARG_UNUSED(deliver);
+	ARG_UNUSED(user_data);
+
+	return -ENOTSUP;
+}
+#endif /* CONFIG_NET_GSO */
+
+#if defined(CONFIG_NET_CONTEXT)
 extern const char *net_context_state(struct net_context *context);
 extern bool net_context_is_reuseaddr_set(struct net_context *context);
 extern bool net_context_is_reuseport_set(struct net_context *context);
@@ -99,13 +245,10 @@ extern bool net_context_is_v6only_set(struct net_context *context);
 extern bool net_context_is_recv_pktinfo_set(struct net_context *context);
 extern bool net_context_is_recv_hoplimit_set(struct net_context *context);
 extern bool net_context_is_timestamping_set(struct net_context *context);
-extern void net_pkt_init(void);
 int net_context_get_local_addr(struct net_context *context,
 			       struct net_sockaddr *addr,
 			       net_socklen_t *addrlen);
 #else
-static inline void net_context_init(void) { }
-static inline void net_pkt_init(void) { }
 static inline const char *net_context_state(struct net_context *context)
 {
 	ARG_UNUSED(context);
@@ -120,6 +263,11 @@ static inline bool net_context_is_reuseport_set(struct net_context *context)
 {
 	ARG_UNUSED(context);
 	return false;
+}
+static inline bool net_context_is_v6only_set(struct net_context *context)
+{
+	ARG_UNUSED(context);
+	return !IS_ENABLED(CONFIG_NET_IPV4_MAPPING_TO_IPV6);
 }
 static inline bool net_context_is_recv_pktinfo_set(struct net_context *context)
 {
@@ -147,12 +295,6 @@ static inline int net_context_get_local_addr(struct net_context *context,
 
 	return -ENOTSUP;
 }
-#endif
-
-#if defined(CONFIG_DNS_SOCKET_DISPATCHER)
-extern void dns_dispatcher_init(void);
-#else
-static inline void dns_dispatcher_init(void) { }
 #endif
 
 #if defined(CONFIG_MDNS_RESPONDER)
@@ -251,6 +393,17 @@ static inline void net_coap_init(void)
 }
 #endif
 
+#if defined(CONFIG_QUIC)
+/**
+ * @brief QUIC init function declaration. It belongs here because we don't want
+ * to expose it as a public API -- it should only be called once, and only by
+ * net_core.
+ */
+extern void net_quic_init(void);
+#else
+#define net_quic_init()
+#endif
+
 #if defined(CONFIG_NET_SOCKETS_OBJ_CORE)
 struct sock_obj_type_raw_stats {
 	uint64_t sent;
@@ -275,16 +428,13 @@ struct sock_obj {
 /* This is needed by ipv6_pe.c when privacy extension support is enabled */
 void net_if_ipv6_start_dad(struct net_if *iface,
 			   struct net_if_addr *ifaddr);
-#endif
 
-#if defined(CONFIG_NET_GPTP)
-/**
- * @brief Initialize Precision Time Protocol Layer.
+/* Same as net_if_ipv6_addr_update_lifetime() for a caller that already
+ * holds the lock of the interface owning the address.
  */
-void net_gptp_init(void);
-#else
-#define net_gptp_init()
-#endif /* CONFIG_NET_GPTP */
+void net_if_ipv6_addr_update_lifetime_locked(struct net_if_addr *ifaddr,
+					     uint32_t vlifetime);
+#endif
 
 #if defined(CONFIG_NET_IPV4_FRAGMENT)
 int net_ipv4_send_fragmented_pkt(struct net_if *iface, struct net_pkt *pkt,
@@ -302,7 +452,7 @@ extern char *net_byte_to_hex(char *ptr, uint8_t byte, char base, bool pad);
 extern char *net_sprint_ll_addr_buf(const uint8_t *ll, uint8_t ll_len,
 				    char *buf, int buflen);
 extern uint16_t calc_chksum(uint16_t sum_in, const uint8_t *data, size_t len);
-extern uint16_t net_calc_chksum(struct net_pkt *pkt, uint8_t proto);
+extern int net_calc_chksum(struct net_pkt *pkt, uint8_t proto, uint16_t *out_chksum);
 
 /**
  * @brief Deliver the incoming packet through the recv_cb of the net_context
@@ -324,9 +474,9 @@ enum net_verdict net_context_packet_received(struct net_conn *conn,
 					     void *user_data);
 
 #if defined(CONFIG_NET_IPV4)
-uint16_t net_calc_chksum_ipv4(struct net_pkt *pkt);
+int net_calc_chksum_ipv4(struct net_pkt *pkt, uint16_t *out_chksum);
 #else
-#define net_calc_chksum_ipv4(...) 0U
+#define net_calc_chksum_ipv4(pkt, out_chksum) -ENOTSUP
 #endif /* CONFIG_NET_IPV4 */
 
 #if defined(CONFIG_NET_IPV4_IGMP)
@@ -339,39 +489,49 @@ void net_ipv4_igmp_init(struct net_if *iface);
 #endif /* CONFIG_NET_IPV4_IGMP */
 
 #if defined(CONFIG_NET_IPV4_IGMP)
-uint16_t net_calc_chksum_igmp(struct net_pkt *pkt);
+int net_calc_chksum_igmp(struct net_pkt *pkt, uint16_t *out_chksum);
 enum net_verdict net_ipv4_igmp_input(struct net_pkt *pkt,
 				     struct net_ipv4_hdr *ip_hdr);
 #else
 #define net_ipv4_igmp_input(...)
-#define net_calc_chksum_igmp(pkt) 0U
+#define net_calc_chksum_igmp(pkt, out_chksum) -ENOTSUP
 #endif /* CONFIG_NET_IPV4_IGMP */
 
-static inline uint16_t net_calc_chksum_icmpv6(struct net_pkt *pkt)
+static inline int net_calc_chksum_icmpv6(struct net_pkt *pkt, uint16_t *out_chksum)
 {
-	return net_calc_chksum(pkt, NET_IPPROTO_ICMPV6);
+	return net_calc_chksum(pkt, NET_IPPROTO_ICMPV6, out_chksum);
 }
 
-static inline uint16_t net_calc_chksum_icmpv4(struct net_pkt *pkt)
+static inline int net_calc_chksum_icmpv4(struct net_pkt *pkt, uint16_t *out_chksum)
 {
-	return net_calc_chksum(pkt, NET_IPPROTO_ICMP);
+	return net_calc_chksum(pkt, NET_IPPROTO_ICMP, out_chksum);
 }
 
-static inline uint16_t net_calc_chksum_udp(struct net_pkt *pkt)
+static inline int net_calc_chksum_udp(struct net_pkt *pkt, uint16_t *out_chksum)
 {
-	uint16_t chksum = net_calc_chksum(pkt, NET_IPPROTO_UDP);
+	uint16_t chksum = 0;
+	int ret;
 
-	return chksum == 0U ? 0xffff : chksum;
+	ret = net_calc_chksum(pkt, NET_IPPROTO_UDP, &chksum);
+	if (ret < 0) {
+		return ret;
+	}
+
+	if (out_chksum) {
+		*out_chksum = (chksum == 0U) ? 0xffff : chksum;
+	}
+
+	return 0;
 }
 
-static inline uint16_t net_calc_verify_chksum_udp(struct net_pkt *pkt)
+static inline int net_calc_verify_chksum_udp(struct net_pkt *pkt, uint16_t *out_chksum)
 {
-	return net_calc_chksum(pkt, NET_IPPROTO_UDP);
+	return net_calc_chksum(pkt, NET_IPPROTO_UDP, out_chksum);
 }
 
-static inline uint16_t net_calc_chksum_tcp(struct net_pkt *pkt)
+static inline int net_calc_chksum_tcp(struct net_pkt *pkt, uint16_t *out_chksum)
 {
-	return net_calc_chksum(pkt, NET_IPPROTO_TCP);
+	return net_calc_chksum(pkt, NET_IPPROTO_TCP, out_chksum);
 }
 
 static inline char *net_sprint_ll_addr(const uint8_t *ll, uint8_t ll_len)
@@ -426,8 +586,8 @@ static inline void net_pkt_print_buffer_info(struct net_pkt *pkt, const char *st
 	}
 
 	while (buf) {
-		printk("%p[%ld/%u (%u/%u)]", buf, atomic_get(&pkt->atomic_ref),
-		       buf->len, net_buf_max_len(buf), buf->size);
+		printk("%p[%ld/%u (%zu/%u)]", buf, atomic_get(&pkt->atomic_ref),
+		       buf->len, net_buf_tailroom(buf), buf->size);
 
 		buf = buf->frags;
 		if (buf) {
@@ -444,3 +604,37 @@ static inline void net_pkt_print_buffer_info(struct net_pkt *pkt, const char *st
  * @param pkt The network packet to initialize.
  */
 void net_pkt_tx_init(struct net_pkt *pkt);
+
+/** Rejoin IGMP mcast group w/o registering address, for internal use only. */
+#if defined(CONFIG_NET_IPV4_IGMP)
+int net_ipv4_igmp_rejoin(struct net_if *iface, struct net_if_mcast_addr *addr);
+#else
+#define net_ipv4_igmp_rejoin(...) -ENOSYS
+#endif
+
+/** Rejoin MLD mcast group w/o registering address, for internal use only. */
+#if defined(CONFIG_NET_IPV6_MLD)
+int net_ipv6_mld_rejoin(struct net_if *iface, struct net_if_mcast_addr *addr);
+#else
+#define net_ipv6_mld_rejoin(...) -ENOSYS
+#endif
+
+#if defined(CONFIG_NET_IPV4_IGMP)
+void net_ipv4_igmp_send_leave(struct net_if *iface, const struct net_if_mcast_addr *addr);
+#else
+static inline void net_ipv4_igmp_send_leave(struct net_if *iface __unused,
+					    const struct net_if_mcast_addr *addr __unused)
+{
+}
+#endif
+
+#if defined(CONFIG_NET_IPV6_MLD)
+void net_ipv6_mld_send_leave(struct net_if *iface, const struct net_if_mcast_addr *addr);
+#else
+static inline void net_ipv6_mld_send_leave(struct net_if *iface __unused,
+					   const struct net_if_mcast_addr *addr __unused)
+{
+}
+#endif /* CONFIG_NET_IPV6_MLD */
+
+#endif /* ZEPHYR_SUBSYS_NET_IP_NET_PRIVATE_H_ */

@@ -10,7 +10,7 @@
 #include <zephyr/drivers/pwm.h>
 #include <zephyr/types.h>
 
-#include <soc.h>
+#include <zephyr/arch/cpu.h>
 
 #define REG_EN_ENABLE             0x1
 #define REG_EN_DISABLE            0x0
@@ -19,16 +19,16 @@
 #define NUMBER_OF_CHANNELS        1
 
 struct pwm_litex_cfg {
-	uint32_t reg_en;
-	uint32_t reg_width;
-	uint32_t reg_period;
+	mem_addr_t reg_en;
+	mem_addr_t reg_width;
+	mem_addr_t reg_period;
 };
 
 int pwm_litex_init(const struct device *dev)
 {
 	const struct pwm_litex_cfg *cfg = dev->config;
 
-	litex_write8(REG_EN_ENABLE, cfg->reg_en);
+	sys_write8(REG_EN_ENABLE, cfg->reg_en);
 	return 0;
 }
 
@@ -42,10 +42,10 @@ int pwm_litex_set_cycles(const struct device *dev, uint32_t channel,
 		return -EINVAL;
 	}
 
-	litex_write8(REG_EN_DISABLE, cfg->reg_en);
-	litex_write32(pulse_cycles, cfg->reg_width);
-	litex_write32(period_cycles, cfg->reg_period);
-	litex_write8(REG_EN_ENABLE, cfg->reg_en);
+	sys_write8(REG_EN_DISABLE, cfg->reg_en);
+	sys_write32(pulse_cycles, cfg->reg_width);
+	sys_write32(period_cycles, cfg->reg_period);
+	sys_write8(REG_EN_ENABLE, cfg->reg_en);
 
 	return 0;
 }

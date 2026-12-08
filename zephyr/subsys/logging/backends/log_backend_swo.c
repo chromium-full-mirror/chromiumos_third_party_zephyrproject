@@ -58,16 +58,98 @@ PINCTRL_DT_DEFINE(DT_NODELABEL(itm));
 
 #endif
 
-static uint8_t buf[1];
+/*
+ * Estimate TPIU drain time from the configured SWO baud rate.
+ * ~200 bytes * 10 bits/byte with 50% margin, converted to microseconds.
+ * When frequency is 0 (default = max supported), fall back to 2 ms.
+ */
+#if CONFIG_LOG_BACKEND_SWO_FREQ_HZ > 0
+#define SWO_DRAIN_WAIT_US ((200UL * 10 * 1500000) / CONFIG_LOG_BACKEND_SWO_FREQ_HZ)
+#else
+#define SWO_DRAIN_WAIT_US 2000
+#endif
+
+#define SWO_BUF_SIZE (IS_ENABLED(CONFIG_LOG_MODE_IMMEDIATE) ? 1 : 32)
+
+static uint8_t buf[SWO_BUF_SIZE] __aligned(4);
 static uint32_t log_format_current = CONFIG_LOG_BACKEND_SWO_OUTPUT_DEFAULT;
+
+/**
+ * @brief Wait until the ITM stimulus port FIFO is ready to accept data.
+ *
+ * @param port Stimulus port number.
+ */
+static inline void itm_wait_for_fifo(uint32_t port)
+{
+	while (ITM->PORT[port].u32 == 0UL) {
+		__NOP();
+	}
+}
+
+/**
+ * @brief Write data to the ITM stimulus port using multi-byte access widths.
+ *
+ * Uses 32-bit, 16-bit, and 8-bit stimulus port writes to minimize SWO trace packet
+ * header overhead and increase logging throughput.
+ *
+ * @param data   Pointer to the data buffer.
+ * @param length Number of bytes to write.
+ */
+static void itm_write(const uint8_t *data, size_t length)
+{
+	if (((ITM->TCR & ITM_TCR_ITMENA_Msk) == 0UL) ||
+	    ((ITM->TER & (1UL << ITM_PORT_LOGGER)) == 0UL)) {
+		return;
+	}
+
+	/* Align to 2-byte boundary */
+	if (((uintptr_t)data & 1U) && (length >= 1U)) {
+		itm_wait_for_fifo(ITM_PORT_LOGGER);
+		ITM->PORT[ITM_PORT_LOGGER].u8 = *data;
+		data++;
+		length--;
+	}
+
+	/* Align to 4-byte boundary */
+	if (((uintptr_t)data & 2U) && (length >= 2U)) {
+		itm_wait_for_fifo(ITM_PORT_LOGGER);
+		ITM->PORT[ITM_PORT_LOGGER].u16 = *(const uint16_t *)data;
+		data += 2;
+		length -= 2;
+	} else if (((uintptr_t)data & 2U) && (length == 1U)) {
+		itm_wait_for_fifo(ITM_PORT_LOGGER);
+		ITM->PORT[ITM_PORT_LOGGER].u8 = *data;
+		return;
+	}
+
+	/* Write 32-bit aligned words */
+	while (length >= 4U) {
+		itm_wait_for_fifo(ITM_PORT_LOGGER);
+		ITM->PORT[ITM_PORT_LOGGER].u32 = *(const uint32_t *)data;
+		data += 4;
+		length -= 4;
+	}
+
+	/* Write remaining 16-bit half-word */
+	if (length >= 2U) {
+		itm_wait_for_fifo(ITM_PORT_LOGGER);
+		ITM->PORT[ITM_PORT_LOGGER].u16 = *(const uint16_t *)data;
+		data += 2;
+		length -= 2;
+	}
+
+	/* Write final remaining byte */
+	if (length == 1U) {
+		itm_wait_for_fifo(ITM_PORT_LOGGER);
+		ITM->PORT[ITM_PORT_LOGGER].u8 = *data;
+	}
+}
 
 static int char_out(uint8_t *data, size_t length, void *ctx)
 {
 	ARG_UNUSED(ctx);
 
-	for (size_t i = 0; i < length; i++) {
-		ITM_SendChar(data[i]);
-	}
+	itm_write(data, length);
 
 	return length;
 }
@@ -133,6 +215,22 @@ static void log_backend_swo_init(struct log_backend const *const backend)
 
 static void log_backend_swo_panic(struct log_backend const *const backend)
 {
+	ARG_UNUSED(backend);
+
+	/*
+	 * Poll ITM BUSY for up to SWO_DRAIN_WAIT_US. The formatter should
+	 * finish well before the TPIU output stage drains, so using the
+	 * same budget for both is conservative.
+	 */
+	for (uint32_t i = 0;
+	     i < SWO_DRAIN_WAIT_US && (ITM->TCR & ITM_TCR_BUSY_Msk); i++) {
+		k_busy_wait(1);
+	}
+
+	/* ITM BUSY only means the formatter is done — the TPIU output
+	 * buffer still needs time to clock bytes out at the SWO baud rate.
+	 */
+	k_busy_wait(SWO_DRAIN_WAIT_US);
 }
 
 static void dropped(const struct log_backend *const backend, uint32_t cnt)

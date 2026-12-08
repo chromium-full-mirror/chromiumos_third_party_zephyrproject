@@ -9,8 +9,12 @@
 / {
 	model = "PJRC TEENSY 4.1 board";
 
+	aliases {
+		sdhc0 = &usdhc1;
+	};
+
 	chosen {
-		zephyr,flash-controller = &w25q64jvxgim;
+		zephyr,flash-controller = &ext_flash_ctrl;
 		zephyr,flash = &w25q64jvxgim;
 	};
 };
@@ -18,45 +22,57 @@
 /delete-node/ &w25q16jvuxim;
 
 &flexspi {
-	status = "okay";
 
 	reg = <0x402a8000 0x4000>, <0x60000000 DT_SIZE_M(8)>;
+	status = "okay";
 
 	/* WINBOND flash memory*/
-	w25q64jvxgim: w25q64jvxgim@0 {
+	ext_flash_ctrl: flash-controller@0 {
 		compatible = "nxp,imx-flexspi-nor";
-		size = <DT_SIZE_M(8 * 8)>;
 		reg = <0>;
+		ranges = <0x0 0x60000000 DT_SIZE_M(8)>;
+		size = <DT_SIZE_M(8 * 8)>;
 		spi-max-frequency = <DT_FREQ_M(133)>;
-		status = "okay";
 		jedec-id = [ef 70 17];
 
-		erase-block-size = <4096>;
-		write-block-size = <1>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		status = "okay";
+
+		w25q64jvxgim: flash@0 {
+			compatible = "soc-nv-flash";
+			reg = <0x0 DT_SIZE_M(8)>;
+			erase-block-size = <4096>;
+			write-block-size = <1>;
+		};
 	};
 };
 
-&enet_mac {
-	status = "okay";
+&enet {
 	pinctrl-0 = <&pinmux_enet>;
 	pinctrl-names = "default";
-	nxp,unique-mac;
+	status = "okay";
+};
+
+&enet_mac {
 	phy-connection-type = "rmii";
 	phy-handle = <&phy>;
+	nxp,unique-mac;
+	status = "okay";
 };
 
 &enet_mdio {
-	status = "okay";
 	pinctrl-0 = <&pinmux_enet_mdio>;
 	pinctrl-names = "default";
+	status = "okay";
 
 	phy: phy@0 {
-		status = "okay";
 		compatible = "ti,dp83825";
 		reg = <0>;
 		reset-gpios = <&gpio2 14 GPIO_ACTIVE_LOW>;
 		int-gpios = <&gpio2 15 GPIO_ACTIVE_LOW>;
 		ti,interface-type = "rmii";
+		status = "okay";
 	};
 };
 
@@ -64,14 +80,18 @@
 	status = "okay";
 };
 
-&usdhc1 {
+&lpi2c1 {
 	status = "okay";
+};
+
+&usdhc1 {
 	no-1-8-v;
 	pinctrl-0 = <&pinmux_usdhc1>;
 	pinctrl-1 = <&pinmux_usdhc1_slow>;
 	pinctrl-2 = <&pinmux_usdhc1_med>;
 	pinctrl-3 = <&pinmux_usdhc1_fast>;
 	pinctrl-names = "default", "slow", "med", "fast";
+	status = "okay";
 
 	mmc {
 		compatible = "zephyr,sdmmc-disk";

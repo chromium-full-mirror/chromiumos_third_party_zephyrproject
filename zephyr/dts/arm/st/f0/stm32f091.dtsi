@@ -11,10 +11,9 @@
 		compatible = "st,stm32f091", "st,stm32f0", "simple-bus";
 
 		/*
-		 * USARTs 3-8 share the same IRQ on stm32f091xx devices. This
-		 * configuration is not currently supported, so at most one of
-		 * these may be enabled at a time. Enabling more than one will
-		 * result in a build failure.
+		 * USARTs 3-8 share the same IRQ on STM32F091xx devices.
+		 * CONFIG_SHARED_INTERRUPTS is enabled by default by the
+		 * SoC Kconfig when two or more of these are active.
 		 */
 		usart5: serial@40005000 {
 			compatible = "st,stm32-usart", "st,stm32-uart";
@@ -22,6 +21,14 @@
 			clocks = <&rcc STM32_CLOCK(APB1, 20)>;
 			resets = <&rctl STM32_RESET(APB1, 20)>;
 			interrupts = <29 0>;
+			status = "disabled";
+		};
+
+		can1: can@40006400 {
+			compatible = "st,stm32-bxcan";
+			reg = <0x40006400 0x400>;
+			interrupts = <30 0>;
+			clocks = <&rcc STM32_CLOCK(APB1, 25)>;
 			status = "disabled";
 		};
 
@@ -52,19 +59,11 @@
 			status = "disabled";
 		};
 
-		can1: can@40006400 {
-			compatible = "st,stm32-bxcan";
-			reg = <0x40006400 0x400>;
-			interrupts = <30 0>;
-			clocks = <&rcc STM32_CLOCK(APB1, 25)>;
-			status = "disabled";
-		};
-
 		dma2: dma@40020400 {
 			compatible = "st,stm32-dma-v2bis";
-			#dma-cells = <2>;
 			reg = <0x40020400 0x400>;
-			interrupts = <10 0 10 0 11 0 11 0 11 0>;
+			#dma-cells = <2>;
+			interrupts = <10 0>, <10 0>, <11 0>, <11 0>, <11 0>;
 			clocks = <&rcc STM32_CLOCK(AHB1, 1)>;
 			status = "disabled";
 		};

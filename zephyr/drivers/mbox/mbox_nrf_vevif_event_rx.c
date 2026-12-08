@@ -24,10 +24,16 @@ struct mbox_vevif_event_rx_cbs {
 	mbox_callback_t cb[EVENTS_IDX_MAX - EVENTS_IDX_MIN + 1U];
 	void *user_data[EVENTS_IDX_MAX - EVENTS_IDX_MIN + 1U];
 	uint32_t enabled_mask;
+#if defined(CONFIG_MBOX_NRF_VEVIF_EVENT_EARLY_INT_HANDLE)
+	bool pending_irq;
+#endif
 };
 
 struct mbox_vevif_event_rx_conf {
 	NRF_VPR_Type *vpr;
+#if defined(CONFIG_MBOX_NRF_VEVIF_EVENT_EARLY_INT_HANDLE)
+	IRQn_Type irqn;
+#endif
 	uint32_t events_mask;
 	uint8_t events;
 	void (*irq_connect)(void);
@@ -38,10 +44,27 @@ static void trigger_callback(const struct device *dev, struct mbox_vevif_event_r
 {
 	uint8_t idx = id - EVENTS_IDX_MIN;
 
+#if defined(CONFIG_MBOX_NRF_VEVIF_EVENT_EARLY_INT_HANDLE)
+	if (cbs->enabled_mask == 0) {
+		cbs->pending_irq = true;
+		return;
+	} else if (cbs->pending_irq) {
+		cbs->pending_irq = false;
+	}
+#endif
+
 	if ((cbs->enabled_mask & BIT(id)) && (cbs->cb[idx] != NULL)) {
 		cbs->cb[idx](dev, id, cbs->user_data[idx], NULL);
 	}
 }
+
+#if !defined(CONFIG_MBOX_NRF_VEVIF_EVENT_USE_54L_ERRATA_16)
+/* Implement here. To be removed when hal_nordic has this function. */
+static uint32_t nrfy_vpr_int_pending_get(NRF_VPR_Type *vpr)
+{
+	return vpr->INTPEND;
+}
+#endif
 
 static void vevif_event_rx_isr(const void *device)
 {
@@ -51,12 +74,14 @@ static void vevif_event_rx_isr(const void *device)
 #if !defined(CONFIG_MBOX_NRF_VEVIF_EVENT_USE_54L_ERRATA_16)
 	const struct mbox_vevif_event_rx_conf *config = dev->config;
 
-	for (uint8_t id = EVENTS_IDX_MIN; id < EVENTS_IDX_MAX + 1U; id++) {
-		nrf_vpr_event_t event = nrfy_vpr_triggered_event_get(id);
-		if (nrfy_vpr_event_check(config->vpr, event)) {
-			nrfy_vpr_event_clear(config->vpr, event);
-			trigger_callback(dev, cbs, id);
-		}
+	uint32_t intpend = nrfy_vpr_int_pending_get(config->vpr);
+
+	while (intpend != 0) {
+		uint32_t id = __builtin_ctz(intpend);
+
+		intpend &= ~BIT(id);
+		nrfy_vpr_event_clear(config->vpr, nrfy_vpr_triggered_event_get(id));
+		trigger_callback(dev, cbs, id);
 	}
 #else
 	trigger_callback(dev, cbs, VEVIF_54L_EVENT_IDX);
@@ -107,14 +132,22 @@ static int vevif_event_rx_set_enabled(const struct device *dev, uint32_t id, boo
 		}
 
 		cbs->enabled_mask |= BIT(id);
+#if defined(CONFIG_MBOX_NRF_VEVIF_EVENT_EARLY_INT_HANDLE)
+		if (cbs->pending_irq) {
+			NRFX_IRQ_PENDING_SET(config->irqn);
+		}
+#else
 		nrfy_vpr_int_enable(config->vpr, BIT(id));
+#endif
 	} else {
 		if ((cbs->enabled_mask & BIT(id)) == 0U) {
 			return -EALREADY;
 		}
 
 		cbs->enabled_mask &= ~BIT(id);
+#if !defined(CONFIG_MBOX_NRF_VEVIF_EVENT_EARLY_INT_HANDLE)
 		nrfy_vpr_int_disable(config->vpr, BIT(id));
+#endif
 	}
 
 	return 0;
@@ -131,6 +164,16 @@ static int vevif_event_rx_init(const struct device *dev)
 	const struct mbox_vevif_event_rx_conf *config = dev->config;
 
 	config->irq_connect();
+
+#if defined(CONFIG_MBOX_NRF_VEVIF_EVENT_EARLY_INT_HANDLE)
+	/* Only one event is used anyway so all can be enabled. Interrupt is enabled
+	 * here because workaround works in a way that event triggered when interrupts
+	 * are enabled would be lost. Interrupts are enabled from the start and if
+	 * interrupt is triggered then pending flag is set and interrupt is manually
+	 * triggered when event is enabled.
+	 */
+	nrfy_vpr_int_enable(config->vpr, UINT32_MAX);
+#endif
 
 	return 0;
 }
@@ -155,9 +198,12 @@ static int vevif_event_rx_init(const struct device *dev)
 		.events = DT_INST_PROP(inst, nordic_events),                                       \
 		.events_mask = DT_INST_PROP(inst, nordic_events_mask),                             \
 		.irq_connect = irq_connect##inst,                                                  \
+		IF_ENABLED(CONFIG_MBOX_NRF_VEVIF_EVENT_EARLY_INT_HANDLE,                           \
+				(.irqn = DT_IRQN(DT_DRV_INST(inst))))                              \
 	};                                                                                         \
                                                                                                    \
 	DEVICE_DT_INST_DEFINE(inst, vevif_event_rx_init, NULL, &data##inst, &conf##inst,           \
-			      POST_KERNEL, CONFIG_MBOX_INIT_PRIORITY, &vevif_event_rx_driver_api);
+			      POST_KERNEL, UTIL_INC(CONFIG_NORDIC_VPR_LAUNCHER_INIT_PRIORITY),     \
+			      &vevif_event_rx_driver_api);
 
 DT_INST_FOREACH_STATUS_OKAY(VEVIF_EVENT_RX_DEFINE)

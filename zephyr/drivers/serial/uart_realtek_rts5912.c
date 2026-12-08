@@ -7,6 +7,7 @@
 
 #define DT_DRV_COMPAT realtek_rts5912_uart
 
+#include <zephyr/irq.h>
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/drivers/uart.h>
@@ -18,7 +19,7 @@
 #include <zephyr/pm/pm.h>
 #include <zephyr/pm/policy.h>
 #include <zephyr/pm/device.h>
-#include "zephyr/drivers/gpio/gpio_rts5912.h"
+#include <zephyr/drivers/gpio/gpio_rts5912.h>
 
 LOG_MODULE_REGISTER(uart_rts5912, CONFIG_UART_LOG_LEVEL);
 
@@ -93,7 +94,7 @@ static void uart_rts5912_pm_state_exit(const struct device *dev, enum pm_state s
 			pm_policy_state_lock_get(PM_STATE_SUSPEND_TO_IDLE, PM_ALL_SUBSTATES);
 			k_work_reschedule(&rx_refresh_timeout_work, delay);
 		}
-		NVIC_ClearPendingIRQ(dev_data->rx_wakeup_pin_num);
+		k_irq_clear_pending(dev_data->rx_wakeup_pin_num);
 		irq_disable(dev_data->rx_wakeup_pin_num);
 		break;
 	default:
@@ -116,7 +117,6 @@ static void uart_rx_wait(const struct device *dev, void *user_data)
 static int rts5912_uart_init(const struct device *dev)
 {
 	const struct uart_rts5912_device_config *const dev_cfg = dev->config;
-	struct uart_rts5912_dev_data *const dev_data = dev->data;
 	int rc;
 
 	if (!device_is_ready(dev_cfg->clk_dev)) {
@@ -134,13 +134,14 @@ static int rts5912_uart_init(const struct device *dev)
 	}
 
 #if defined(CONFIG_PM)
+	struct uart_rts5912_dev_data *const dev_data = dev->data;
 	const uint32_t uart_reg = uart_ns16550_get_port(dev_cfg->uart_dev);
 	uint32_t wf_cycle_count = k_us_to_cyc_ceil32(RTS5912_MAXIMUM_UART_POLLING_TIME_US);
 	uint32_t wf_start = k_cycle_get_32();
 	uint32_t wf_now = wf_start;
 
 	/*	For RTS5912 UART, if enable UART wake up function, it will
-	 *	change GPIO pin from uart funciton to gpio function before WFI.
+	 *	change GPIO pin from uart function to gpio function before WFI.
 	 *	System need to ensure this register is cleared in every time doing init function.
 	 */
 	while (wf_cycle_count > (wf_now - wf_start)) {
@@ -230,7 +231,7 @@ static int rts5912_uart_init(const struct device *dev)
 	static struct uart_rts5912_dev_data uart_rts5912_dev_data_##n = {                          \
 		UART_REALTEK_RTS5912_PM_HANDLES_BIND(n)};                                          \
                                                                                                    \
-	DEVICE_DT_INST_DEFINE(n, &rts5912_uart_init, NULL, &uart_rts5912_dev_data_##n,             \
+	DEVICE_DT_INST_DEFINE(n, rts5912_uart_init, NULL, &uart_rts5912_dev_data_##n,              \
 			      &uart_rts5912_dev_cfg_##n, PRE_KERNEL_1,                             \
 			      CONFIG_UART_RTS5912_INIT_PRIORITY, NULL);
 

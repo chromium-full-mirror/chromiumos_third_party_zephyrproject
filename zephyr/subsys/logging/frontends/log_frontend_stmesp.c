@@ -335,7 +335,6 @@ void log_frontend_msg(const void *source, const struct log_msg_desc desc, uint8_
 {
 	uint16_t strl[4];
 	union log_frontend_stmesp_demux_header hdr = {.log = {.level = desc.level}};
-	bool use_timestamp = desc.level != LOG_LEVEL_INTERNAL_RAW_STRING;
 	const char *sname;
 	static const char null_c = '\0';
 	size_t sname_len;
@@ -357,9 +356,10 @@ void log_frontend_msg(const void *source, const struct log_msg_desc desc, uint8_
 					       ARRAY_SIZE(strl));
 	hdr.log.total_len = total_len + package_len;
 	hdr.log.package_len = package_len;
+	hdr.log.has_data = desc.data_len > 0 ? 1 : 0;
 
 	if ((EARLY_BUF_SIZE == 0) || etr_rdy) {
-		STMESP_Type *stm_esp;
+		STMESP_Type *stm_esp = NULL;
 		int err;
 
 		err = stmesp_get_port(get_channel(), &stm_esp);
@@ -370,7 +370,7 @@ void log_frontend_msg(const void *source, const struct log_msg_desc desc, uint8_
 		if (IS_ENABLED(CONFIG_LOG_FRONTEND_STMESP_MSG_END_TIMESTAMP)) {
 			STM_D32(stm_esp, hdr.raw, false, false);
 		} else {
-			STM_D32(stm_esp, hdr.raw, use_timestamp, true);
+			STM_D32(stm_esp, hdr.raw, true, true);
 		}
 		(void)cbprintf_package_convert(package, desc.package_len, package_cb, stm_esp,
 					       flags, strl, ARRAY_SIZE(strl));
@@ -412,7 +412,7 @@ void log_frontend_msg(const void *source, const struct log_msg_desc desc, uint8_
 		DICT_HDR_INITIALIZER(desc.level, get_source_id(source), 0);
 
 	if ((EARLY_BUF_SIZE == 0) || etr_rdy) {
-		STMESP_Type *stm_esp;
+		STMESP_Type *stm_esp = NULL;
 		int err;
 
 		err = stmesp_get_port(get_channel(), &stm_esp);
@@ -486,7 +486,7 @@ void log_frontend_simple_0(const void *source, uint32_t level, const char *fmt)
 	static const union cbprintf_package_hdr package_hdr = {.desc = {.len = 2}};
 
 	if ((EARLY_BUF_SIZE == 0) || etr_rdy) {
-		STMESP_Type *stm_esp;
+		STMESP_Type *stm_esp = NULL;
 		int err;
 
 		err = stmesp_get_port(get_channel(), &stm_esp);
@@ -513,7 +513,7 @@ void log_frontend_simple_1(const void *source, uint32_t level, const char *fmt, 
 	static const union cbprintf_package_hdr package_hdr = {.desc = {.len = 2 + 1}};
 
 	if ((EARLY_BUF_SIZE == 0) || etr_rdy) {
-		STMESP_Type *stm_esp;
+		STMESP_Type *stm_esp = NULL;
 		int err;
 
 		err = stmesp_get_port(get_channel(), &stm_esp);
@@ -543,7 +543,7 @@ void log_frontend_simple_2(const void *source, uint32_t level, const char *fmt, 
 	static const union cbprintf_package_hdr package_hdr = {.desc = {.len = 2 + 2}};
 
 	if ((EARLY_BUF_SIZE == 0) || etr_rdy) {
-		STMESP_Type *stm_esp;
+		STMESP_Type *stm_esp = NULL;
 		int err;
 
 		err = stmesp_get_port(get_channel(), &stm_esp);
@@ -589,13 +589,13 @@ void log_frontend_init(void)
 	 * coprocessors (FLPR and PPR).
 	 */
 	TYPE_SECTION_START_EXTERN(struct log_source_const_data, log_const);
-	STMESP_Type *stm_esp;
+	STMESP_Type *stm_esp = NULL;
 	uintptr_t log_const_start;
 	uintptr_t log_str_start;
 
 	(void)stmesp_get_port(CONFIG_LOG_FRONTEND_STPESP_TURBO_SOURCE_PORT_ID, &stm_esp);
 	log_const_start = (uintptr_t)TYPE_SECTION_START(log_const);
-	log_str_start = (uintptr_t)TYPE_SECTION_START(log_stmesp_ptr);
+	log_str_start = (uintptr_t)TYPE_SECTION_START(log_str_ptr);
 	STM_D32(stm_esp, log_const_start, false, true);
 	STM_D32(stm_esp, log_str_start, false, true);
 #endif
@@ -605,7 +605,7 @@ void log_frontend_stmesp_dummy_write(void)
 {
 #define STMESP_DUMMY_WORD 0xaabbccdd
 
-	STMESP_Type *stm_esp;
+	STMESP_Type *stm_esp = NULL;
 
 	(void)stmesp_get_port(CONFIG_LOG_FRONTEND_STMESP_FLUSH_PORT_ID, &stm_esp);
 	STM_D32(stm_esp, STMESP_DUMMY_WORD, false, false);
@@ -629,7 +629,7 @@ void log_frontend_stmesp_pre_sleep(void)
 #if EARLY_BUF_SIZE > 0
 int log_frontend_stmesp_etr_ready(void)
 {
-	STMESP_Type *stm_esp;
+	STMESP_Type *stm_esp = NULL;
 	uint16_t len;
 	uint32_t *buf = NULL;
 	int err;
@@ -666,28 +666,34 @@ int log_frontend_stmesp_etr_ready(void)
 
 void log_frontend_stmesp_log0(const void *source, uint32_t x)
 {
-	STMESP_Type *port;
-	int err = stmesp_get_port((uint32_t)x + 0x8000, &port);
-	uint16_t source_id = log_source_id(source);
+	if ((EARLY_BUF_SIZE == 0) || etr_rdy) {
+		STMESP_Type *port = NULL;
+		int err = stmesp_get_port((uint32_t)x +
+			CONFIG_LOG_FRONTEND_STMESP_TURBO_LOG_BASE, &port);
+		uint16_t source_id = log_source_id(source);
 
-	__ASSERT_NO_MSG(err == 0);
-	if (err == 0) {
-		stmesp_data16(port, source_id, true, true,
-			      IS_ENABLED(CONFIG_LOG_FRONTEND_STMESP_GUARANTEED_ACCESS));
+		__ASSERT_NO_MSG(err == 0);
+		if (err == 0) {
+			stmesp_data16(port, source_id, true, true,
+				      IS_ENABLED(CONFIG_LOG_FRONTEND_STMESP_GUARANTEED_ACCESS));
+		}
 	}
 }
 
 void log_frontend_stmesp_log1(const void *source, uint32_t x, uint32_t arg)
 {
-	STMESP_Type *port;
-	int err = stmesp_get_port((uint32_t)x + 0x8000, &port);
-	uint16_t source_id = log_source_id(source);
+	if ((EARLY_BUF_SIZE == 0) || etr_rdy) {
+		STMESP_Type *port = NULL;
+		int err = stmesp_get_port((uint32_t)x +
+			CONFIG_LOG_FRONTEND_STMESP_TURBO_LOG_BASE, &port);
+		uint16_t source_id = log_source_id(source);
 
-	__ASSERT_NO_MSG(err == 0);
-	if (err == 0) {
-		stmesp_data16(port, source_id, false, true,
-			      IS_ENABLED(CONFIG_LOG_FRONTEND_STMESP_GUARANTEED_ACCESS));
-		stmesp_data32(port, arg, true, true,
-			      IS_ENABLED(CONFIG_LOG_FRONTEND_STMESP_GUARANTEED_ACCESS));
+		__ASSERT_NO_MSG(err == 0);
+		if (err == 0) {
+			stmesp_data16(port, source_id, false, true,
+				IS_ENABLED(CONFIG_LOG_FRONTEND_STMESP_GUARANTEED_ACCESS));
+			stmesp_data32(port, arg, true, true,
+				IS_ENABLED(CONFIG_LOG_FRONTEND_STMESP_GUARANTEED_ACCESS));
+		}
 	}
 }

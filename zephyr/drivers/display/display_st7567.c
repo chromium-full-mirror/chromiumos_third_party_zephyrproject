@@ -54,7 +54,7 @@ struct st7567_config {
 };
 
 struct st7567_data {
-	enum display_pixel_format pf;
+	pixel_format_t pf;
 };
 
 #if DT_HAS_COMPAT_ON_BUS_STATUS_OKAY(sitronix_st7567, i2c)
@@ -349,7 +349,7 @@ static int st7567_write(const struct device *dev, const uint16_t x, const uint16
 		return -EINVAL;
 	}
 
-	LOG_DBG("x %u, y %u, pitch %u, width %u, height %u, buf_len %u", x, y, desc->pitch,
+	LOG_DBG("x %u, y %u, pitch %u, width %u, height %u, buf_len %zu", x, y, desc->pitch,
 		desc->width, desc->height, buf_len);
 
 	return st7567_write_desc(dev, x, y, desc, buf, buf_len);
@@ -359,11 +359,17 @@ static int st7567_set_contrast(const struct device *dev, const uint8_t contrast)
 {
 	uint8_t cmd_buf[] = {
 		ST7567_SET_CONTRAST_CTRL,
-		contrast,
+		contrast >> 2,
 	};
 
 	return st7567_write_cmd_bus(dev, cmd_buf, sizeof(cmd_buf));
 }
+
+static const pixel_format_t st7567_supported_pixel_formats[] = {
+	PIXEL_FORMAT_MONO10,
+	PIXEL_FORMAT_MONO01,
+	0,
+};
 
 static void st7567_get_capabilities(const struct device *dev, struct display_capabilities *caps)
 {
@@ -372,13 +378,13 @@ static void st7567_get_capabilities(const struct device *dev, struct display_cap
 
 	caps->x_resolution = config->width;
 	caps->y_resolution = config->height;
-	caps->supported_pixel_formats = PIXEL_FORMAT_MONO10 | PIXEL_FORMAT_MONO01;
+	caps->supported_pixel_formats = st7567_supported_pixel_formats;
 	caps->current_pixel_format = data->pf;
 	caps->screen_info = SCREEN_INFO_MONO_VTILED;
 	caps->current_orientation = DISPLAY_ORIENTATION_NORMAL;
 }
 
-static int st7567_set_pixel_format(const struct device *dev, const enum display_pixel_format pf)
+static int st7567_set_pixel_format(const struct device *dev, const pixel_format_t pf)
 {
 	struct st7567_data *data = dev->data;
 	const struct st7567_config *config = dev->config;
@@ -530,7 +536,7 @@ static DEVICE_API(display, st7567_driver_api) = {
 
 #define ST7567_CONFIG_DBI(node_id)                                                                 \
 	.bus = {.dbi.dbi_config = MIPI_DBI_CONFIG_DT(                                              \
-			node_id, ST7567_WORD_SIZE(node_id) | SPI_OP_MODE_MASTER, 0),               \
+			node_id, ST7567_WORD_SIZE(node_id) | SPI_OP_MODE_CONTROLLER, 0),           \
 		.dbi.mipi_dev = DEVICE_DT_GET(DT_PARENT(node_id)),},                               \
 	.bus_ready = st7567_bus_ready_dbi,                                                         \
 	.write_cmd_bus = st7567_write_cmd_bus_dbi, .write_pixels_bus = st7567_write_pixels_bus_dbi,\

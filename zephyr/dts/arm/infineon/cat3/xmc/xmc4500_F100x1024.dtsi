@@ -27,6 +27,9 @@
 
 &flash0 {
 	reg = <0x8000000 DT_SIZE_M(1)>;
+	ranges = <0x0 0x8000000 DT_SIZE_M(1)>;
+	#address-cells = <1>;
+	#size-cells = <1>;
 
 	pages_layout: pages_layout {
 		pages_layout_16k: pages_layout_16k {
@@ -71,27 +74,27 @@
 &pinctrl {
 	gpio3: gpio@48028300 {
 		compatible = "infineon,xmc4xxx-gpio";
+		reg = <0x48028300 0x100>;
 		gpio-controller;
 		#gpio-cells = <2>;
-		reg = <0x48028300 0x100>;
 		ngpios = <7>;
 		status = "disabled";
 	};
 
 	gpio4: gpio@48028400 {
 		compatible = "infineon,xmc4xxx-gpio";
+		reg = <0x48028400 0x100>;
 		gpio-controller;
 		#gpio-cells = <2>;
-		reg = <0x48028400 0x100>;
 		ngpios = <2>;
 		status = "disabled";
 	};
 
 	gpio5: gpio@48028500 {
 		compatible = "infineon,xmc4xxx-gpio";
+		reg = <0x48028500 0x100>;
 		gpio-controller;
 		#gpio-cells = <2>;
-		reg = <0x48028500 0x100>;
 		ngpios = <4>;
 		status = "disabled";
 	};

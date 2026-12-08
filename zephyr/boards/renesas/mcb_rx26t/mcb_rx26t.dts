@@ -11,8 +11,8 @@
 #include "mcb_rx26t-pinctrl.dtsi"
 
 / {
-	model = "Renesas MCB-RX26T KIT";
 	compatible = "renesas,mcb_rx26t";
+	model = "Renesas MCB-RX26T KIT";
 
 	chosen {
 		zephyr,sram = &sram0;
@@ -41,7 +41,7 @@
 
 		led4: led4 {
 			gpios = <&ioport6 4 GPIO_ACTIVE_LOW>;
-			label = "LED3";
+			label = "LED4";
 		};
 	};
 
@@ -50,6 +50,7 @@
 		led1 = &led2;
 		led2 = &led3;
 		led3 = &led4;
+		i2c-0 = &i2c0;
 	};
 };
 
@@ -79,6 +80,14 @@
 	status = "okay";
 };
 
+&group_irq_bl0 {
+	status = "okay";
+};
+
+&group_irq_bl1 {
+	status = "okay";
+};
+
 &sci12 {
 	pinctrl-0 = <&sci12_default>;
 	pinctrl-names = "default";
@@ -88,4 +97,11 @@
 		current-speed = <115200>;
 		status = "okay";
 	};
+};
+
+&i2c0 {
+	pinctrl-0 = <&i2c0_default>;
+	pinctrl-names = "default";
+	clock-frequency = <DT_FREQ_K(400)>;
+	status = "okay";
 };

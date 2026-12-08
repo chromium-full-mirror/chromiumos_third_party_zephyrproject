@@ -23,6 +23,7 @@
 #include <stdint.h>
 
 #include <zephyr/kernel.h>
+#include <zephyr/net/http/frame.h>
 #include <zephyr/net/http/parser.h>
 #include <zephyr/net/http/hpack.h>
 #include <zephyr/net/http/status.h>
@@ -92,8 +93,14 @@ struct http_resource_detail {
 	/** Resource type. */
 	enum http_resource_type type;
 
-	/** Length of the URL path. */
-	int path_len;
+	/**
+	 * Length of the URL path.
+	 *
+	 * @deprecated No longer written or read by the server. Dynamic resource
+	 * handlers get the request parameters in the data of the
+	 * struct http_request_ctx passed to their first callback.
+	 */
+	int path_len __deprecated;
 
 	/** Content encoding of the resource. */
 	const char *content_encoding;
@@ -136,6 +143,13 @@ struct http_resource_detail_static_fs {
 
 	/** Path in the local filesystem */
 	const char *fs_path;
+
+	/** File under @ref fs_path served instead of a 404 when the requested
+	 *  file does not exist and the last segment of the path has no file
+	 *  extension, for example the entry page of a single-page application.
+	 *  NULL answers 404.
+	 */
+	const char *fallback_file;
 };
 
 /** @brief HTTP compressions */
@@ -171,13 +185,15 @@ struct http_content_type {
 struct http_client_ctx;
 
 /** Indicates the status of the currently processed piece of data.  */
-enum http_data_status {
+enum http_transaction_status {
 	/** Transaction aborted, data incomplete. */
-	HTTP_SERVER_DATA_ABORTED = -1,
+	HTTP_SERVER_TRANSACTION_ABORTED = -1,
 	/** Transaction incomplete, more data expected. */
-	HTTP_SERVER_DATA_MORE = 0,
+	HTTP_SERVER_REQUEST_DATA_MORE = 0,
 	/** Final data fragment in current transaction. */
-	HTTP_SERVER_DATA_FINAL = 1,
+	HTTP_SERVER_REQUEST_DATA_FINAL = 1,
+	/** Transaction completed, response sent completely. */
+	HTTP_SERVER_TRANSACTION_COMPLETE = 2,
 };
 
 /** @brief Status of captured request headers */
@@ -193,7 +209,18 @@ struct http_header {
 	const char *value; /**< Pointer to header value NULL-terminated string. */
 };
 
-/** @brief HTTP request context */
+/**
+ * @brief HTTP request context
+ *
+ * @note The captured request headers (@ref headers, @ref header_count and
+ *       @ref headers_status) are only populated in the first dynamic resource
+ *       callback of a request. In any subsequent callback for the same request,
+ *       @ref headers is NULL, @ref header_count is 0 and @ref headers_status is
+ *       @ref HTTP_HEADER_STATUS_NONE. The first callback may or may not also
+ *       carry request body data, so do not condition header handling on the
+ *       presence of @ref data. Copy out any header values you need during that
+ *       first callback.
+ */
 struct http_request_ctx {
 	uint8_t *data;                          /**< HTTP request data */
 	size_t data_len;                        /**< Length of HTTP request data */
@@ -218,8 +245,14 @@ struct http_response_ctx {
  *        can be specified.
  *
  * @param client HTTP context information for this client connection.
- * @param status HTTP data status, indicate whether more data is expected or not.
+ * @param status HTTP transaction status, HTTP_SERVER_REQUEST_DATA_MORE and
+ *               HTTP_SERVER_REQUEST_DATA_FINAL describe the request-body delivery progress.
+ *               HTTP_SERVER_TRANSACTION_ABORTED and HTTP_SERVER_TRANSACTION_COMPLETE are
+ *               terminal notifications.
  * @param request_ctx Request context structure containing HTTP request data that was received.
+ *                    Captured request headers (if
+ *                    @kconfig{CONFIG_HTTP_SERVER_CAPTURE_HEADERS} is enabled) are only available
+ *                    in the first callback of a request; see @ref http_request_ctx.
  * @param response_ctx Response context structure for application to populate with response data.
  * @param user_data User specified data.
  *
@@ -227,7 +260,7 @@ struct http_response_ctx {
  *         <0 error, close the connection.
  */
 typedef int (*http_resource_dynamic_cb_t)(struct http_client_ctx *client,
-					  enum http_data_status status,
+					  enum http_transaction_status status,
 					  const struct http_request_ctx *request_ctx,
 					  struct http_response_ctx *response_ctx,
 					  void *user_data);
@@ -302,9 +335,6 @@ struct http_resource_detail_websocket {
 
 /** @cond INTERNAL_HIDDEN */
 BUILD_ASSERT(offsetof(struct http_resource_detail_websocket, common) == 0);
-/** @endcond */
-
-/** @cond INTERNAL_HIDDEN */
 
 enum http2_stream_state {
 	HTTP2_STREAM_IDLE,
@@ -327,10 +357,12 @@ enum http_server_state {
 	HTTP_SERVER_FRAME_WINDOW_UPDATE_STATE,
 	HTTP_SERVER_FRAME_CONTINUATION_STATE,
 	HTTP_SERVER_FRAME_PING_STATE,
+	HTTP_SERVER_FRAME_UNKNOWN_STATE,
 	HTTP_SERVER_FRAME_RST_STREAM_STATE,
 	HTTP_SERVER_FRAME_GOAWAY_STATE,
 	HTTP_SERVER_FRAME_PADDING_STATE,
 	HTTP_SERVER_DONE_STATE,
+	HTTP_SERVER_H3_STREAM_STATE,
 };
 
 enum http1_parser_state {
@@ -344,14 +376,20 @@ enum http1_parser_state {
 
 #define HTTP_SERVER_INITIAL_WINDOW_SIZE 65536
 #define HTTP_SERVER_WS_MAX_SEC_KEY_LEN 32
-
-/** @endcond */
+#define HTTP_SERVER_WS_MAX_SEC_PROTOCOL_LEN 64
+/* Room for eight settings, base64url encoded without padding */
+#define HTTP_SERVER_HTTP2_SETTINGS_MAX_LEN 64
 
 /** @brief HTTP/2 stream representation. */
 struct http2_stream_ctx {
 	int stream_id; /**< Stream identifier. */
 	enum http2_stream_state stream_state; /**< Stream state. */
 	int window_size; /**< Stream-level window size. */
+
+	/** Stream-level window for sending, as advertised by the peer. It can be
+	 *  negative (@rfc{9113,section-6.9.2}).
+	 */
+	int64_t send_window_size;
 
 	/** Currently processed resource detail. */
 	struct http_resource_detail *current_detail;
@@ -363,16 +401,6 @@ struct http2_stream_ctx {
 	bool end_stream_sent : 1;
 };
 
-/** @brief HTTP/2 frame representation. */
-struct http2_frame {
-	uint32_t length; /**< Frame payload length. */
-	uint32_t stream_identifier; /**< Stream ID the frame belongs to. */
-	uint8_t type; /**< Frame type. */
-	uint8_t flags; /**< Frame flags. */
-	uint8_t padding_len; /**< Frame padding length. */
-};
-
-/** @cond INTERNAL_HIDDEN */
 /** @brief Context for capturing HTTP headers */
 struct http_header_capture_ctx {
 	/** Buffer for HTTP headers captured for application use */
@@ -396,17 +424,45 @@ struct http_header_capture_ctx {
 	/** The next HTTP header value should be stored */
 	bool store_next_value;
 };
-/** @endcond */
+
+/** @brief HTTP/3 bidirectional request stream state. */
+struct http3_stream_ctx {
+	/** Buffered request data for this stream. */
+	unsigned char buffer[HTTP_SERVER_CLIENT_BUFFER_SIZE];
+
+	/** Data left to process in the stream buffer. */
+	size_t data_len;
+
+	/** Currently processed resource detail for this stream. */
+	struct http_resource_detail *current_detail;
+
+	/** Request URL for this stream. */
+	unsigned char url_buffer[HTTP_SERVER_MAX_URL_LENGTH];
+
+	/** Request method for this stream. */
+	enum http_method method;
+
+	/** Request header capture state for this stream. */
+	struct http_header_capture_ctx header_capture_ctx;
+
+	/** Request headers have not yet been delivered to the application. */
+	bool request_headers_pending;
+
+	/** This request stream has carried accepted QUIC 0-RTT data. */
+	bool early_data;
+};
 
 /** @brief HTTP header name representation */
 struct http_header_name {
 	const char *name; /**< Pointer to header name NULL-terminated string. */
 };
+/** @endcond */
 
 /**
  * @brief Representation of an HTTP client connected to the server.
  */
 struct http_client_ctx {
+/** @cond INTERNAL_HIDDEN */
 	/** Socket descriptor associated with the server. */
 	int fd;
 
@@ -425,6 +481,12 @@ struct http_client_ctx {
 	/** Connection-level window size. */
 	int window_size;
 
+	/** Connection-level window for sending, as advertised by the peer. */
+	int64_t send_window_size;
+
+	/** Initial stream-level window for sending, the peer's SETTINGS_INITIAL_WINDOW_SIZE. */
+	uint32_t peer_initial_window_size;
+
 	/** Server state for the associated client. */
 	enum http_server_state server_state;
 
@@ -439,6 +501,8 @@ struct http_client_ctx {
 
 	/** HTTP/2 header parser context. */
 	struct http_hpack_header_buf header_field;
+	/** HPACK dynamic table, held while the client may still use one. */
+	struct http_hpack_dynamic_table *hpack_table;
 
 	/** HTTP/2 streams context. */
 	struct http2_stream_ctx streams[HTTP_SERVER_MAX_STREAMS];
@@ -460,6 +524,7 @@ struct http_client_ctx {
 
 	/** Temp buffer for currently processed header (HTTP/1 only). */
 	unsigned char header_buffer[HTTP_SERVER_MAX_HEADER_LEN];
+/** @endcond */
 
 	/** Request content length. */
 	size_t content_len;
@@ -467,6 +532,7 @@ struct http_client_ctx {
 	/** Request method. */
 	enum http_method method;
 
+/** @cond INTERNAL_HIDDEN */
 	/** HTTP/1 parser state. */
 	enum http1_parser_state parser_state;
 
@@ -475,26 +541,88 @@ struct http_client_ctx {
 	 */
 	int http1_frag_data_len;
 
+	/** Offset of the payload from the cursor in the currently processed
+	 * request fragment (HTTP/1 only).
+	 */
+	size_t http1_frag_data_offset;
+
 	/** Client inactivity timer. The client connection is closed by the
 	 *  server when it expires.
 	 */
 	struct k_work_delayable inactivity_timer;
 
-/** @cond INTERNAL_HIDDEN */
 	/** Websocket security key. */
 	IF_ENABLED(CONFIG_WEBSOCKET, (uint8_t ws_sec_key[HTTP_SERVER_WS_MAX_SEC_KEY_LEN]));
-/** @endcond */
 
-/** @cond INTERNAL_HIDDEN */
+	/** Websocket subprotocol selected from the client's
+	 *  Sec-WebSocket-Protocol request header. NUL-terminated; empty
+	 *  if the client did not list any subprotocol. Echoed back in
+	 *  the 101 Switching Protocols response per @rfc{6455}.
+	 */
+	IF_ENABLED(CONFIG_WEBSOCKET,
+		   (char ws_sec_protocol[HTTP_SERVER_WS_MAX_SEC_PROTOCOL_LEN]));
+
+	/** Value of the HTTP2-Settings header of an h2c upgrade request, not
+	 *  NUL-terminated (@rfc{7540,section-3.2.1}).
+	 */
+	IF_ENABLED(CONFIG_HTTP_SERVER_VERSION_2,
+		   (char http2_settings[HTTP_SERVER_HTTP2_SETTINGS_MAX_LEN]));
+
+	/** Length of the HTTP2-Settings header value. */
+	uint8_t http2_settings_len;
+
 	/** Client supported compression. */
 	IF_ENABLED(CONFIG_HTTP_SERVER_COMPRESSION, (uint8_t supported_compression));
+
+	/** HTTP/3 connection and stream information. */
+	struct {
+#if defined(CONFIG_HTTP_SERVER_VERSION_3)
+		/** QUIC connection socket for HTTP/3. It is used to open streams
+		 *  on the same connection.
+		 */
+		int conn_sock;
+
+#define HTTP3_SERVER_MAX_STREAMS (CONFIG_QUIC_MAX_STREAMS_UNI + CONFIG_QUIC_MAX_STREAMS_BIDI)
+
+		/** HTTP/3 client stream sockets.
+		 */
+		int stream_sock[HTTP3_SERVER_MAX_STREAMS];
+
+		/** Per-stream flag indicating response headers were sent. */
+		bool headers_sent[HTTP3_SERVER_MAX_STREAMS];
+
+		/** Per-stream request state for bidirectional HTTP/3 streams. */
+		struct http3_stream_ctx streams[HTTP3_SERVER_MAX_STREAMS];
+#else
+		/* This is here in order to avoid adding #ifdefs in the code related
+		 * to the HTTP/3.
+		 */
+		union {
+			int conn_sock;
+			int stream_sock[0];
+			bool headers_sent[0];
+			struct http3_stream_ctx streams[0];
+		};
+
+#define HTTP3_SERVER_MAX_STREAMS 0
+#endif /* CONFIG_HTTP_SERVER_VERSION_3 */
+	} h3;
 /** @endcond */
+
+	/** Flag indicating this is an HTTP/3 (QUIC stream) client. */
+	bool is_h3 : 1;
 
 	/** Flag indicating that HTTP2 preface was sent. */
 	bool preface_sent : 1;
 
+	/** Flag indicating that the client acknowledged the server's SETTINGS. */
+	bool settings_acked : 1;
+
 	/** Flag indicating that HTTP1 headers were sent. */
 	bool http1_headers_sent : 1;
+
+	/** Flag indicating that the HTTP1 response status does not allow a body. */
+	bool http1_no_body : 1;
 
 	/** Flag indicating that upgrade header was present in the request. */
 	bool has_upgrade_header : 1;
@@ -505,14 +633,40 @@ struct http_client_ctx {
 	/** Flag indicating Websocket upgrade takes place. */
 	bool websocket_upgrade : 1;
 
+/** @cond INTERNAL_HIDDEN */
 	/** Flag indicating Websocket key is being processed. */
 	bool websocket_sec_key_next : 1;
+
+	/** Flag indicating Websocket subprotocol list is being processed. */
+	bool websocket_sec_protocol_next : 1;
+
+	/** Flag indicating the HTTP2-Settings header value is being processed. */
+	bool http2_settings_next : 1;
+
+	/** Flag indicating the request has an HTTP2-Settings header. */
+	bool http2_settings_present : 1;
+
+	/** Flag indicating the HTTP2-Settings header is repeated or too long. */
+	bool http2_settings_invalid : 1;
 
 	/** Flag indicating accept encoding is being processed. */
 	IF_ENABLED(CONFIG_HTTP_SERVER_COMPRESSION, (bool accept_encoding_next: 1));
 
-	/** The next frame on the stream is expectd to be a continuation frame. */
+	/** The HEADERS frame of the current header block had END_STREAM set. */
+	bool headers_end_stream : 1;
+
+	/** The next frame on the stream is expected to be a continuation frame. */
 	bool expect_continuation : 1;
+	/** A field of the header block being decoded referred to a dynamic
+	 *  table entry the server does not have.
+	 */
+	bool hpack_unresolved : 1;
+	/** The client added an entry while no dynamic table was free. It
+	 *  gets none until its SETTINGS ACK: a table taken later would miss
+	 *  that entry.
+	 */
+	bool hpack_table_missed : 1;
+/** @endcond */
 };
 
 /**

@@ -50,44 +50,44 @@ LOG_MODULE_DECLARE(mcumgr_img_grp, CONFIG_MCUMGR_GRP_IMG_LOG_LEVEL);
  * properly.
  */
 #if CONFIG_MCUMGR_GRP_IMG_UPDATABLE_IMAGE_NUMBER >= 2
-BUILD_ASSERT(FIXED_PARTITION_EXISTS(SLOT2_PARTITION) &&
-	     FIXED_PARTITION_EXISTS(SLOT3_PARTITION),
+BUILD_ASSERT(PARTITION_EXISTS(SLOT2_PARTITION) &&
+	     PARTITION_EXISTS(SLOT3_PARTITION),
 	     "Missing partitions?");
 #endif
 
 #if CONFIG_MCUMGR_GRP_IMG_UPDATABLE_IMAGE_NUMBER >= 3
-BUILD_ASSERT(FIXED_PARTITION_EXISTS(SLOT4_PARTITION) &&
-	     FIXED_PARTITION_EXISTS(SLOT5_PARTITION),
+BUILD_ASSERT(PARTITION_EXISTS(SLOT4_PARTITION) &&
+	     PARTITION_EXISTS(SLOT5_PARTITION),
 	     "Missing partitions?");
 #endif
 
 #if CONFIG_MCUMGR_GRP_IMG_UPDATABLE_IMAGE_NUMBER >= 4
-BUILD_ASSERT(FIXED_PARTITION_EXISTS(SLOT6_PARTITION) &&
-	     FIXED_PARTITION_EXISTS(SLOT7_PARTITION),
+BUILD_ASSERT(PARTITION_EXISTS(SLOT6_PARTITION) &&
+	     PARTITION_EXISTS(SLOT7_PARTITION),
 	     "Missing partitions?");
 #endif
 
 #if CONFIG_MCUMGR_GRP_IMG_UPDATABLE_IMAGE_NUMBER >= 5
-BUILD_ASSERT(FIXED_PARTITION_EXISTS(SLOT8_PARTITION) &&
-	     FIXED_PARTITION_EXISTS(SLOT9_PARTITION),
+BUILD_ASSERT(PARTITION_EXISTS(SLOT8_PARTITION) &&
+	     PARTITION_EXISTS(SLOT9_PARTITION),
 	     "Missing partitions?");
 #endif
 
 #if CONFIG_MCUMGR_GRP_IMG_UPDATABLE_IMAGE_NUMBER >= 6
-BUILD_ASSERT(FIXED_PARTITION_EXISTS(SLOT10_PARTITION) &&
-	     FIXED_PARTITION_EXISTS(SLOT11_PARTITION),
+BUILD_ASSERT(PARTITION_EXISTS(SLOT10_PARTITION) &&
+	     PARTITION_EXISTS(SLOT11_PARTITION),
 	     "Missing partitions?");
 #endif
 
 #if CONFIG_MCUMGR_GRP_IMG_UPDATABLE_IMAGE_NUMBER >= 7
-BUILD_ASSERT(FIXED_PARTITION_EXISTS(SLOT12_PARTITION) &&
-	     FIXED_PARTITION_EXISTS(SLOT13_PARTITION),
+BUILD_ASSERT(PARTITION_EXISTS(SLOT12_PARTITION) &&
+	     PARTITION_EXISTS(SLOT13_PARTITION),
 	     "Missing partitions?");
 #endif
 
 #if CONFIG_MCUMGR_GRP_IMG_UPDATABLE_IMAGE_NUMBER >= 8
-BUILD_ASSERT(FIXED_PARTITION_EXISTS(SLOT14_PARTITION) &&
-	     FIXED_PARTITION_EXISTS(SLOT15_PARTITION),
+BUILD_ASSERT(PARTITION_EXISTS(SLOT14_PARTITION) &&
+	     PARTITION_EXISTS(SLOT15_PARTITION),
 	     "Missing partitions?");
 #endif
 
@@ -95,10 +95,12 @@ BUILD_ASSERT(FIXED_PARTITION_EXISTS(SLOT14_PARTITION) &&
  * Determines if the specified area of flash is completely unwritten.
  *
  * @param	fa	pointer to flash area to scan
+ * @param	empty	pointer to boolean where emptiness result is stored
  *
- * @return	0 when not empty, 1 when empty, negative errno code on error.
+ * @return	0 on success, or positive IMG_MGMT_ERR_* code on error.
  */
-static int img_mgmt_flash_check_empty_inner(const struct flash_area *fa)
+static int img_mgmt_flash_check_empty_inner(const struct flash_area *fa,
+					    bool *empty)
 {
 	uint32_t data[16];
 	off_t addr;
@@ -130,29 +132,32 @@ static int img_mgmt_flash_check_empty_inner(const struct flash_area *fa)
 
 		for (i = 0; i < bytes_to_read / 4; i++) {
 			if (data[i] != erased_val_32) {
+				*empty = false;
 				return 0;
 			}
 		}
 	}
 
-	return 1;
+	*empty = true;
+	return 0;
 }
 
 #ifndef CONFIG_IMG_ERASE_PROGRESSIVELY
 /* Check if area is empty
  *
  * @param	fa_id	ID of flash area to scan.
+ * @param	empty	pointer to boolean where emptiness result is stored.
  *
- * @return	0 when not empty, 1 when empty, negative errno code on error.
+ * @return	0 on success, or positive IMG_MGMT_ERR_* code on error.
  */
-static int img_mgmt_flash_check_empty(uint8_t fa_id)
+static int img_mgmt_flash_check_empty(uint8_t fa_id, bool *empty)
 {
 	const struct flash_area *fa;
 	int rc;
 
 	rc = flash_area_open(fa_id, &fa);
 	if (rc == 0) {
-		rc = img_mgmt_flash_check_empty_inner(fa);
+		rc = img_mgmt_flash_check_empty_inner(fa, empty);
 
 		flash_area_close(fa);
 	} else {
@@ -173,99 +178,99 @@ static int img_mgmt_flash_check_empty(uint8_t fa_id)
 int
 img_mgmt_flash_area_id(int slot)
 {
-	uint8_t fa_id;
+	int fa_id;
 
 	switch (slot) {
 	case 0:
-		fa_id = FIXED_PARTITION_ID(SLOT0_PARTITION);
+		fa_id = PARTITION_ID(SLOT0_PARTITION);
 		break;
 
 	case 1:
-		fa_id = FIXED_PARTITION_ID(SLOT1_PARTITION);
+		fa_id = PARTITION_ID(SLOT1_PARTITION);
 		break;
 
 #if !defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_FIRMWARE_UPDATER)
-#if FIXED_PARTITION_EXISTS(SLOT2_PARTITION)
+#if PARTITION_EXISTS(SLOT2_PARTITION)
 	case 2:
-		fa_id = FIXED_PARTITION_ID(SLOT2_PARTITION);
+		fa_id = PARTITION_ID(SLOT2_PARTITION);
 		break;
 #endif
 
-#if FIXED_PARTITION_EXISTS(SLOT3_PARTITION)
+#if PARTITION_EXISTS(SLOT3_PARTITION)
 	case 3:
-		fa_id = FIXED_PARTITION_ID(SLOT3_PARTITION);
+		fa_id = PARTITION_ID(SLOT3_PARTITION);
 		break;
 #endif
 
-#if FIXED_PARTITION_EXISTS(SLOT4_PARTITION)
+#if PARTITION_EXISTS(SLOT4_PARTITION)
 	case 4:
-		fa_id = FIXED_PARTITION_ID(SLOT4_PARTITION);
+		fa_id = PARTITION_ID(SLOT4_PARTITION);
 		break;
 #endif
 
-#if FIXED_PARTITION_EXISTS(SLOT5_PARTITION)
+#if PARTITION_EXISTS(SLOT5_PARTITION)
 	case 5:
-		fa_id = FIXED_PARTITION_ID(SLOT5_PARTITION);
+		fa_id = PARTITION_ID(SLOT5_PARTITION);
 		break;
 #endif
 
-#if FIXED_PARTITION_EXISTS(SLOT6_PARTITION)
+#if PARTITION_EXISTS(SLOT6_PARTITION)
 	case 6:
-		fa_id = FIXED_PARTITION_ID(SLOT6_PARTITION);
+		fa_id = PARTITION_ID(SLOT6_PARTITION);
 		break;
 #endif
 
-#if FIXED_PARTITION_EXISTS(SLOT7_PARTITION)
+#if PARTITION_EXISTS(SLOT7_PARTITION)
 	case 7:
-		fa_id = FIXED_PARTITION_ID(SLOT7_PARTITION);
+		fa_id = PARTITION_ID(SLOT7_PARTITION);
 		break;
 #endif
 
-#if FIXED_PARTITION_EXISTS(SLOT8_PARTITION)
+#if PARTITION_EXISTS(SLOT8_PARTITION)
 	case 8:
-		fa_id = FIXED_PARTITION_ID(SLOT8_PARTITION);
+		fa_id = PARTITION_ID(SLOT8_PARTITION);
 		break;
 #endif
 
-#if FIXED_PARTITION_EXISTS(SLOT9_PARTITION)
+#if PARTITION_EXISTS(SLOT9_PARTITION)
 	case 9:
-		fa_id = FIXED_PARTITION_ID(SLOT9_PARTITION);
+		fa_id = PARTITION_ID(SLOT9_PARTITION);
 		break;
 #endif
 
-#if FIXED_PARTITION_EXISTS(SLOT10_PARTITION)
+#if PARTITION_EXISTS(SLOT10_PARTITION)
 	case 10:
-		fa_id = FIXED_PARTITION_ID(SLOT10_PARTITION);
+		fa_id = PARTITION_ID(SLOT10_PARTITION);
 		break;
 #endif
 
-#if FIXED_PARTITION_EXISTS(SLOT11_PARTITION)
+#if PARTITION_EXISTS(SLOT11_PARTITION)
 	case 11:
-		fa_id = FIXED_PARTITION_ID(SLOT11_PARTITION);
+		fa_id = PARTITION_ID(SLOT11_PARTITION);
 		break;
 #endif
 
-#if FIXED_PARTITION_EXISTS(SLOT12_PARTITION)
+#if PARTITION_EXISTS(SLOT12_PARTITION)
 	case 12:
-		fa_id = FIXED_PARTITION_ID(SLOT12_PARTITION);
+		fa_id = PARTITION_ID(SLOT12_PARTITION);
 		break;
 #endif
 
-#if FIXED_PARTITION_EXISTS(SLOT13_PARTITION)
+#if PARTITION_EXISTS(SLOT13_PARTITION)
 	case 13:
-		fa_id = FIXED_PARTITION_ID(SLOT13_PARTITION);
+		fa_id = PARTITION_ID(SLOT13_PARTITION);
 		break;
 #endif
 
-#if FIXED_PARTITION_EXISTS(SLOT14_PARTITION)
+#if PARTITION_EXISTS(SLOT14_PARTITION)
 	case 14:
-		fa_id = FIXED_PARTITION_ID(SLOT14_PARTITION);
+		fa_id = PARTITION_ID(SLOT14_PARTITION);
 		break;
 #endif
 
-#if FIXED_PARTITION_EXISTS(SLOT15_PARTITION)
+#if PARTITION_EXISTS(SLOT15_PARTITION)
 	case 15:
-		fa_id = FIXED_PARTITION_ID(SLOT15_PARTITION);
+		fa_id = PARTITION_ID(SLOT15_PARTITION);
 		break;
 #endif
 
@@ -382,6 +387,7 @@ int img_mgmt_erase_slot(int slot)
 	const struct flash_area *fa;
 	int rc;
 	int area_id = img_mgmt_flash_area_id(slot);
+	bool empty;
 
 	if (area_id < 0) {
 		return IMG_MGMT_ERR_INVALID_SLOT;
@@ -394,20 +400,19 @@ int img_mgmt_erase_slot(int slot)
 		return IMG_MGMT_ERR_FLASH_OPEN_FAILED;
 	}
 
-	rc = img_mgmt_flash_check_empty_inner(fa);
+	rc = img_mgmt_flash_check_empty_inner(fa, &empty);
+	if (rc != 0) {
+		flash_area_close(fa);
+		return rc;
+	}
 
-	if (rc == 0) {
+	if (!empty) {
 		rc = flash_area_flatten(fa, 0, fa->fa_size);
 
 		if (rc != 0) {
 			LOG_ERR("Failed to erase flash area: %d", rc);
 			rc = IMG_MGMT_ERR_FLASH_ERASE_FAILED;
 		}
-	} else if (rc == 1) {
-		/* A return value of 1 indicates that the slot is already erased, thus
-		 * return a success code to the client
-		 */
-		rc = 0;
 	}
 
 	flash_area_close(fa);
@@ -569,7 +574,8 @@ int img_mgmt_erase_image_data(unsigned int off, unsigned int num_bytes)
 		goto end_fa;
 	}
 
-	page_offset = fa->fa_off + num_bytes - 1;
+	page_offset = fa->fa_off + boot_get_image_start_offset(g_img_mgmt_state.area_id) +
+		      num_bytes - 1;
 	rc = flash_get_page_info_by_offs(dev, page_offset, &page);
 	if (rc != 0) {
 		LOG_ERR("bad offset (0x%lx)", (long)page_offset);
@@ -578,12 +584,11 @@ int img_mgmt_erase_image_data(unsigned int off, unsigned int num_bytes)
 	}
 
 	erase_size = page.start_offset + page.size - fa->fa_off;
-	rc = flash_area_flatten(fa, boot_get_image_start_offset(g_img_mgmt_state.area_id),
-				erase_size);
+	rc = flash_area_flatten(fa, 0, erase_size);
 
 	if (rc != 0) {
 		LOG_ERR("image slot erase of 0x%zx bytes failed (err %d)", erase_size,
-				rc);
+			rc);
 		rc = IMG_MGMT_ERR_FLASH_ERASE_FAILED;
 		goto end_fa;
 	}
@@ -592,8 +597,8 @@ int img_mgmt_erase_image_data(unsigned int off, unsigned int num_bytes)
 
 #ifdef CONFIG_MCUBOOT_IMG_MANAGER
 	/* Right now MCUmgr supports only mcuboot images.
-	 * Above compilation swich might help to recognize mcuboot related
-	 * code when supports for anothe bootloader will be introduced.
+	 * Above compilation switch might help to recognize mcuboot related
+	 * code when supports for another bootloader will be introduced.
 	 */
 
 	/* erase the image trailer area if it was not erased */
@@ -673,15 +678,15 @@ int img_mgmt_upload_inspect(const struct img_mgmt_upload_req *req,
 	if (req->off == 0) {
 		/* First upload chunk. */
 		const struct flash_area *fa;
-#if defined(CONFIG_MCUMGR_GRP_IMG_TOO_LARGE_SYSBUILD) &&			\
-	(defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_SWAP_WITHOUT_SCRATCH) ||	\
-	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_SWAP_USING_OFFSET) ||		\
-	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_SWAP_USING_MOVE) ||		\
-	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_SWAP_SCRATCH) ||		\
-	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_OVERWRITE_ONLY) ||		\
-	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_RAM_LOAD) ||			\
-	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_DIRECT_XIP) ||			\
-	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_DIRECT_XIP_WITH_REVERT)) &&	\
+#if defined(CONFIG_MCUMGR_GRP_IMG_TOO_LARGE_SYSBUILD) &&                                           \
+	(defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_SWAP_USING_OFFSET) ||                              \
+	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_SWAP_USING_MOVE) ||                                \
+	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_SWAP_SCRATCH) ||                                   \
+	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_OVERWRITE_ONLY) ||                                 \
+	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_RAM_LOAD) ||                                       \
+	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_RAM_LOAD_WITH_REVERT) ||                           \
+	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_DIRECT_XIP) ||                                     \
+	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_DIRECT_XIP_WITH_REVERT)) &&                        \
 	CONFIG_MCUBOOT_UPDATE_FOOTER_SIZE > 0
 		const struct flash_area *fa_current;
 		int current_img_area;
@@ -758,15 +763,15 @@ int img_mgmt_upload_inspect(const struct img_mgmt_upload_req *req,
 			return IMG_MGMT_ERR_INVALID_IMAGE_TOO_LARGE;
 		}
 
-#if defined(CONFIG_MCUMGR_GRP_IMG_TOO_LARGE_SYSBUILD) &&			\
-	(defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_SWAP_WITHOUT_SCRATCH) ||	\
-	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_SWAP_USING_OFFSET) ||		\
-	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_SWAP_USING_MOVE) ||		\
-	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_SWAP_SCRATCH) ||		\
-	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_OVERWRITE_ONLY) ||		\
-	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_RAM_LOAD) ||			\
-	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_DIRECT_XIP) ||			\
-	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_DIRECT_XIP_WITH_REVERT)) &&	\
+#if defined(CONFIG_MCUMGR_GRP_IMG_TOO_LARGE_SYSBUILD) &&                                           \
+	(defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_SWAP_USING_OFFSET) ||                              \
+	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_SWAP_USING_MOVE) ||                                \
+	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_SWAP_SCRATCH) ||                                   \
+	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_OVERWRITE_ONLY) ||                                 \
+	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_RAM_LOAD) ||                                       \
+	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_RAM_LOAD_WITH_REVERT) ||                           \
+	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_DIRECT_XIP) ||                                     \
+	 defined(CONFIG_MCUBOOT_BOOTLOADER_MODE_DIRECT_XIP_WITH_REVERT)) &&                        \
 	CONFIG_MCUBOOT_UPDATE_FOOTER_SIZE > 0
 		/* Check if slot1 is larger than slot0 by the update size, if so then the size
 		 * check can be skipped because the devicetree partitions are okay
@@ -865,13 +870,15 @@ skip_size_check:
 		}
 
 #ifndef CONFIG_IMG_ERASE_PROGRESSIVELY
-		rc = img_mgmt_flash_check_empty(action->area_id);
-		if (rc < 0) {
+		bool empty;
+
+		rc = img_mgmt_flash_check_empty(action->area_id, &empty);
+		if (rc != 0) {
 			LOG_DBG("Flash check empty failed: %d", rc);
 			return rc;
 		}
 
-		action->erase = (rc == 0);
+		action->erase = !empty;
 #endif
 	} else {
 		/* Continuation of upload. */

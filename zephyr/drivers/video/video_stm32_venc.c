@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <stdlib.h>
 
+#include <zephyr/cache.h>
 #include <zephyr/drivers/video.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/stm32_clock_control.h>
@@ -20,7 +21,7 @@
 #include <zephyr/multi_heap/shared_multi_heap.h>
 
 #define EWL_HEAP_ALIGNED_ALLOC(size)\
-	shared_multi_heap_aligned_alloc(CONFIG_VIDEO_BUFFER_SMH_ATTRIBUTE, ALIGNMENT_INCR, (size))
+	shared_multi_heap_aligned_alloc(CONFIG_VIDEO_BUFFER_SMH_ATTRIBUTE, CHUNK_ALIGN, (size))
 #define EWL_HEAP_ALIGNED_FREE(block) shared_multi_heap_free(block)
 #endif
 
@@ -40,6 +41,16 @@ LOG_MODULE_REGISTER(stm32_venc, CONFIG_VIDEO_LOG_LEVEL);
 #define VENC_ESTIMATED_COMPRESSION_RATIO 10
 
 #define ALIGNMENT_INCR 8UL
+
+/*
+ * A buffer the hardware writes must not share a data cache line with other data.
+ * Every allocation from the heap is aligned on it.
+ */
+#if defined(CONFIG_DCACHE)
+#define CHUNK_ALIGN MAX(ALIGNMENT_INCR, CONFIG_DCACHE_LINE_SIZE)
+#else
+#define CHUNK_ALIGN ALIGNMENT_INCR
+#endif
 
 #define EWL_TIMEOUT 100UL
 
@@ -65,7 +76,7 @@ static char VENC_HEAP_REGION_NAME __aligned(8)
 static struct k_heap venc_pool;
 
 #define EWL_HEAP_ALIGNED_ALLOC(size)	\
-	k_heap_aligned_alloc(&venc_pool, ALIGNMENT_INCR, size, K_NO_WAIT)
+	k_heap_aligned_alloc(&venc_pool, CHUNK_ALIGN, (size), K_NO_WAIT)
 #define EWL_HEAP_ALIGNED_FREE(block) k_heap_free(&venc_pool, block)
 #endif
 
@@ -82,11 +93,17 @@ struct stm32_venc_ewl {
 	uint32_t client_type;
 	uint32_t *chunks[MEM_CHUNKS];
 	uint32_t *aligned_chunks[MEM_CHUNKS];
-	uint32_t total_chunks;
+	/* Bytes of each chunk the CPU uses too, 0 when only the hardware uses it */
+	uint32_t chunk_cpu_sizes[MEM_CHUNKS];
+	/* Output buffer of the frame being encoded */
+	const struct video_buffer *out_vbuf;
 	const struct stm32_venc_config *config;
 	struct k_sem complete;
 	uint32_t irq_status;
+
+	/* Stats counters (for debugging) */
 	uint32_t irq_cnt;
+	uint32_t irq_fuse_cnt;
 	uint32_t mem_cnt;
 };
 
@@ -168,6 +185,7 @@ const void *EWLInit(EWLInitParam_t *param)
 	/* set client type */
 	ewl_instance.client_type = param->clientType;
 	ewl_instance.irq_cnt = 0;
+	ewl_instance.irq_fuse_cnt = 0;
 
 	return (void *)&ewl_instance;
 }
@@ -192,6 +210,22 @@ void EWLEnableHW(const void *instance, uint32_t offset, uint32_t val)
 	struct stm32_venc_ewl *inst = (struct stm32_venc_ewl *)instance;
 	const struct stm32_venc_config *config = inst->config;
 
+	/*
+	 * The library writes with the CPU into the output buffer and into its own buffers,
+	 * which the hardware then reads and writes: write these out of the data cache before
+	 * the hardware starts, and keep nothing of the output buffer in it.
+	 */
+	if (inst->out_vbuf != NULL) {
+		sys_cache_data_flush_and_invd_range(inst->out_vbuf->buffer,
+						    inst->out_vbuf->size);
+	}
+	for (uint32_t i = 0; i < MEM_CHUNKS; i++) {
+		if (inst->chunks[i] != NULL) {
+			sys_cache_data_flush_range(inst->aligned_chunks[i],
+						   inst->chunk_cpu_sizes[i]);
+		}
+	}
+
 	sys_write32(val, config->reg + offset);
 }
 
@@ -211,17 +245,13 @@ uint32_t EWLReadReg(const void *instance, uint32_t offset)
 	return sys_read32(config->reg + offset);
 }
 
-i32 EWLMallocRefFrm(const void *instance, uint32_t size, EWLLinearMem_t *info)
-{
-	return EWLMallocLinear(instance, size, info);
-}
-
 void EWLFreeRefFrm(const void *instance, EWLLinearMem_t *info)
 {
 	EWLFreeLinear(instance, info);
 }
 
-i32 EWLMallocLinear(const void *instance, uint32_t size, EWLLinearMem_t *info)
+static i32 stm32_venc_ewl_malloc(const void *instance, uint32_t size, EWLLinearMem_t *info,
+				 bool cpu_uses)
 {
 	struct stm32_venc_ewl *inst = (struct stm32_venc_ewl *)instance;
 
@@ -229,28 +259,49 @@ i32 EWLMallocLinear(const void *instance, uint32_t size, EWLLinearMem_t *info)
 	__ASSERT_NO_MSG(info != NULL);
 
 	/* align size */
-	uint32_t size_aligned = ROUND_UP(size, ALIGNMENT_INCR);
+	uint32_t size_aligned = ROUND_UP(size, CHUNK_ALIGN);
 
 	info->size = size_aligned;
 
+	/* The table outlives the encoder sessions: take the first free slot, never append. */
+	uint32_t slot;
+
+	for (slot = 0; slot < MEM_CHUNKS; slot++) {
+		if (inst->chunks[slot] == NULL) {
+			break;
+		}
+	}
+	if (slot == MEM_CHUNKS) {
+		LOG_ERR("no free chunk slot for %8d bytes", size_aligned);
+		return EWL_ERROR;
+	}
+
 	/* allocate */
-	inst->chunks[inst->total_chunks] = (uint32_t *)EWL_HEAP_ALIGNED_ALLOC(size_aligned);
-	if (inst->chunks[inst->total_chunks] == NULL) {
+	inst->chunks[slot] = (uint32_t *)EWL_HEAP_ALIGNED_ALLOC(size_aligned);
+	if (inst->chunks[slot] == NULL) {
 		LOG_DBG("unable to allocate %8d bytes", size_aligned);
 		return EWL_ERROR;
 	}
 
 	/* align given allocated buffer */
-	inst->aligned_chunks[inst->total_chunks] =
-		(uint32_t *)ROUND_UP((uint32_t)inst->chunks[inst->total_chunks], ALIGNMENT_INCR);
+	inst->aligned_chunks[slot] =
+		(uint32_t *)ROUND_UP((uint32_t)inst->chunks[slot], ALIGNMENT_INCR);
 	/* put the aligned pointer in the return structure */
-	info->virtualAddress = inst->aligned_chunks[inst->total_chunks];
+	info->virtualAddress = inst->aligned_chunks[slot];
 	if (info->virtualAddress == NULL) {
 		LOG_DBG("unable to get chunk for %8d bytes", size_aligned);
-		EWL_HEAP_ALIGNED_FREE(inst->chunks[inst->total_chunks]);
+		EWL_HEAP_ALIGNED_FREE(inst->chunks[slot]);
+		inst->chunks[slot] = NULL;
+		inst->aligned_chunks[slot] = NULL;
 		return EWL_ERROR;
 	}
-	inst->total_chunks++;
+
+	/*
+	 * Nothing the last user of this memory left in the data cache may be written back
+	 * once the hardware uses it. A buffer the CPU never uses needs nothing more.
+	 */
+	sys_cache_data_flush_and_invd_range(inst->aligned_chunks[slot], size_aligned);
+	inst->chunk_cpu_sizes[slot] = cpu_uses ? size_aligned : 0;
 
 	/* bus address is the same as virtual address because no MMU */
 	info->busAddress = (ptr_t)info->virtualAddress;
@@ -262,6 +313,16 @@ i32 EWLMallocLinear(const void *instance, uint32_t size, EWLLinearMem_t *info)
 	return EWL_OK;
 }
 
+i32 EWLMallocLinear(const void *instance, uint32_t size, EWLLinearMem_t *info)
+{
+	return stm32_venc_ewl_malloc(instance, size, info, true);
+}
+
+i32 EWLMallocRefFrm(const void *instance, uint32_t size, EWLLinearMem_t *info)
+{
+	return stm32_venc_ewl_malloc(instance, size, info, false);
+}
+
 void EWLFreeLinear(const void *instance, EWLLinearMem_t *info)
 {
 	struct stm32_venc_ewl *inst = (struct stm32_venc_ewl *)instance;
@@ -269,12 +330,12 @@ void EWLFreeLinear(const void *instance, EWLLinearMem_t *info)
 	__ASSERT_NO_MSG(inst != NULL);
 	__ASSERT_NO_MSG(info != NULL);
 
-	/* find the pointer corresponding to the aligned buffer */
-	for (uint32_t i = 0; i < inst->total_chunks; i++) {
-		if (inst->aligned_chunks[i] == info->virtualAddress) {
-			if (inst->chunks[i] != NULL) {
-				EWL_HEAP_ALIGNED_FREE(inst->chunks[i]);
-			}
+	/* find the live slot of the aligned buffer and give the slot back */
+	for (uint32_t i = 0; i < MEM_CHUNKS; i++) {
+		if (inst->chunks[i] != NULL && inst->aligned_chunks[i] == info->virtualAddress) {
+			EWL_HEAP_ALIGNED_FREE(inst->chunks[i]);
+			inst->chunks[i] = NULL;
+			inst->aligned_chunks[i] = NULL;
 			break;
 		}
 	}
@@ -349,69 +410,32 @@ i32 EWLWaitHwRdy(const void *instance, uint32_t *slices_ready)
 {
 	struct stm32_venc_ewl *inst = (struct stm32_venc_ewl *)instance;
 	const struct stm32_venc_config *config = inst->config;
-	int32_t ret = EWL_HW_WAIT_TIMEOUT;
-	volatile uint32_t irq_stats;
-	uint32_t prev_slices_ready = 0;
-	k_timepoint_t timeout = sys_timepoint_calc(K_MSEC(EWL_TIMEOUT));
 	uint32_t start = sys_clock_tick_get_32();
 
 	__ASSERT_NO_MSG(inst != NULL);
 
-	/* check how to clear IRQ flags for VENC */
-	uint32_t clr_by_write_1 = EWLReadReg(inst, BASE_HWFuse2) & HWCFGIrqClearSupport;
+	if (k_sem_take(&inst->complete, K_MSEC(EWL_TIMEOUT))) {
+		uint32_t irq_status = sys_read32(config->reg + BASE_HEncIRQ);
 
-	do {
-		irq_stats = sys_read32(config->reg + BASE_HEncIRQ);
-		/* get the number of completed slices from ASIC registers. */
-		if (slices_ready != NULL && *slices_ready > prev_slices_ready) {
-			*slices_ready = FIELD_GET(NUM_SLICES_READY_MASK,
-						 sys_read32(config->reg + BASE_HEncControl7));
-		}
-
-		LOG_DBG("IRQ stat = %08x", irq_stats);
-
-		uint32_t hw_handshake_status = IS_BIT_SET(
-			sys_read32(config->reg + BASE_HEncInstantInput), LOW_LATENCY_HW_ITF_EN);
-
-		/* ignore the irq status of input line buffer in hw handshake mode */
-		if ((irq_stats == ASIC_STATUS_LINE_BUFFER_DONE) && (hw_handshake_status != 0UL)) {
-			sys_write32(ASIC_STATUS_FUSE, config->reg + BASE_HEncIRQ);
-			continue;
-		}
-
-		if ((irq_stats & ASIC_STATUS_ALL) != 0UL) {
-			/* clear IRQ and slice ready status */
-			uint32_t clr_stats;
-
-			irq_stats &= ~(ASIC_STATUS_SLICE_READY | ASIC_IRQ_LINE);
-
-			if (clr_by_write_1 != 0UL) {
-				clr_stats = ASIC_STATUS_SLICE_READY | ASIC_IRQ_LINE;
-			} else {
-				clr_stats = irq_stats;
-			}
-
-			sys_write32(clr_stats, config->reg + BASE_HEncIRQ);
-			ret = EWL_OK;
-			break;
-		}
-
-		if (slices_ready != NULL && *slices_ready > prev_slices_ready) {
-			ret = EWL_OK;
-			break;
-		}
-
-	} while (!sys_timepoint_expired(timeout));
-
-	if (ret != EWL_OK) {
-		LOG_ERR("Timeout");
-		return ret;
+		LOG_ERR("timeout, status=0x%x", irq_status);
+		return EWL_HW_WAIT_TIMEOUT;
 	}
 
 	LOG_DBG("encoding = %d ms", k_ticks_to_ms_ceil32(sys_clock_tick_get_32() - start));
 
+	/* The hardware wrote the library's buffers: drop what the data cache holds of them */
+	for (uint32_t i = 0; i < MEM_CHUNKS; i++) {
+		if (inst->chunks[i] != NULL) {
+			sys_cache_data_invd_range(inst->aligned_chunks[i],
+						  inst->chunk_cpu_sizes[i]);
+		}
+	}
+
+	/* get the number of completed slices from ASIC registers. */
 	if (slices_ready != NULL) {
-		LOG_DBG("slices_ready = %d", *slices_ready);
+		*slices_ready = FIELD_GET(NUM_SLICES_READY_MASK,
+					  sys_read32(config->reg + BASE_HEncControl7));
+		LOG_DBG("slices=%d", *slices_ready);
 	}
 
 	return EWL_OK;
@@ -437,11 +461,6 @@ static int stm32_venc_enable_clock(const struct device *dev)
 {
 	const struct stm32_venc_config *config = dev->config;
 	const struct device *clk = DEVICE_DT_GET(STM32_CLOCK_CONTROL_NODE);
-
-	if (!device_is_ready(clk)) {
-		LOG_ERR("clock control device not ready");
-		return -ENODEV;
-	}
 
 	if (clock_control_on(clk, (clock_control_subsys_t)&config->pclken) != 0) {
 		return -EIO;
@@ -498,8 +517,11 @@ static int encoder_prepare(struct stm32_venc_data *data)
 	H264EncPreProcessingCfg preproc_cfg = {0};
 	H264EncRateCtrl ratectrl_cfg = {0};
 	H264EncCodingCtrl codingctrl_cfg = {0};
+	struct stm32_venc_ewl *inst = &ewl_instance;
 
 	data->frame_nb = 0;
+	inst->irq_cnt = 0;
+	inst->irq_fuse_cnt = 0;
 
 	/* set config to 1 reference frame */
 	cfg.refFrameAmount = 1;
@@ -574,11 +596,34 @@ static int encoder_prepare(struct stm32_venc_data *data)
 	return 0;
 }
 
+static int encoder_end(struct stm32_venc_data *data)
+{
+	struct stm32_venc_ewl *inst = &ewl_instance;
+	H264EncIn enc_in = {0};
+	H264EncOut enc_out = {0};
+
+	if (data->encoder != NULL) {
+		H264EncStrmEnd(data->encoder, &enc_in, &enc_out);
+		H264EncRelease(data->encoder);
+		data->encoder = NULL;
+		inst->mem_cnt = 0;
+	}
+
+	return 0;
+}
+
+/* Create the encoder and start a stream, its header in @output; on failure leave no encoder */
 static int encoder_start(struct stm32_venc_data *data, struct video_buffer *output)
 {
 	H264EncRet h264ret;
 	H264EncIn enc_in = {0};
 	H264EncOut enc_out = {0};
+	int ret;
+
+	ret = encoder_prepare(data);
+	if (ret < 0) {
+		goto error;
+	}
 
 	enc_in.pOutBuf = (uint32_t *)output->buffer;
 	enc_in.busOutBuf = (uint32_t)enc_in.pOutBuf;
@@ -588,7 +633,8 @@ static int encoder_start(struct stm32_venc_data *data, struct video_buffer *outp
 	h264ret = H264EncStrmStart(data->encoder, &enc_in, &enc_out);
 	if (h264ret != H264ENC_OK) {
 		LOG_ERR("H264EncStrmStart error=%d", h264ret);
-		return -EIO;
+		ret = -EIO;
+		goto error;
 	}
 
 	output->bytesused = enc_out.streamSize;
@@ -597,19 +643,11 @@ static int encoder_start(struct stm32_venc_data *data, struct video_buffer *outp
 	data->resync = true;
 
 	return 0;
-}
 
-static int encoder_end(struct stm32_venc_data *data)
-{
-	H264EncIn enc_in = {0};
-	H264EncOut enc_out = {0};
+error:
+	encoder_end(data);
 
-	if (data->encoder != NULL) {
-		H264EncStrmEnd(data->encoder, &enc_in, &enc_out);
-		data->encoder = NULL;
-	}
-
-	return 0;
+	return ret;
 }
 
 static int encode_frame(struct stm32_venc_data *data)
@@ -620,6 +658,7 @@ static int encode_frame(struct stm32_venc_data *data)
 	struct video_buffer *output;
 	H264EncIn enc_in = {0};
 	H264EncOut enc_out = {0};
+	struct stm32_venc_ewl *inst = &ewl_instance;
 
 	if (k_fifo_is_empty(&data->in_fifo_in) || k_fifo_is_empty(&data->out_fifo_in)) {
 		/* Encoding deferred to next buffer queueing */
@@ -630,11 +669,6 @@ static int encode_frame(struct stm32_venc_data *data)
 	output = k_fifo_get(&data->out_fifo_in, K_NO_WAIT);
 
 	if (data->encoder == NULL) {
-		ret = encoder_prepare(data);
-		if (ret) {
-			goto out;
-		}
-
 		ret = encoder_start(data, output);
 
 		/*
@@ -644,10 +678,14 @@ static int encode_frame(struct stm32_venc_data *data)
 		goto out;
 	}
 
-	/* one key frame every seconds */
+	/* one key frame every VENC_DEFAULT_FRAMERATE frames */
 	if ((data->frame_nb % VENC_DEFAULT_FRAMERATE) == 0 || data->resync) {
 		/* if frame is the first or resync needed: set as intra coded */
 		enc_in.codingType = H264ENC_INTRA_FRAME;
+		data->resync = false;
+
+		LOG_DBG("frames=%d irq=%d fuse=%d", data->frame_nb, inst->irq_cnt,
+			inst->irq_fuse_cnt);
 	} else {
 		/* if there was a frame previously, set as predicted */
 		enc_in.timeIncrement = 1;
@@ -666,8 +704,21 @@ static int encode_frame(struct stm32_venc_data *data)
 	enc_in.outBufSize = output->size;
 	enc_out.streamSize = 0;
 
+	/* The hardware reads the frame: write out what the application left in the data cache */
+	sys_cache_data_flush_range(input->buffer, input->bytesused);
+
+	ewl_instance.out_vbuf = output;
 	h264ret = H264EncStrmEncode(data->encoder, &enc_in, &enc_out, NULL, NULL, NULL);
+	ewl_instance.out_vbuf = NULL;
 	output->bytesused = enc_out.streamSize;
+
+	/*
+	 * The hardware wrote the coded frame: drop what the data cache holds of it, after
+	 * writing out what the library appended with the CPU.
+	 */
+	if (enc_out.streamSize != 0) {
+		sys_cache_data_flush_and_invd_range(output->buffer, enc_out.streamSize);
+	}
 	LOG_DBG("output=%p, enc_out.streamSize=%d", output, enc_out.streamSize);
 
 	switch (h264ret) {
@@ -680,6 +731,18 @@ static int encode_frame(struct stm32_venc_data *data)
 		}
 		output->bytesused = enc_out.streamSize;
 		break;
+	case H264ENC_OUTPUT_BUFFER_OVERFLOW:
+		/*
+		 * The coded frame did not fit in the output buffer and the library discarded it;
+		 * with its single reference buffer it codes the next frame intra. Ask for that too
+		 * and hand the output buffer back empty, as when nothing was coded, so the caller
+		 * still gets one output per input.
+		 */
+		LOG_WRN_RATELIMIT("frame %u exceeds the %u-byte output buffer: frame dropped",
+				  data->frame_nb, output->size);
+		data->resync = true;
+		output->bytesused = 0;
+		goto out;
 	case H264ENC_FUSE_ERROR:
 		LOG_ERR("H264EncStrmEncode error=%d", h264ret);
 
@@ -687,22 +750,14 @@ static int encode_frame(struct stm32_venc_data *data)
 		encoder_end(data);
 
 		ret = encoder_start(data, output);
-		if (ret) {
-			goto out;
-		}
-		break;
+		goto out;
 	default:
 		LOG_ERR("H264EncStrmEncode error=%d", h264ret);
 		LOG_ERR("error encoding frame %d", data->frame_nb);
 
 		encoder_end(data);
 
-		ret = encoder_start(data, output);
-		if (ret) {
-			goto out;
-		}
-
-		data->resync = true;
+		(void)encoder_start(data, output);
 
 		ret = -EIO;
 		goto out;
@@ -720,12 +775,15 @@ out:
 static int stm32_venc_set_stream(const struct device *dev, bool enable, enum video_buf_type type)
 {
 	struct stm32_venc_data *data = dev->data;
+	struct stm32_venc_ewl *inst = &ewl_instance;
 
 	ARG_UNUSED(type);
 
 	if (!enable) {
 		/* Stop VENC */
 		encoder_end(data);
+		LOG_DBG("frames=%d irq=%d fuse=%d", data->frame_nb, inst->irq_cnt,
+			inst->irq_fuse_cnt);
 	}
 
 	return 0;
@@ -789,6 +847,7 @@ ISR_DIRECT_DECLARE(stm32_venc_isr)
 		sys_write32(ASIC_STATUS_FUSE | ASIC_IRQ_LINE, config->reg + BASE_HEncIRQ);
 		/* read back the IRQ status to update its value */
 		irq_status = sys_read32(config->reg + BASE_HEncIRQ);
+		inst->irq_fuse_cnt++;
 	}
 
 	if (irq_status != 0U) {
@@ -797,9 +856,9 @@ ISR_DIRECT_DECLARE(stm32_venc_isr)
 		 * and signal to EWLWaitHwRdy
 		 */
 		sys_write32(ASIC_STATUS_SLICE_READY | ASIC_IRQ_LINE, config->reg + BASE_HEncIRQ);
-	}
 
-	k_sem_give(&inst->complete);
+		k_sem_give(&inst->complete);
+	}
 
 	return 0;
 }

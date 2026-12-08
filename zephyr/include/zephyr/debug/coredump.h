@@ -33,6 +33,8 @@ extern "C" {
  * @file
  *
  * @defgroup coredump_apis Coredump APIs
+ * @since 2.4
+ * @version 1.0.0
  * @ingroup debug
  * @brief Coredump APIs
  * @{
@@ -156,6 +158,22 @@ struct coredump_cmd_copy_arg {
 #define	COREDUMP_MEM_HDR_ID		'M'
 #define COREDUMP_MEM_HDR_VER		1
 
+#define COREDUMP_CPU_SNAPSHOT_HDR_ID	'F'
+#define COREDUMP_CPU_SNAPSHOT_HDR_VER	1
+
+#define COREDUMP_CRC_HDR_ID		'C'
+#define COREDUMP_CRC_HDR_VER		1
+
+/*
+ * coredump_hdr_t.flag bits.
+ *
+ * COREDUMP_HDR_FLAG_CRC advertises that the dump is terminated by a CRC-32
+ * integrity trailer (CONFIG_DEBUG_COREDUMP_CRC). Host tooling uses it to tell a
+ * legacy (no-CRC) dump apart from a CRC dump that was truncated before its
+ * trailer, so the latter can be rejected instead of silently handed to GDB.
+ */
+#define COREDUMP_HDR_FLAG_CRC		0x01U
+
 /* Target code */
 enum coredump_tgt_code {
 	COREDUMP_TGT_UNKNOWN = 0,
@@ -165,6 +183,7 @@ enum coredump_tgt_code {
 	COREDUMP_TGT_RISC_V,
 	COREDUMP_TGT_XTENSA,
 	COREDUMP_TGT_ARM64,
+	COREDUMP_TGT_HEXAGON,
 };
 
 /* Coredump header */
@@ -224,6 +243,54 @@ struct coredump_mem_hdr_t {
 
 	/* Address of end of memory region */
 	uintptr_t	end;
+} __packed;
+
+/*
+ * Live per-CPU register snapshot header (CONFIG_DEBUG_COREDUMP_SMP_FREEZE_CPUS).
+ *
+ * One of these precedes each frozen CPU's register block (same arch-specific
+ * payload layout as the COREDUMP_ARCH_HDR_ID block for the panicking thread,
+ * e.g. arm64_arch_block on ARM64), letting tooling show a correct backtrace
+ * for a thread that was actively running on another CPU at panic time,
+ * instead of falling back to its stale last-swapped-out saved context.
+ */
+struct coredump_cpu_snapshot_hdr_t {
+	/* COREDUMP_CPU_SNAPSHOT_HDR_ID */
+	char		id;
+
+	/* Header version */
+	uint16_t	hdr_version;
+
+	/* Number of bytes in the arch-specific payload that follows */
+	uint16_t	num_bytes;
+
+	/* CPU index (0..CONFIG_MP_MAX_NUM_CPUS-1) this snapshot came from */
+	uint32_t	cpu_id;
+
+	/* The k_thread that was .current on that CPU when it was frozen */
+	uintptr_t	thread_ptr;
+} __packed;
+
+/*
+ * Integrity trailer (CONFIG_DEBUG_COREDUMP_CRC).
+ *
+ * When enabled, this is emitted as the very last block of the coredump. It
+ * carries a CRC-32 (IEEE 802.3, as computed by crc32_ieee()) over every byte
+ * of the dump that precedes it - i.e. the main header and all arch / threads
+ * metadata / per-CPU snapshot / memory blocks, but not the trailer itself.
+ * Host tooling recomputes the CRC over the same range and compares, so a
+ * dump corrupted or truncated in transit (logging/UDP) or in storage (flash)
+ * can be detected before it is fed to GDB.
+ */
+struct coredump_crc_hdr_t {
+	/* COREDUMP_CRC_HDR_ID */
+	char		id;
+
+	/* Header version */
+	uint16_t	hdr_version;
+
+	/* CRC-32 (IEEE) of all preceding coredump bytes */
+	uint32_t	crc;
 } __packed;
 
 typedef void (*coredump_backend_start_t)(void);

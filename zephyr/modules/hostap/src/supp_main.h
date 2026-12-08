@@ -11,19 +11,16 @@
 #if !defined(CONFIG_EAP_TLS) && !defined(CONFIG_EAP_TTLS) && \
 	!defined(CONFIG_EAP_PEAP) && !defined(CONFIG_EAP_FAST) && \
 	!defined(CONFIG_EAP_SIM) && !defined(CONFIG_EAP_AKA) && \
-	!defined(CONFIG_EAP_MD5) && !defined(CONFIG_EAP_MSCHAPV2) && \
+	!defined(CONFIG_EAP_MSCHAPV2) && \
 	!defined(CONFIG_EAP_PSK) && !defined(CONFIG_EAP_PAX) && \
 	!defined(CONFIG_EAP_SAKE) && !defined(CONFIG_EAP_GPSK) && \
 	!defined(CONFIG_EAP_PWD) && !defined(CONFIG_EAP_EKE) && \
-	!defined(CONFIG_EAP_IKEV2) && !defined(CONFIG_EAP_GTC) && \
-	!defined(CONFIG_EAP_LEAP)
+	!defined(CONFIG_EAP_IKEV2) && !defined(CONFIG_EAP_GTC)
 #error "At least one of the following EAP methods need to be defined    \
 	CONFIG_EAP_TLS    \
 	CONFIG_EAP_TTLS   \
 	CONFIG_EAP_PEAP   \
-	CONFIG_EAP_MD5        \
 	CONFIG_EAP_MSCHAPV2    \
-	CONFIG_EAP_LEAP    \
 	CONFIG_EAP_PSK   \
 	CONFIG_EAP_PAX   \
 	CONFIG_EAP_SAKE   \
@@ -58,6 +55,8 @@ struct wpa_supplicant *zephyr_get_handle_by_ifname(const char *ifname);
 struct hapd_interfaces *zephyr_get_default_hapd_context(void);
 #endif
 
+struct iface_notify_done;
+
 struct wpa_supplicant_event_msg {
 #ifdef CONFIG_WIFI_NM_HOSTAPD_AP
 	int hostapd;
@@ -66,6 +65,17 @@ struct wpa_supplicant_event_msg {
 	void *ctx;
 	unsigned int event;
 	void *data;
+	/* Optional: signaled once this message has been dispatched, so a
+	 * caller can wait for completion without having to re-read any
+	 * state the dispatch may have freed (e.g. a removed wpa_s).
+	 * Heap-allocated and refcounted (see struct iface_notify_done in
+	 * supp_main.c): the sender and event_socket_handler() each hold a
+	 * reference and may run in either order, so whichever side is done
+	 * with it last is the one that frees it. Must not be stack-allocated
+	 * here, since a sender that times out waiting on it must not free
+	 * memory event_socket_handler() may still touch afterwards.
+	 */
+	struct iface_notify_done *done;
 };
 int zephyr_wifi_send_event(const struct wpa_supplicant_event_msg *msg);
 #endif /* __SUPP_MAIN_H_ */

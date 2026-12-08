@@ -1,11 +1,12 @@
 /*
- * Copyright (c) 2025 tinyVision.ai Inc.
- *
+ * SPDX-FileCopyrightText: Copyright tinyVision.ai Inc.
+ * SPDX-FileCopyrightText: Copyright 2025 NXP
+ * SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef ZEPHYR_DRIVERS_VIDEO_COMMON_H_
-#define ZEPHYR_DRIVERS_VIDEO_COMMON_H_
+#ifndef ZEPHYR_DRIVERS_VIDEO_COMMON_H
+#define ZEPHYR_DRIVERS_VIDEO_COMMON_H
 
 #include <stddef.h>
 
@@ -14,6 +15,111 @@
 #include <zephyr/kernel.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/types.h>
+
+/**
+ * @brief Video control and devices initialization
+ * @{
+ */
+
+/**
+ * @brief Register a new @ref video_device globally
+ *
+ * @param name Arbitrary name given to the video device
+ * @param device Pointer to the @ref device struct to initialize
+ * @param source Pointer to the @ref device struct of the source device if any or @c NULL
+ */
+#define VIDEO_DEVICE_DEFINE(name, device, source)                                                  \
+	static STRUCT_SECTION_ITERABLE(video_device, name) = {                                     \
+		.dev = device,                                                                     \
+		.src_dev = source,                                                                 \
+		.ctrls = SYS_DLIST_STATIC_INIT(&name.ctrls),                                       \
+	}
+
+/**
+ * @brief Register a video control with its device
+ *
+ * The driver fills the control fields before calling this function. @c id is mandatory, as well
+ * as the value @c range of integer controls, whose @c step defaults to 1. The @c type and
+ * @c flags of standard controls are derived from @c id. Private controls (from
+ * @c VIDEO_CID_PRIVATE_BASE) keep the @c type set by the driver, @ref VIDEO_CTRL_TYPE_INTEGER by
+ * default. The range of a boolean control is fixed to 0..1 and that of a menu control starts at
+ * 0 with a step of 1. A standard menu control gets its standard @c menu unless the driver sets
+ * one. A menu control whose @c max is left at 0 is sized from its NULL-terminated @c menu; one
+ * sized by the driver may have no @c menu, but a menu it has must cover @c max. An integer menu
+ * control requires @c int_menu and @c max.
+ *
+ * The control is linked in a list, so it must stay in memory for the lifetime of the device.
+ *
+ * @param ctrl Video control to register, with its fields set by the driver
+ * @param dev Device to which this control is associated
+ *
+ * @retval 0 on success
+ * @retval -EINVAL if a parameter or a mandatory field is invalid
+ * @retval -ERANGE if the value range is inconsistent with the control type
+ */
+int video_register_ctrl(struct video_ctrl *ctrl, const struct device *dev);
+
+/**
+ * @brief Register an array of video controls with their device
+ *
+ * Calls video_register_ctrl() on each control of the array.
+ *
+ * @param ctrls Array of video controls
+ * @param num Number of video controls to register
+ * @param dev Device to which these controls are associated
+ *
+ * @retval 0 on success
+ * @return Negative error code of the first failed registration
+ */
+int video_register_ctrls(struct video_ctrl *ctrls, size_t num, const struct device *dev);
+
+/**
+ * @brief Cluster related video controls together
+ *
+ * @param ctrls Pointer to the first video control
+ * @param sz Number of video controls to cluster together
+ *
+ * @retval 0 on success
+ * @return Negative error code on failure
+ */
+int video_cluster_ctrl(struct video_ctrl *ctrls, uint8_t sz);
+
+/**
+ * @brief Cluster related video controls together, first set as "auto" control
+ *
+ * @param ctrls Pointer to the first video control
+ * @param sz Number of video controls to cluster together
+ * @param manual_val Value of the first control that selects manual mode, for example 0 for
+ *                   a boolean auto control or @ref VIDEO_EXPOSURE_MANUAL for
+ *                   @ref VIDEO_CID_EXPOSURE_AUTO
+ * @param set_volatile Mark this cluster as volatile controls
+ *
+ * @retval 0 on success
+ * @return Negative error code on failure
+ */
+int video_auto_cluster_ctrl(struct video_ctrl *ctrls, uint8_t sz, int32_t manual_val,
+			    bool set_volatile);
+
+/**
+ * @}
+ */
+
+/**
+ * @defgroup video_cci Video Camera Control Interface (CCI) handling
+ *
+ * The Camera Control Interface (CCI) is an I2C communication scheme part of MIPI-CSI.
+ * It defines how register addresses and register values are packed into I2C messages.
+ *
+ * After the I2C device address, I2C messages payload contain:
+ *
+ * 1. The 8-bit or 16-bit of the address in big-endian, written to the device.
+ * 2. The 8-bit of the register data either read or written.
+ *
+ * To write to registers larger than 8-bit, multiple read/writes messages are issued.
+ * Endianness and segmentation of larger registers are defined on a per-sensor basis.
+ *
+ * @{
+ */
 
 /**
  * @brief Register for building tables supporting 8/16 bit address and 8/16/24/32 bit value sizes.
@@ -49,23 +155,6 @@ struct video_reg16 {
 	/** Value to write to this address */
 	uint8_t data;
 };
-
-/**
- * @defgroup video_cci Video Camera Control Interface (CCI) handling
- *
- * The Camera Control Interface (CCI) is an I2C communication scheme part of MIPI-CSI.
- * It defines how register addresses and register values are packed into I2C messages.
- *
- * After the I2C device address, I2C messages payload contain:
- *
- * 1. The 8-bit or 16-bit of the address in big-endian, written to the device.
- * 2. The 8-bit of the register data either read or written.
- *
- * To write to registers larger than 8-bit, multiple read/writes messages are issued.
- * Endianness and segmentation of larger registers are defined on a per-sensor basis.
- *
- * @{
- */
 
 /** @cond INTERNAL_HIDDEN */
 #define VIDEO_REG_ENDIANNESS_MASK		(uint32_t)(GENMASK(24, 24))
@@ -178,7 +267,7 @@ int video_modify_cci_reg(const struct i2c_dt_spec *i2c, uint32_t reg_addr, uint3
 			 uint32_t field_value);
 
 /**
- * @brief Read a Camera Control Interace register value from the specified address and size.
+ * @brief Read a Camera Control Interface register value from the specified address and size.
  *
  * The size of the register address and register data passed as flags in the high bits of
  * @p reg_addr in the unused bits of the address.
@@ -228,6 +317,65 @@ int video_write_cci_multiregs8(const struct i2c_dt_spec *i2c, const struct video
 int video_write_cci_multiregs16(const struct i2c_dt_spec *i2c, const struct video_reg16 *regs,
 				size_t num_regs);
 
-/** @} */
+/** Continuous block of register entries supporting 8-bit or 16-bit address encoded with
+ *  CCI size flags and variable length data
+ */
+struct video_block_reg {
+	/** Starting register address with CCI flags (e.g. VIDEO_REG_ADDR16_DATA8) */
+	uint32_t addr;
+	/** Number of contiguous registers / data bytes */
+	uint16_t num_regs;
+	/** Pointer to array of contiguous data bytes */
+	const uint8_t *data;
+};
 
-#endif /* ZEPHYR_DRIVERS_VIDEO_COMMON_H_ */
+/** Macro to initialize a struct video_block_reg element with generic address */
+#define VIDEO_BLOCK_REG(start_addr, ...)                                                           \
+	{                                                                                          \
+		.addr = (start_addr), .num_regs = sizeof((const uint8_t[]){__VA_ARGS__}),          \
+		.data = (const uint8_t[])                                                          \
+		{                                                                                  \
+			__VA_ARGS__                                                                \
+		}                                                                                  \
+	}
+
+/** Macro to initialize a struct video_block_reg element with 8-bit address */
+#define VIDEO_BLOCK_REG8(start_addr, ...)                                                          \
+	{                                                                                          \
+		.addr = (start_addr) | VIDEO_REG_ADDR8_DATA8,                                      \
+		.num_regs = sizeof((const uint8_t[]){__VA_ARGS__}), .data = (const uint8_t[])      \
+		{                                                                                  \
+			__VA_ARGS__                                                                \
+		}                                                                                  \
+	}
+
+/** Macro to initialize a struct video_block_reg element with 16-bit address */
+#define VIDEO_BLOCK_REG16(start_addr, ...)                                                         \
+	{                                                                                          \
+		.addr = (start_addr) | VIDEO_REG_ADDR16_DATA8,                                     \
+		.num_regs = sizeof((const uint8_t[]){__VA_ARGS__}), .data = (const uint8_t[])      \
+		{                                                                                  \
+			__VA_ARGS__                                                                \
+		}                                                                                  \
+	}
+
+/**
+ * @brief Write contiguous blocks starting at generic register addresses using zero-copy.
+ *
+ * The block addresses are the generic address encoding the address size information using the
+ * @ref VIDEO_REG_ADDR16_DATA8 and @ref VIDEO_REG_ADDR8_DATA8.
+ * The values in the block are 8-bit wide.
+ *
+ * @brief i2c Reference to the video device on an I2C bus.
+ * @brief blocks Array of address/values blocks with size structures to write to the device
+ * sequentially.
+ * @brief num_blocks Number of block entries in the table.
+ */
+int video_write_cci_multiblocks_reg(const struct i2c_dt_spec *i2c,
+				    const struct video_block_reg *blocks, size_t num_blocks);
+
+/**
+ * @}
+ */
+
+#endif /* ZEPHYR_DRIVERS_VIDEO_COMMON_H */

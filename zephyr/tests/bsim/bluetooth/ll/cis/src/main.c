@@ -17,7 +17,7 @@
 #include <zephyr/bluetooth/iso.h>
 #include <zephyr/bluetooth/hci.h>
 #include <zephyr/sys/util.h>
-#include <zephyr/sys_clock.h>
+#include <zephyr/sys/clock.h>
 
 #include "bs_types.h"
 #include "bs_tracing.h"
@@ -93,8 +93,8 @@ static bt_addr_le_t peer_addr;
 #define NAME_LEN 30
 
 #define BUF_ALLOC_TIMEOUT   (50) /* milliseconds */
-NET_BUF_POOL_FIXED_DEFINE(tx_pool, CONFIG_BT_ISO_TX_BUF_COUNT,
-			  BT_ISO_SDU_BUF_SIZE(CONFIG_BT_ISO_TX_MTU),
+#define SDU_SIZE            120U
+NET_BUF_POOL_FIXED_DEFINE(tx_pool, CONFIG_BT_ISO_TX_BUF_COUNT, BT_ISO_SDU_BUF_SIZE(SDU_SIZE),
 			  CONFIG_BT_CONN_TX_USER_DATA_SIZE, NULL);
 
 static bool data_cb(struct bt_data *data, void *user_data)
@@ -125,18 +125,16 @@ static const char *phy2str(uint8_t phy)
 static void scan_recv(const struct bt_le_scan_recv_info *info,
 		      struct net_buf_simple *buf)
 {
-	char le_addr[BT_ADDR_LE_STR_LEN];
 	char name[NAME_LEN];
 
 	(void)memset(name, 0, sizeof(name));
 
 	bt_data_parse(buf, data_cb, name);
 
-	bt_addr_le_to_str(info->addr, le_addr, sizeof(le_addr));
 	printk("[DEVICE]: %s, AD evt type %u, Tx Pwr: %i, RSSI %i %s "
 	       "C:%u S:%u D:%u SR:%u E:%u Prim: %s, Secn: %s, "
 	       "Interval: 0x%04x (%u ms), SID: %u\n",
-	       le_addr, info->adv_type, info->tx_power, info->rssi, name,
+	       bt_addr_le_str(info->addr), info->adv_type, info->tx_power, info->rssi, name,
 	       (info->adv_props & BT_GAP_ADV_PROP_CONNECTABLE) != 0,
 	       (info->adv_props & BT_GAP_ADV_PROP_SCANNABLE) != 0,
 	       (info->adv_props & BT_GAP_ADV_PROP_DIRECTED) != 0,
@@ -155,14 +153,10 @@ static struct bt_le_scan_cb scan_callbacks = {
 
 static void connected(struct bt_conn *conn, uint8_t err)
 {
-	char addr[BT_ADDR_LE_STR_LEN];
-
-	bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
-
 	if (err) {
 		struct bt_conn_info conn_info;
 
-		printk("Failed to connect to %s (%u)\n", addr, err);
+		printk("Failed to connect to %s (%u)\n", bt_conn_dst_str(conn), err);
 
 		err = bt_conn_get_info(conn, &conn_info);
 		if (err) {
@@ -170,7 +164,7 @@ static void connected(struct bt_conn *conn, uint8_t err)
 			return;
 		}
 
-		printk("%s: %s role %u\n", __func__, addr, conn_info.role);
+		printk("%s: %s role %u\n", __func__, bt_conn_dst_str(conn), conn_info.role);
 
 		if (conn_info.role == BT_CONN_ROLE_CENTRAL) {
 			bt_conn_unref(conn);
@@ -179,7 +173,7 @@ static void connected(struct bt_conn *conn, uint8_t err)
 		return;
 	}
 
-	printk("Connected: %s\n", addr);
+	printk("Connected: %s\n", bt_conn_dst_str(conn));
 
 	k_sem_give(&sem_peer_conn);
 }
@@ -187,12 +181,9 @@ static void connected(struct bt_conn *conn, uint8_t err)
 static void disconnected(struct bt_conn *conn, uint8_t reason)
 {
 	struct bt_conn_info conn_info;
-	char addr[BT_ADDR_LE_STR_LEN];
 	int err;
 
-	bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
-
-	printk("Disconnected: %s (reason 0x%02x)\n", addr, reason);
+	printk("Disconnected: %s (reason 0x%02x)\n", bt_conn_dst_str(conn), reason);
 
 	err = bt_conn_get_info(conn, &conn_info);
 	if (err) {
@@ -200,7 +191,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 		return;
 	}
 
-	printk("%s: %s role %u\n", __func__, addr, conn_info.role);
+	printk("%s: %s role %u\n", __func__, bt_conn_dst_str(conn), conn_info.role);
 
 	if (conn_info.role == BT_CONN_ROLE_CENTRAL) {
 		bt_conn_unref(conn);
@@ -216,15 +207,12 @@ BT_CONN_CB_DEFINE(conn_callbacks) = {
 
 static void disconnect(struct bt_conn *conn, void *data)
 {
-	char addr[BT_ADDR_LE_STR_LEN];
 	int err;
 
-	bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
-
-	printk("Disconnecting %s...\n", addr);
+	printk("Disconnecting %s...\n", bt_conn_dst_str(conn));
 	err = bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 	if (err) {
-		FAIL("Failed disconnection %s.\n", addr);
+		FAIL("Failed disconnection %s.\n", bt_conn_dst_str(conn));
 		return;
 	}
 	printk("success.\n");
@@ -406,7 +394,7 @@ static void test_cis_central(void)
 	printk("success.\n");
 
 	for (int i = 0; i < CONFIG_BT_ISO_MAX_CHAN; i++) {
-		iso_tx[i].sdu = CONFIG_BT_ISO_TX_MTU;
+		iso_tx[i].sdu = SDU_SIZE;
 		iso_tx[i].phy = BT_GAP_LE_PHY_2M;
 		if (IS_ENABLED(CONFIG_TEST_FT_SKIP_SUBEVENTS)) {
 			iso_tx[i].rtn = 2U;
@@ -437,9 +425,6 @@ static void test_cis_central(void)
 
 		iso_chan[i].ops = &iso_ops;
 		iso_chan[i].qos = &iso_qos[i];
-#if defined(CONFIG_BT_SMP)
-		iso_chan[i].required_sec_level = BT_SECURITY_L2,
-#endif /* CONFIG_BT_SMP */
 
 		channels[i] = &iso_chan[i];
 	}
@@ -567,7 +552,9 @@ static void test_cis_central(void)
 		for (uint16_t seq_num = 0U; seq_num < SEQ_NUM_MAX; seq_num++) {
 
 			for (int chan = 0; chan < CONFIG_BT_ISO_MAX_CHAN; chan++) {
-				uint8_t iso_data[CONFIG_BT_ISO_TX_MTU] = { 0, };
+				uint8_t iso_data[SDU_SIZE] = {
+					0,
+				};
 				struct net_buf *buf;
 				int ret;
 
@@ -684,9 +671,6 @@ static int iso_accept(const struct bt_iso_accept_info *info,
 }
 
 static struct bt_iso_server iso_server = {
-#if defined(CONFIG_BT_SMP)
-	.sec_level = BT_SECURITY_L1,
-#endif /* CONFIG_BT_SMP */
 	.accept = iso_accept,
 };
 
@@ -704,7 +688,7 @@ static void test_cis_peripheral(void)
 	printk("success.\n");
 
 	for (int i = 0; i < CONFIG_BT_ISO_MAX_CHAN; i++) {
-		iso_tx_p[i].sdu = CONFIG_BT_ISO_TX_MTU;
+		iso_tx_p[i].sdu = SDU_SIZE;
 		iso_tx_p[i].phy = BT_GAP_LE_PHY_2M;
 		if (IS_ENABLED(CONFIG_TEST_FT_SKIP_SUBEVENTS)) {
 			iso_tx_p[i].rtn = 2U;
@@ -793,7 +777,9 @@ static void test_cis_peripheral(void)
 	if (IS_ENABLED(CONFIG_TEST_FT_CEN_SKIP_SUBEVENTS)) {
 		for (uint16_t seq_num = 0U; seq_num < SEQ_NUM_MAX; seq_num++) {
 			for (int chan = 0; chan < CONFIG_BT_ISO_MAX_CHAN; chan++) {
-				uint8_t iso_data[CONFIG_BT_ISO_TX_MTU] = { 0, };
+				uint8_t iso_data[SDU_SIZE] = {
+					0,
+				};
 				struct net_buf *buf;
 				int ret;
 

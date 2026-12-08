@@ -338,7 +338,7 @@ static void eth_enc28j60_gpio_callback(const struct device *dev,
 
 static int eth_enc28j60_init_buffers(const struct device *dev)
 {
-	uint8_t data_estat;
+	uint8_t data_estat = 0U;
 	const struct eth_enc28j60_config *config = dev->config;
 
 	/* Reception buffers initialization */
@@ -376,19 +376,26 @@ static int eth_enc28j60_init_buffers(const struct device *dev)
 	eth_enc28j60_write_reg(dev, ENC28J60_REG_ERXFCON,
 			       config->hw_rx_filter);
 
-	/* Waiting for OST */
+	/* After a System Reset command CLKRDY is not cleared (errata
+	 * DS80349C, issue 2), so this loop does not wait for the
+	 * oscillator. It is kept as a check that the chip answers on
+	 * the SPI bus, as in the reset sequence of errata issue 19.
+	 * CLKRDY must be set and the unimplemented bit 3 must be clear. A
+	 * chip that reads 0x00 or 0xFF makes the loop time out.
+	 */
 	/* 32 bits for this timer should be fine, rollover not an issue with initialisation */
 	uint32_t start_wait = (uint32_t) k_uptime_get();
 	do {
 		/* If the CLK isn't ready don't wait forever */
 		if ((k_uptime_get_32() - start_wait) > CONFIG_ETH_ENC28J60_CLKRDY_INIT_WAIT_MS) {
-			LOG_ERR("OST wait timed out");
+			LOG_ERR("%s: ESTAT check timed out (0x%02x)", dev->name, data_estat);
 			return -ETIMEDOUT;
 		}
 		/* wait 10.24 useconds */
 		k_busy_wait(D10D24S);
 		eth_enc28j60_read_reg(dev, ENC28J60_REG_ESTAT, &data_estat);
-	} while (!(data_estat & ENC28J60_BIT_ESTAT_CLKRDY));
+	} while (!(data_estat & ENC28J60_BIT_ESTAT_CLKRDY) ||
+		 (data_estat & ENC28J60_BIT_ESTAT_UNIMPL3));
 
 	return 0;
 }
@@ -465,6 +472,8 @@ static struct net_if *get_iface(struct eth_enc28j60_runtime *ctx)
 
 static int eth_enc28j60_tx(const struct device *dev, struct net_pkt *pkt)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_enc28j60_runtime *context = dev->data;
 	uint16_t tx_bufaddr = ENC28J60_TXSTART;
 	uint16_t len = net_pkt_get_len(pkt);
@@ -603,11 +612,9 @@ static void enc28j60_read_packet(const struct device *dev, uint16_t frm_len)
 		eth_enc28j60_read_mem(dev, dummy, 1);
 	}
 
-	net_pkt_set_iface(pkt, context->iface);
-
 	/* Feed buffer frame to IP stack */
 	LOG_DBG("%s: Received packet of length %u", dev->name, lengthfr);
-	if (net_recv_data(net_pkt_iface(pkt), pkt) < 0) {
+	if (net_recv_data(context->iface, pkt) < 0) {
 		net_pkt_unref(pkt);
 	}
 }
@@ -662,6 +669,10 @@ static int eth_enc28j60_rx(const struct device *dev)
 		/* Get the frame length from the rx status vector,
 		 * minus CRC size at the end which is always present
 		 */
+		if (sys_get_le16(info) <= 4U) {
+			LOG_ERR("Invalid enc28j60 frame length %u", sys_get_le16(info));
+			break;
+		}
 		frm_len = sys_get_le16(info) - 4;
 
 		enc28j60_read_packet(dev, frm_len);
@@ -698,6 +709,9 @@ static void eth_enc28j60_rx_thread(void *p1, void *p2, void *p3)
 	ARG_UNUSED(p3);
 
 	const struct device *dev = p1;
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_enc28j60_runtime *context = dev->data;
 	uint8_t int_stat;
 
@@ -716,23 +730,8 @@ static void eth_enc28j60_rx_thread(void *p1, void *p2, void *p3)
 			/* Clear link change interrupt flag by PHIR reg read */
 			eth_enc28j60_read_phy(dev, ENC28J60_PHY_PHIR, &phir);
 			eth_enc28j60_read_phy(dev, ENC28J60_PHY_PHSTAT2, &phstat2);
-			if (phstat2 & ENC28J60_BIT_PHSTAT2_LSTAT) {
-				LOG_INF("%s: Link up", dev->name);
-				/* We may have been interrupted before L2 init complete
-				 * If so flag that the carrier should be set on in init
-				 */
-				if (context->iface_initialized) {
-					net_eth_carrier_on(context->iface);
-				} else {
-					context->iface_carrier_on_init = true;
-				}
-			} else {
-				LOG_INF("%s: Link down", dev->name);
-
-				if (context->iface_initialized) {
-					net_eth_carrier_off(context->iface);
-				}
-			}
+			net_eth_carrier_set(context->iface,
+					    (phstat2 & ENC28J60_BIT_PHSTAT2_LSTAT) != 0);
 		}
 
 		/* We cannot rely on the PKTIF flag because of errata 6. Call
@@ -745,7 +744,8 @@ static void eth_enc28j60_rx_thread(void *p1, void *p2, void *p3)
 	}
 }
 
-static enum ethernet_hw_caps eth_enc28j60_get_capabilities(const struct device *dev)
+static enum ethernet_hw_caps eth_enc28j60_get_capabilities(const struct device *dev,
+							   struct net_if *iface __unused)
 {
 	ARG_UNUSED(dev);
 
@@ -757,9 +757,12 @@ static enum ethernet_hw_caps eth_enc28j60_get_capabilities(const struct device *
 }
 
 static int eth_enc28j60_set_config(const struct device *dev,
+				   struct net_if *iface __unused,
 				   enum ethernet_config_type type,
 				   const struct ethernet_config *config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_enc28j60_runtime *context = dev->data;
 
 	/* Compile time check that the memcpy below won't overflow */
@@ -770,12 +773,6 @@ static int eth_enc28j60_set_config(const struct device *dev,
 		memcpy(context->mac_address, config->mac_address.addr,
 		       sizeof(config->mac_address.addr));
 		eth_enc28j60_init_mac(dev);
-
-		if (context->iface != NULL) {
-			net_if_set_link_addr(context->iface, context->mac_address,
-					     sizeof(context->mac_address),
-					     NET_LINK_ETHERNET);
-		}
 
 		LOG_INF("Set cfg - MAC %02x:%02x:%02x:%02x:%02x:%02x",
 			context->mac_address[0], context->mac_address[1],
@@ -792,28 +789,31 @@ static int eth_enc28j60_set_config(const struct device *dev,
 static void eth_enc28j60_iface_init(struct net_if *iface)
 {
 	const struct device *dev = net_if_get_device(iface);
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_enc28j60_runtime *context = dev->data;
 
 	net_if_set_link_addr(iface, context->mac_address,
 			     sizeof(context->mac_address),
 			     NET_LINK_ETHERNET);
 
-	if (context->iface == NULL) {
-		context->iface = iface;
-	}
+	context->iface = iface;
 
 	ethernet_init(iface);
 
-	/* The device may have already interrupted us to flag link UP */
-	if (context->iface_carrier_on_init) {
-		net_if_carrier_on(iface);
-	} else {
-		net_if_carrier_off(iface);
-	}
-	context->iface_initialized = true;
+	net_if_carrier_off(iface);
+
+	/* Start interruption-poll thread */
+	k_thread_create(&context->thread, context->thread_stack,
+			CONFIG_ETH_ENC28J60_RX_THREAD_STACK_SIZE,
+			eth_enc28j60_rx_thread,
+			(void *)dev, NULL, NULL,
+			K_PRIO_COOP(CONFIG_ETH_ENC28J60_RX_THREAD_PRIO),
+			0, K_NO_WAIT);
 }
 
-static const struct ethernet_api api_funcs = {
+static DEVICE_API(ethernet, api_funcs) = {
 	.iface_api.init		= eth_enc28j60_iface_init,
 	.set_config		= eth_enc28j60_set_config,
 	.get_capabilities	= eth_enc28j60_get_capabilities,
@@ -822,6 +822,8 @@ static const struct ethernet_api api_funcs = {
 
 static int eth_enc28j60_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_enc28j60_config *config = dev->config;
 	struct eth_enc28j60_runtime *context = dev->data;
 
@@ -857,8 +859,10 @@ static int eth_enc28j60_init(const struct device *dev)
 		return -EIO;
 	}
 
-	/* Errata B7/1 */
-	k_busy_wait(D10D24S);
+	/* Errata DS80349C, issue 2. After a System Reset command CLKRDY
+	 * is not cleared and can not be polled. Wait at least 1 ms.
+	 */
+	k_msleep(1);
 
 	/* Apply a random MAC address if requested in DT */
 	if (config->random_mac) {
@@ -890,14 +894,6 @@ static int eth_enc28j60_init(const struct device *dev)
 	/* Enable Reception */
 	eth_enc28j60_set_eth_reg(dev, ENC28J60_REG_ECON1,
 				 ENC28J60_BIT_ECON1_RXEN);
-
-	/* Start interruption-poll thread */
-	k_thread_create(&context->thread, context->thread_stack,
-			CONFIG_ETH_ENC28J60_RX_THREAD_STACK_SIZE,
-			eth_enc28j60_rx_thread,
-			(void *)dev, NULL, NULL,
-			K_PRIO_COOP(CONFIG_ETH_ENC28J60_RX_THREAD_PRIO),
-			0, K_NO_WAIT);
 
 	LOG_INF("%s: Initialized", dev->name);
 

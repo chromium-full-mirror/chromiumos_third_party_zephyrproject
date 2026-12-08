@@ -29,11 +29,16 @@ static void ws_server_cb(struct net_socket_service_event *evt);
 NET_SOCKET_SERVICE_SYNC_DEFINE_STATIC(websocket_server, ws_server_cb,
 				      SHELL_WEBSOCKET_SERVICE_COUNT);
 
-static void ws_end_client_connection(struct shell_websocket *ws)
+/* The send work handler must not wait for itself, so it passes in_send_work
+ * and only prevents further submissions.
+ */
+static void ws_end_client_connection(struct shell_websocket *ws, bool in_send_work)
 {
 	int ret;
 
 	LOG_DBG("Closing connection to #%d", ws->fds[0].fd);
+
+	k_mutex_lock(&ws->socket_lock, K_FOREVER);
 
 	if (IS_ENABLED(CONFIG_LOG_BACKEND_WS)) {
 		(void)log_backend_ws_unregister(ws->fds[0].fd);
@@ -44,13 +49,21 @@ static void ws_end_client_connection(struct shell_websocket *ws)
 	ws->fds[0].fd = -1;
 	ws->output_lock = false;
 
-	k_work_cancel_delayable_sync(&ws->send_work, &ws->work_sync);
+	if (in_send_work) {
+		(void)k_work_cancel_delayable(&ws->send_work);
+	} else {
+		struct k_work_sync sync;
+
+		(void)k_work_cancel_delayable_sync(&ws->send_work, &sync);
+	}
 
 	ret = net_socket_service_register(&websocket_server, ws->fds,
 					  ARRAY_SIZE(ws->fds), NULL);
 	if (ret < 0) {
 		LOG_ERR("Failed to re-register socket service (%d)", ret);
 	}
+
+	k_mutex_unlock(&ws->socket_lock);
 }
 
 static int ws_send(struct shell_websocket *ws, bool block)
@@ -82,7 +95,8 @@ static int ws_send(struct shell_websocket *ws, bool block)
 		if (ret < 0) {
 			ret = -errno;
 			LOG_ERR("Failed to send %d, shutting down", -ret);
-			ws_end_client_connection(ws);
+			/* Only the send work handler sends without blocking. */
+			ws_end_client_connection(ws, !block);
 			return ret;
 		}
 
@@ -102,10 +116,13 @@ static void ws_send_prematurely(struct k_work *work)
 	struct shell_websocket *ws = CONTAINER_OF(dwork,
 						  struct shell_websocket,
 						  send_work);
-	int ret;
+	int ret = -EAGAIN;
 
 	/* Use non-blocking send to prevent system workqueue blocking. */
-	ret = ws_send(ws, false);
+	if (k_mutex_lock(&ws->socket_lock, K_NO_WAIT) == 0) {
+		ret = ws_send(ws, false);
+		k_mutex_unlock(&ws->socket_lock);
+	}
 	if (ret == -EAGAIN) {
 		/* Not all data was sent, reschedule the work. */
 		k_work_reschedule(&ws->send_work, K_MSEC(WEBSOCKET_TIMEOUT));
@@ -150,7 +167,7 @@ static void ws_recv(struct shell_websocket *ws, struct zsock_pollfd *pollfd)
 
 error:
 	k_mutex_unlock(&ws->rx_lock);
-	ws_end_client_connection(ws);
+	ws_end_client_connection(ws, false);
 }
 
 static void ws_server_cb(struct net_socket_service_event *evt)
@@ -168,7 +185,8 @@ static void ws_server_cb(struct net_socket_service_event *evt)
 		LOG_ERR("Websocket socket %d error (%d)", evt->event.fd, sock_error);
 
 		if (evt->event.fd == ws->fds[0].fd) {
-			return ws_end_client_connection(ws);
+			ws_end_client_connection(ws, false);
+			return;
 		}
 
 		return;
@@ -179,7 +197,8 @@ static void ws_server_cb(struct net_socket_service_event *evt)
 	}
 
 	if (evt->event.fd == ws->fds[0].fd) {
-		return ws_recv(ws, &ws->fds[0]);
+		ws_recv(ws, &ws->fds[0]);
+		return;
 	}
 }
 
@@ -196,7 +215,7 @@ static int shell_ws_init(struct shell_websocket *ctx, int ws_socket)
 		/* There is already a websocket connection to this shell,
 		 * kick the previous connection out.
 		 */
-		ws_end_client_connection(ctx);
+		ws_end_client_connection(ctx, false);
 	}
 
 	ctx->fds[0].fd = ws_socket;
@@ -244,6 +263,7 @@ static int init(const struct shell_transport *transport,
 
 	k_work_init_delayable(&ws->send_work, ws_send_prematurely);
 	k_mutex_init(&ws->rx_lock);
+	k_mutex_init(&ws->socket_lock);
 
 	return 0;
 }
@@ -268,6 +288,7 @@ static int sh_write(const struct shell_transport *transport,
 {
 	struct shell_websocket_line_buf *lb;
 	struct shell_websocket *ws;
+	struct k_work_sync sync;
 	uint32_t timeout;
 	bool was_running;
 	size_t copy_len;
@@ -275,18 +296,13 @@ static int sh_write(const struct shell_transport *transport,
 
 	ws = (struct shell_websocket *)transport->ctx;
 
-	if (ws->fds[0].fd < 0 || ws->output_lock) {
-		*cnt = length;
-		return 0;
-	}
-
 	*cnt = 0;
 	lb = &ws->line_out;
 
 	/* Stop the transmission timer, so it does not interrupt the operation.
 	 */
 	timeout = k_ticks_to_ms_ceil32(k_work_delayable_remaining_get(&ws->send_work));
-	was_running = k_work_cancel_delayable_sync(&ws->send_work, &ws->work_sync);
+	was_running = k_work_cancel_delayable_sync(&ws->send_work, &sync);
 
 	do {
 		if (lb->len + length - *cnt > WEBSOCKET_LINE_SIZE) {
@@ -302,9 +318,19 @@ static int sh_write(const struct shell_transport *transport,
 		 * is recognized.
 		 */
 		if (lb->buf[lb->len - 1] == '\n' || lb->len == WEBSOCKET_LINE_SIZE) {
+			k_mutex_lock(&ws->socket_lock, K_FOREVER);
+			if (ws->fds[0].fd < 0 || ws->output_lock) {
+				*cnt = length;
+				k_mutex_unlock(&ws->socket_lock);
+				return 0;
+			}
 			ret = ws_send(ws, true);
+			k_mutex_unlock(&ws->socket_lock);
 			if (ret != 0) {
 				*cnt = length;
+				if (ret == -ENOTCONN || ret == -ECONNRESET || ret == -EPIPE) {
+					return 0;
+				}
 				return ret;
 			}
 		}

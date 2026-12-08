@@ -1,7 +1,7 @@
 /*
  * Copyright (c) 2019, Linaro Limited
- * Copyright (c) 2024-2025, tinyVision.ai Inc.
- *
+ * SPDX-FileCopyrightText: Copyright tinyVision.ai Inc.
+ * SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -10,216 +10,273 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/i2c.h>
 #include <zephyr/drivers/video.h>
-#include <zephyr/drivers/video-controls.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/util.h>
+#include <zephyr/video/video.h>
 
 #include "video_common.h"
 
 LOG_MODULE_REGISTER(video_common, CONFIG_VIDEO_LOG_LEVEL);
 
-#if defined(CONFIG_VIDEO_BUFFER_USE_SHARED_MULTI_HEAP)
-#include <zephyr/multi_heap/shared_multi_heap.h>
-
-#define VIDEO_COMMON_HEAP_ALLOC(align, size, timeout)                                              \
-	shared_multi_heap_aligned_alloc(CONFIG_VIDEO_BUFFER_SMH_ATTRIBUTE, align, size)
-#define VIDEO_COMMON_FREE(block) shared_multi_heap_free(block)
-#else
-
-#if !defined(CONFIG_VIDEO_BUFFER_POOL_ZEPHYR_REGION)
-#define VIDEO_BUFFER_POOL_REGION_NAME __noinit_named(kheap_buf_video_buffer_pool)
-#else
-#define VIDEO_BUFFER_POOL_REGION_NAME Z_GENERIC_SECTION(CONFIG_VIDEO_BUFFER_POOL_ZEPHYR_REGION_NAME)
-#endif
-
-/*
- * The k_heap is manually initialized instead of using directly Z_HEAP_DEFINE_IN_SECT
- * since the section might not be yet accessible from the beginning, making it impossible
- * to initialize it if done via Z_HEAP_DEFINE_IN_SECT
- */
-static char VIDEO_BUFFER_POOL_REGION_NAME __aligned(8)
-	video_buffer_pool_mem[MAX(CONFIG_VIDEO_BUFFER_POOL_HEAP_SIZE, Z_HEAP_MIN_SIZE)];
-static struct k_heap video_buffer_pool;
-static bool video_buffer_pool_initialized;
-
-static void *video_buffer_k_heap_aligned_alloc(size_t align, size_t bytes, k_timeout_t timeout)
+struct video_device *video_find_vdev(const struct device *dev)
 {
-	if (!video_buffer_pool_initialized) {
-		k_heap_init(&video_buffer_pool, video_buffer_pool_mem,
-			    MAX(CONFIG_VIDEO_BUFFER_POOL_HEAP_SIZE, Z_HEAP_MIN_SIZE));
-		video_buffer_pool_initialized = true;
-	}
-
-	return k_heap_aligned_alloc(&video_buffer_pool, align, bytes, timeout);
-}
-
-#define VIDEO_COMMON_HEAP_ALLOC(align, size, timeout)                                              \
-	video_buffer_k_heap_aligned_alloc(align, size, timeout)
-#define VIDEO_COMMON_FREE(block) k_heap_free(&video_buffer_pool, block)
-#endif
-
-static struct video_buffer video_buf[CONFIG_VIDEO_BUFFER_POOL_NUM_MAX];
-
-struct mem_block {
-	void *data;
-};
-
-static struct mem_block video_block[CONFIG_VIDEO_BUFFER_POOL_NUM_MAX];
-
-struct video_buffer *video_buffer_aligned_alloc(size_t size, size_t align, k_timeout_t timeout)
-{
-	struct video_buffer *vbuf = NULL;
-	struct mem_block *block;
-	int i;
-
-	/* find available video buffer */
-	for (i = 0; i < ARRAY_SIZE(video_buf); i++) {
-		if (video_buf[i].buffer == NULL) {
-			vbuf = &video_buf[i];
-			block = &video_block[i];
-			break;
-		}
-	}
-
-	if (vbuf == NULL) {
+	if (!dev) {
 		return NULL;
 	}
 
-	/* Alloc buffer memory */
-	block->data = VIDEO_COMMON_HEAP_ALLOC(align, size, timeout);
-	if (block->data == NULL) {
-		return NULL;
-	}
-
-	vbuf->buffer = block->data;
-	vbuf->size = size;
-	vbuf->bytesused = 0;
-
-	return vbuf;
-}
-
-struct video_buffer *video_buffer_alloc(size_t size, k_timeout_t timeout)
-{
-	return video_buffer_aligned_alloc(size, sizeof(void *), timeout);
-}
-
-void video_buffer_release(struct video_buffer *vbuf)
-{
-	struct mem_block *block = NULL;
-	int i;
-
-	__ASSERT_NO_MSG(vbuf != NULL);
-
-	/* vbuf to block */
-	for (i = 0; i < ARRAY_SIZE(video_block); i++) {
-		if (video_block[i].data == vbuf->buffer) {
-			block = &video_block[i];
-			break;
+	STRUCT_SECTION_FOREACH(video_device, vdev) {
+		if (vdev->dev == dev) {
+			return vdev;
 		}
 	}
 
-	vbuf->buffer = NULL;
-	if (block) {
-		VIDEO_COMMON_FREE(block->data);
+	return NULL;
+}
+
+static const char *const *video_get_std_menu_ctrl(uint32_t id)
+{
+	static char const *const power_line_frequency[] = {
+		"Disabled", "50 Hz", "60 Hz", "Auto", NULL,
+	};
+	static char const *const exposure_auto[] = {
+		"Auto Mode", "Manual Mode", "Shutter Priority Mode", "Aperture Priority Mode", NULL,
+	};
+	static char const *const colorfx[] = {
+		"None", "Black & White", "Sepia", "Negative", "Emboss", "Sketch", "Sky Blue",
+		"Grass Green", "Skin Whiten", "Vivid", "Aqua", "Art Freeze", "Silhouette",
+		"Solarization", "Antique", "Set Cb/Cr", NULL,
+	};
+	static char const *const camera_orientation[] = {
+		"Front", "Back", "External", NULL,
+	};
+
+	switch (id) {
+	/* User control menus */
+	case VIDEO_CID_POWER_LINE_FREQUENCY:
+		return power_line_frequency;
+
+	/* Camera control menus */
+	case VIDEO_CID_EXPOSURE_AUTO:
+		return exposure_auto;
+	case VIDEO_CID_COLORFX:
+		return colorfx;
+	case VIDEO_CID_CAMERA_ORIENTATION:
+		return camera_orientation;
+	default:
+		return NULL;
 	}
 }
 
-int video_format_caps_index(const struct video_format_cap *fmts, const struct video_format *fmt,
-			    size_t *idx)
+static inline int check_range(enum video_ctrl_type type, struct video_ctrl_range range)
 {
-	__ASSERT_NO_MSG(fmts != NULL);
-	__ASSERT_NO_MSG(fmt != NULL);
-	__ASSERT_NO_MSG(idx != NULL);
+	switch (type) {
+	case VIDEO_CTRL_TYPE_BOOLEAN:
+		if (range.step != 1 || range.max > 1 || range.min < 0 ||
+		    !IN_RANGE(range.def, range.min, range.max)) {
+			return -ERANGE;
+		}
+		return 0;
+	case VIDEO_CTRL_TYPE_INTEGER:
+		if (range.min > range.max || !IN_RANGE(range.def, range.min, range.max)) {
+			return -ERANGE;
+		}
+		return 0;
+	case VIDEO_CTRL_TYPE_INTEGER64:
+		if (range.min64 > range.max64 || !IN_RANGE(range.def64, range.min64, range.max64)) {
+			return -ERANGE;
+		}
+		return 0;
+	case VIDEO_CTRL_TYPE_MENU:
+	case VIDEO_CTRL_TYPE_INTEGER_MENU:
+		if (!IN_RANGE(range.min, 0, range.max) ||
+		    !IN_RANGE(range.def, range.min, range.max)) {
+			return -ERANGE;
+		}
+		return 0;
+	default:
+		return 0;
+	}
+}
 
-	for (int i = 0; fmts[i].pixelformat != 0; i++) {
-		if (fmts[i].pixelformat == fmt->pixelformat &&
-		    IN_RANGE(fmt->width, fmts[i].width_min, fmts[i].width_max) &&
-		    IN_RANGE(fmt->height, fmts[i].height_min, fmts[i].height_max)) {
-			*idx = i;
+/* Standard controls have a fixed type and flags, private controls keep what the driver set */
+static inline void set_type_flag(struct video_ctrl *ctrl)
+{
+	switch (ctrl->id) {
+	case VIDEO_CID_AUTO_WHITE_BALANCE:
+	case VIDEO_CID_AUTOGAIN:
+	case VIDEO_CID_HFLIP:
+	case VIDEO_CID_VFLIP:
+	case VIDEO_CID_HUE_AUTO:
+	case VIDEO_CID_AUTOBRIGHTNESS:
+	case VIDEO_CID_EXPOSURE_AUTO_PRIORITY:
+	case VIDEO_CID_FOCUS_AUTO:
+	case VIDEO_CID_WIDE_DYNAMIC_RANGE:
+		ctrl->type = VIDEO_CTRL_TYPE_BOOLEAN;
+		break;
+	case VIDEO_CID_POWER_LINE_FREQUENCY:
+	case VIDEO_CID_EXPOSURE_AUTO:
+	case VIDEO_CID_COLORFX:
+	case VIDEO_CID_TEST_PATTERN:
+	case VIDEO_CID_CAMERA_ORIENTATION:
+		ctrl->type = VIDEO_CTRL_TYPE_MENU;
+		break;
+	case VIDEO_CID_PIXEL_RATE:
+		ctrl->type = VIDEO_CTRL_TYPE_INTEGER64;
+		ctrl->flags |= VIDEO_CTRL_FLAG_READ_ONLY;
+		break;
+	case VIDEO_CID_LINK_FREQ:
+		ctrl->type = VIDEO_CTRL_TYPE_INTEGER_MENU;
+		break;
+	case VIDEO_CID_PAN_RELATIVE:
+	case VIDEO_CID_TILT_RELATIVE:
+	case VIDEO_CID_FOCUS_RELATIVE:
+	case VIDEO_CID_IRIS_RELATIVE:
+	case VIDEO_CID_ZOOM_RELATIVE:
+		/* A relative move is an action, repeating it with the same value makes sense */
+		ctrl->type = VIDEO_CTRL_TYPE_INTEGER;
+		ctrl->flags |= VIDEO_CTRL_FLAG_WRITE_ONLY | VIDEO_CTRL_FLAG_EXECUTE_ON_WRITE;
+		break;
+	default:
+		if (ctrl->id < VIDEO_CID_PRIVATE_BASE || ctrl->type == 0) {
+			ctrl->type = VIDEO_CTRL_TYPE_INTEGER;
+		}
+		break;
+	}
+
+	if (ctrl->type == VIDEO_CTRL_TYPE_BUTTON) {
+		ctrl->flags |= VIDEO_CTRL_FLAG_WRITE_ONLY | VIDEO_CTRL_FLAG_EXECUTE_ON_WRITE;
+	}
+}
+
+/* The index range of a menu is fixed, its entries come from the driver or the standard menus */
+static int set_menu(struct video_ctrl *ctrl)
+{
+	ctrl->range.min = 0;
+	ctrl->range.step = 1;
+
+	if (ctrl->type == VIDEO_CTRL_TYPE_INTEGER_MENU) {
+		return ctrl->int_menu == NULL ? -EINVAL : 0;
+	}
+
+	/* Standard controls get their standard menu unless the driver provides one */
+	if (ctrl->menu == NULL) {
+		ctrl->menu = video_get_std_menu_ctrl(ctrl->id);
+	}
+
+	/* A menu sized by the driver may stay unnamed, but its names must cover the size */
+	if (ctrl->range.max != 0) {
+		for (int32_t i = 0; ctrl->menu != NULL && i <= ctrl->range.max; i++) {
+			if (ctrl->menu[i] == NULL) {
+				return -ERANGE;
+			}
+		}
+		return 0;
+	}
+
+	/* Otherwise the entries give the size */
+	if (ctrl->menu == NULL || ctrl->menu[0] == NULL) {
+		return -EINVAL;
+	}
+
+	while (ctrl->menu[ctrl->range.max + 1] != NULL) {
+		ctrl->range.max++;
+	}
+
+	return 0;
+}
+
+int video_register_ctrl(struct video_ctrl *ctrl, const struct device *dev)
+{
+	int ret;
+	struct video_ctrl *vc;
+	struct video_device *vdev;
+
+	if (ctrl == NULL || dev == NULL || ctrl->id < VIDEO_CID_BASE) {
+		return -EINVAL;
+	}
+
+	vdev = video_find_vdev(dev);
+	if (vdev == NULL) {
+		return -EINVAL;
+	}
+
+	set_type_flag(ctrl);
+
+	switch (ctrl->type) {
+	case VIDEO_CTRL_TYPE_INTEGER:
+		/* A zero step is invalid, so an unset step means 1 */
+		if (ctrl->range.step == 0) {
+			ctrl->range.step = 1;
+		}
+		break;
+	case VIDEO_CTRL_TYPE_INTEGER64:
+		if (ctrl->range.step64 == 0) {
+			ctrl->range.step64 = 1;
+		}
+		break;
+	case VIDEO_CTRL_TYPE_BOOLEAN:
+		ctrl->range.min = 0;
+		ctrl->range.max = 1;
+		ctrl->range.step = 1;
+		break;
+	case VIDEO_CTRL_TYPE_BUTTON:
+		ctrl->range = (struct video_ctrl_range){0};
+		break;
+	case VIDEO_CTRL_TYPE_MENU:
+	case VIDEO_CTRL_TYPE_INTEGER_MENU:
+		ret = set_menu(ctrl);
+		if (ret < 0) {
+			return ret;
+		}
+		break;
+	default:
+		break;
+	}
+
+	ret = check_range(ctrl->type, ctrl->range);
+	if (ret < 0) {
+		return ret;
+	}
+
+	ctrl->vdev = vdev;
+
+	if (ctrl->type == VIDEO_CTRL_TYPE_INTEGER64) {
+		ctrl->val64 = ctrl->range.def64;
+	} else {
+		ctrl->val = ctrl->range.def;
+	}
+
+	/* Insert in an ascending order of ctrl's id */
+	SYS_DLIST_FOR_EACH_CONTAINER(&vdev->ctrls, vc, node) {
+		if (vc->id > ctrl->id) {
+			sys_dlist_insert(&vc->node, &ctrl->node);
 			return 0;
 		}
 	}
-	return -ENOENT;
+
+	sys_dlist_append(&vdev->ctrls, &ctrl->node);
+
+	return 0;
 }
 
-void video_closest_frmival_stepwise(const struct video_frmival_stepwise *stepwise,
-				    const struct video_frmival *desired,
-				    struct video_frmival *match)
+int video_register_ctrls(struct video_ctrl *ctrls, size_t num, const struct device *dev)
 {
-	__ASSERT_NO_MSG(stepwise != NULL);
-	__ASSERT_NO_MSG(desired != NULL);
-	__ASSERT_NO_MSG(match != NULL);
+	int ret;
 
-	uint64_t min = stepwise->min.numerator;
-	uint64_t max = stepwise->max.numerator;
-	uint64_t step = stepwise->step.numerator;
-	uint64_t goal = desired->numerator;
-
-	/* Set a common denominator to all values */
-	min *= stepwise->max.denominator * stepwise->step.denominator * desired->denominator;
-	max *= stepwise->min.denominator * stepwise->step.denominator * desired->denominator;
-	step *= stepwise->min.denominator * stepwise->max.denominator * desired->denominator;
-	goal *= stepwise->min.denominator * stepwise->max.denominator * stepwise->step.denominator;
-
-	__ASSERT_NO_MSG(step != 0U);
-	/* Prevent division by zero */
-	if (step == 0U) {
-		return;
+	if (ctrls == NULL) {
+		return -EINVAL;
 	}
-	/* Saturate the desired value to the min/max supported */
-	goal = CLAMP(goal, min, max);
 
-	/* Compute a numerator and denominator */
-	match->numerator = min + DIV_ROUND_CLOSEST(goal - min, step) * step;
-	match->denominator = stepwise->min.denominator * stepwise->max.denominator *
-			     stepwise->step.denominator * desired->denominator;
-}
-
-void video_closest_frmival(const struct device *dev, struct video_frmival_enum *match)
-{
-	__ASSERT_NO_MSG(dev != NULL);
-	__ASSERT_NO_MSG(match != NULL);
-
-	struct video_frmival desired = match->discrete;
-	struct video_frmival_enum fie = {.format = match->format};
-	uint64_t best_diff_nsec = INT32_MAX;
-	uint64_t goal_nsec = video_frmival_nsec(&desired);
-
-	__ASSERT(match->type != VIDEO_FRMIVAL_TYPE_STEPWISE,
-		 "cannot find range matching the range, only a value matching the range");
-
-	for (fie.index = 0; video_enum_frmival(dev, &fie) == 0; fie.index++) {
-		struct video_frmival tmp = {0};
-		uint64_t diff_nsec = 0;
-		uint64_t tmp_nsec;
-
-		switch (fie.type) {
-		case VIDEO_FRMIVAL_TYPE_DISCRETE:
-			tmp = fie.discrete;
-			break;
-		case VIDEO_FRMIVAL_TYPE_STEPWISE:
-			video_closest_frmival_stepwise(&fie.stepwise, &desired, &tmp);
-			break;
-		default:
-			CODE_UNREACHABLE;
-		}
-
-		tmp_nsec = video_frmival_nsec(&tmp);
-		diff_nsec = tmp_nsec > goal_nsec ? tmp_nsec - goal_nsec : goal_nsec - tmp_nsec;
-
-		if (diff_nsec < best_diff_nsec) {
-			best_diff_nsec = diff_nsec;
-			match->index = fie.index;
-			match->discrete = tmp;
-		}
-
-		if (diff_nsec == 0) {
-			/* Exact match, stop searching a better match */
-			break;
+	for (size_t i = 0; i < num; i++) {
+		ret = video_register_ctrl(&ctrls[i], dev);
+		if (ret < 0) {
+			return ret;
 		}
 	}
+
+	return 0;
 }
 
 static int video_read_reg_retry(const struct i2c_dt_spec *i2c, uint8_t *buf_w, size_t size_w,
@@ -254,10 +311,9 @@ int video_read_cci_reg(const struct i2c_dt_spec *i2c, uint32_t reg_addr, uint32_
 	uint8_t *data_ptr;
 	int ret;
 
-	__ASSERT_NO_MSG(i2c != NULL);
-	__ASSERT_NO_MSG(reg_data != NULL);
-	__ASSERT(addr_size > 0, "The address must have a address size flag");
-	__ASSERT(data_size > 0, "The address must have a data size flag");
+	if (i2c == NULL || reg_data == NULL || addr_size == 0 || data_size == 0) {
+		return -EINVAL;
+	}
 
 	*reg_data = 0;
 
@@ -295,8 +351,9 @@ static int video_write_reg_retry(const struct i2c_dt_spec *i2c, uint8_t *buf_w, 
 {
 	int ret;
 
-	__ASSERT_NO_MSG(i2c != NULL);
-	__ASSERT_NO_MSG(buf_w != NULL);
+	if (i2c == NULL || buf_w == NULL) {
+		return -EINVAL;
+	}
 
 	for (int i = 0;; i++) {
 		ret = i2c_write_dt(i2c, buf_w, size);
@@ -325,9 +382,9 @@ int video_write_cci_reg(const struct i2c_dt_spec *i2c, uint32_t reg_addr, uint32
 	uint8_t *data_ptr;
 	int ret;
 
-	__ASSERT_NO_MSG(i2c != NULL);
-	__ASSERT(addr_size > 0, "The address must have a address size flag");
-	__ASSERT(data_size > 0, "The address must have a data size flag");
+	if (i2c == NULL || addr_size == 0 || data_size == 0) {
+		return -EINVAL;
+	}
 
 	if (big_endian) {
 		/* Casting between data sizes in big-endian requires re-aligning */
@@ -380,7 +437,9 @@ int video_write_cci_multiregs(const struct i2c_dt_spec *i2c, const struct video_
 {
 	int ret;
 
-	__ASSERT_NO_MSG(regs != NULL);
+	if (regs == NULL) {
+		return -EINVAL;
+	}
 
 	for (int i = 0; i < num_regs; i++) {
 		ret = video_write_cci_reg(i2c, regs[i].addr, regs[i].data);
@@ -397,7 +456,9 @@ int video_write_cci_multiregs8(const struct i2c_dt_spec *i2c, const struct video
 {
 	int ret;
 
-	__ASSERT_NO_MSG(regs != NULL);
+	if (regs == NULL) {
+		return -EINVAL;
+	}
 
 	for (int i = 0; i < num_regs; i++) {
 		ret = video_write_cci_reg(i2c, regs[i].addr | VIDEO_REG_ADDR8_DATA8, regs[i].data);
@@ -414,7 +475,9 @@ int video_write_cci_multiregs16(const struct i2c_dt_spec *i2c, const struct vide
 {
 	int ret;
 
-	__ASSERT_NO_MSG(regs != NULL);
+	if (regs == NULL) {
+		return -EINVAL;
+	}
 
 	for (int i = 0; i < num_regs; i++) {
 		ret = video_write_cci_reg(i2c, regs[i].addr | VIDEO_REG_ADDR16_DATA8, regs[i].data);
@@ -426,110 +489,73 @@ int video_write_cci_multiregs16(const struct i2c_dt_spec *i2c, const struct vide
 	return 0;
 }
 
-int64_t video_get_csi_link_freq(const struct device *dev, uint8_t bpp, uint8_t lane_nb)
+static int video_write_burst_retry(const struct i2c_dt_spec *i2c, struct i2c_msg *msgs,
+				   size_t num_msgs)
 {
-	struct video_control ctrl = {
-		.id = VIDEO_CID_LINK_FREQ,
-	};
-	struct video_ctrl_query ctrl_query = {
-		.dev = dev,
-		.id = VIDEO_CID_LINK_FREQ,
-	};
 	int ret;
 
-	/* Try to get the LINK_FREQ value from the source device */
-	ret = video_get_ctrl(dev, &ctrl);
-	if (ret < 0) {
-		goto fallback;
-	}
-
-	ret = video_query_ctrl(&ctrl_query);
-	if (ret < 0) {
-		return ret;
-	}
-
-	if (!IN_RANGE(ctrl.val, ctrl_query.range.min, ctrl_query.range.max)) {
-		return -ERANGE;
-	}
-
-	if (ctrl_query.int_menu == NULL) {
+	if (i2c == NULL || msgs == NULL) {
 		return -EINVAL;
 	}
 
-	return (int64_t)ctrl_query.int_menu[ctrl.val];
-
-fallback:
-	/* If VIDEO_CID_LINK_FREQ is not available, approximate from VIDEO_CID_PIXEL_RATE */
-	ctrl.id = VIDEO_CID_PIXEL_RATE;
-	ret = video_get_ctrl(dev, &ctrl);
-	if (ret < 0) {
-		return ret;
-	}
-
-	/* CSI D-PHY is using a DDR data bus so bitrate is twice the frequency */
-	return ctrl.val64 * bpp / (2 * lane_nb);
-}
-
-int video_estimate_fmt_size(struct video_format *fmt)
-{
-	if (fmt == NULL) {
-		return -EINVAL;
-	}
-
-	switch (fmt->pixelformat) {
-	case VIDEO_PIX_FMT_JPEG:
-	case VIDEO_PIX_FMT_H264:
-		/* Rough estimate for the worst case (quality = 100) */
-		fmt->pitch = 0;
-		fmt->size = fmt->width * fmt->height * 2;
-		break;
-	default:
-		/* Uncompressed format */
-		fmt->pitch = fmt->width * video_bits_per_pixel(fmt->pixelformat) / BITS_PER_BYTE;
-		if (fmt->pitch == 0) {
-			return -ENOTSUP;
+	for (int i = 0;; i++) {
+		ret = i2c_transfer_dt(i2c, msgs, num_msgs);
+		if (ret == 0) {
+			break;
 		}
-		fmt->size = fmt->pitch * fmt->height;
-		break;
+		if (i == CONFIG_VIDEO_I2C_RETRY_NUM) {
+			LOG_ERR("failed i2c write burst");
+			return ret;
+		}
+		if (CONFIG_VIDEO_I2C_RETRY_NUM > 0) {
+			k_sleep(K_MSEC(1));
+		}
 	}
 
 	return 0;
 }
 
-int video_set_compose_format(const struct device *dev, struct video_format *fmt)
+int video_write_cci_multiblocks_reg(const struct i2c_dt_spec *i2c,
+				    const struct video_block_reg *blocks, size_t num_blocks)
 {
-	struct video_selection sel = {
-		.type = fmt->type,
-		.target = VIDEO_SEL_TGT_COMPOSE,
-		.rect.left = 0,
-		.rect.top = 0,
-		.rect.width = fmt->width,
-		.rect.height = fmt->height,
+	uint8_t addr_buf[4];
+	struct i2c_msg msgs[2] = {
+		{
+			.buf = addr_buf,
+			.flags = I2C_MSG_WRITE,
+		},
+		{
+			.flags = I2C_MSG_WRITE | I2C_MSG_STOP,
+		},
 	};
 	int ret;
 
-	ret = video_set_selection(dev, &sel);
-	if (ret < 0 && ret != -ENOSYS) {
-		LOG_ERR("Unable to set selection compose");
-		return ret;
+	if (blocks == NULL) {
+		return -EINVAL;
 	}
 
-	return video_set_format(dev, fmt);
-}
+	for (size_t i = 0; i < num_blocks; i++) {
+		uint32_t reg_addr = blocks[i].addr;
+		size_t addr_size = FIELD_GET(VIDEO_REG_ADDR_SIZE_MASK, reg_addr);
+		uint16_t addr = FIELD_GET(VIDEO_REG_ADDR_MASK, reg_addr);
 
-int video_transfer_buffer(const struct device *src, const struct device *sink,
-			  enum video_buf_type src_type, enum video_buf_type sink_type,
-			  k_timeout_t timeout)
-{
-	struct video_buffer *buf = &(struct video_buffer){.type = src_type};
-	int ret;
+		if (addr_size == 1) {
+			addr_buf[0] = (uint8_t)addr;
+			msgs[0].len = 1;
+		} else {
+			/* The address is always big-endian as per CCI standard */
+			sys_put_be16(addr, addr_buf);
+			msgs[0].len = 2;
+		}
 
-	ret = video_dequeue(src, &buf, timeout);
-	if (ret < 0) {
-		return ret;
+		msgs[1].buf = (uint8_t *)blocks[i].data;
+		msgs[1].len = blocks[i].num_regs;
+
+		ret = video_write_burst_retry(i2c, msgs, 2);
+		if (ret < 0) {
+			return ret;
+		}
 	}
 
-	buf->type = sink_type;
-
-	return video_enqueue(sink, buf);
+	return 0;
 }

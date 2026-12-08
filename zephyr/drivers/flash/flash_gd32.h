@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2022 BrainCo Inc.
+ * Copyright (c) 2026 GigaDevice Semiconductor Inc.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -10,8 +11,12 @@
 #include <stdint.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/flash.h>
+#include "flash_priv.h"
 
-#define SOC_NV_FLASH_NODE	DT_INST(0, soc_nv_flash)
+#define DT_DRV_COMPAT gd_gd32_flash_controller
+
+#define SOC_NV_FLASH_NODE SOC_NV_FLASH_CHILD_NODE(0)
+
 #define SOC_NV_FLASH_SIZE	DT_REG_SIZE(SOC_NV_FLASH_NODE)
 #define SOC_NV_FLASH_ADDR	DT_REG_ADDR(SOC_NV_FLASH_NODE)
 #define SOC_NV_FLASH_PRG_SIZE	DT_PROP(SOC_NV_FLASH_NODE, write_block_size)
@@ -22,6 +27,8 @@ typedef uint32_t flash_prg_t;
 typedef uint16_t flash_prg_t;
 #elif (1 == SOC_NV_FLASH_PRG_SIZE)
 typedef uint8_t flash_prg_t;
+#elif (8 == SOC_NV_FLASH_PRG_SIZE)
+/* Double-word FMC programs through two 32-bit writes, so flash_prg_t is not defined. */
 #else
 #error "Invalid write-block-size value in FMC DTS"
 #endif

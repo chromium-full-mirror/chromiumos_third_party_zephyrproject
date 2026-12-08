@@ -23,6 +23,7 @@ LOG_MODULE_REGISTER(eth_intel_igc, CONFIG_ETHERNET_LOG_LEVEL);
 #include <zephyr/sys/crc.h>
 #include "../eth.h"
 #include "eth_intel_igc_priv.h"
+#include "eth_intel_plat.h"
 
 #define DT_DRV_COMPAT intel_igc_mac
 
@@ -271,6 +272,9 @@ static void eth_intel_igc_queue_isr(void *arg)
 {
 	const struct eth_intel_igc_intr_info *info = (struct eth_intel_igc_intr_info *)arg;
 	const struct device *dev = info->mac;
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_intel_igc_mac_data *data = dev->data;
 	uint8_t msix = info->id;
 
@@ -282,12 +286,13 @@ static void eth_intel_igc_queue_isr(void *arg)
 	igc_modify(data->base, INTEL_IGC_EIMS, BIT(msix), true);
 }
 
+static void eth_intel_igc_map_intr_to_vector(const struct device *dev);
+
 static int eth_intel_igc_connect_queue_msix_vector(pcie_bdf_t bdf, const struct device *dev)
 {
-	const struct eth_intel_igc_mac_cfg *cfg = dev->config;
 	struct eth_intel_igc_mac_data *data = dev->data;
 
-	for (uint8_t msix = 0; msix < cfg->num_queues; msix++) {
+	for (uint8_t msix = 0; msix < data->num_queues; msix++) {
 		struct eth_intel_igc_intr_info *info = &data->intr_info[msix];
 
 		info->id = msix;
@@ -307,6 +312,7 @@ static int eth_intel_igc_pcie_msix_setup(const struct device *dev)
 	const struct eth_intel_igc_mac_cfg *cfg = dev->config;
 	struct eth_intel_igc_mac_data *data = dev->data;
 	pcie_bdf_t bdf;
+	uint8_t n_vector;
 	int ret;
 
 	bdf = eth_intel_get_pcie_bdf(cfg->platform);
@@ -315,19 +321,22 @@ static int eth_intel_igc_pcie_msix_setup(const struct device *dev)
 		return -EINVAL;
 	}
 
-	ret = pcie_msi_vectors_allocate(bdf, CONFIG_ETH_INTEL_IGC_INT_PRIORITY, data->msi_vec,
-					cfg->num_msix);
-	if (ret < cfg->num_msix) {
+	n_vector = pcie_msi_vectors_allocate(bdf, CONFIG_ETH_INTEL_IGC_INT_PRIORITY, data->msi_vec,
+					     cfg->num_msix);
+	if (n_vector == 0U) {
 		LOG_ERR("Failed to allocate MSI-X vectors");
 		return -EIO;
 	}
+
+	data->num_queues = MIN(n_vector, cfg->num_queues);
 
 	ret = eth_intel_igc_connect_queue_msix_vector(bdf, dev);
 	if (ret < 0) {
 		return ret;
 	}
 
-	if (!pcie_msi_enable(bdf, data->msi_vec, cfg->num_msix, 0)) {
+	eth_intel_igc_map_intr_to_vector(dev);
+	if (!pcie_msi_enable(bdf, data->msi_vec, n_vector, 0)) {
 		LOG_ERR("Failed to enable MSI-X vectors");
 		return -EIO;
 	}
@@ -340,7 +349,6 @@ static int eth_intel_igc_pcie_msix_setup(const struct device *dev)
  */
 static void eth_intel_igc_map_intr_to_vector(const struct device *dev)
 {
-	const struct eth_intel_igc_mac_cfg *cfg = dev->config;
 	struct eth_intel_igc_mac_data *data = dev->data;
 	uint32_t config, reg_idx;
 
@@ -350,7 +358,7 @@ static void eth_intel_igc_map_intr_to_vector(const struct device *dev)
 	igc_modify(data->base, INTEL_IGC_GPIE, config, true);
 
 	/* Configure IVAR RX and TX for each queue interrupt */
-	for (uint8_t msix = 0; msix < cfg->num_queues; msix++) {
+	for (uint8_t msix = 0; msix < data->num_queues; msix++) {
 		reg_idx = msix >> 1;
 		config = sys_read32(data->base + (INTEL_IGC_IVAR_BASE_ADDR + (reg_idx << 2)));
 
@@ -409,21 +417,16 @@ static void eth_intel_igc_set_mac_filter(const struct device *dev,
 	eth_intel_igc_set_mac_addr(data->base, index, mac_addr, config);
 }
 
-static void eth_intel_igc_phylink_cb(const struct device *phy, struct phy_link_state *state,
-				     void *user_data)
+static void eth_intel_igc_phylink_cb(const struct device *phy __unused,
+				     struct phy_link_state *state, void *user_data)
 {
-	struct eth_intel_igc_mac_data *data = (struct eth_intel_igc_mac_data *)user_data;
+	struct net_if *iface = (struct net_if *)user_data;
 
-	if (state->is_up) {
-		net_eth_carrier_on(data->iface);
-	} else {
-		net_eth_carrier_off(data->iface);
-	}
+	net_eth_carrier_set(iface, state->is_up);
 }
 
 static void eth_intel_igc_intr_enable(const struct device *dev)
 {
-	const struct eth_intel_igc_mac_cfg *cfg = dev->config;
 	struct eth_intel_igc_mac_data *data = dev->data;
 	uint32_t config = 0;
 
@@ -431,7 +434,7 @@ static void eth_intel_igc_intr_enable(const struct device *dev)
 	sys_read32(data->base + INTEL_IGC_ICR);
 
 	/* Prepare bit mask of Queue interrupt */
-	for (uint8_t msix = 0; msix < cfg->num_queues; msix++) {
+	for (uint8_t msix = 0; msix < data->num_queues; msix++) {
 		config |= BIT(msix);
 	}
 
@@ -444,6 +447,9 @@ static void eth_intel_igc_intr_enable(const struct device *dev)
 static void eth_intel_igc_iface_init(struct net_if *iface)
 {
 	const struct device *dev = net_if_get_device(iface);
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_intel_igc_mac_cfg *cfg = dev->config;
 	struct eth_intel_igc_mac_data *data = dev->data;
 
@@ -462,8 +468,10 @@ static void eth_intel_igc_iface_init(struct net_if *iface)
 
 	eth_intel_igc_set_mac_filter(dev, DEST_ADDR, data->mac_addr, 0, 0);
 
+	net_if_carrier_off(iface);
+
 	if (device_is_ready(cfg->phy)) {
-		phy_link_callback_set(cfg->phy, eth_intel_igc_phylink_cb, (void *)data);
+		phy_link_callback_set(cfg->phy, eth_intel_igc_phylink_cb, (void *)iface);
 	} else {
 		LOG_ERR("PHY device is not ready");
 		return;
@@ -472,22 +480,25 @@ static void eth_intel_igc_iface_init(struct net_if *iface)
 	eth_intel_igc_intr_enable(dev);
 }
 
-static enum ethernet_hw_caps eth_intel_igc_get_caps(const struct device *dev)
+static enum ethernet_hw_caps eth_intel_igc_get_caps(const struct device *dev,
+						    struct net_if *iface __unused)
 {
 	ARG_UNUSED(dev);
 
 	return ETHERNET_LINK_10BASE | ETHERNET_LINK_100BASE | ETHERNET_LINK_1000BASE;
 }
 
-static int eth_intel_igc_set_config(const struct device *dev, enum ethernet_config_type type,
+static int eth_intel_igc_set_config(const struct device *dev,
+				    struct net_if *iface __unused,
+				    enum ethernet_config_type type,
 				    const struct ethernet_config *eth_cfg)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_intel_igc_mac_data *data = dev->data;
 
 	if (type == ETHERNET_CONFIG_TYPE_MAC_ADDRESS) {
 		memcpy(data->mac_addr, eth_cfg->mac_address.addr, sizeof(eth_cfg->mac_address));
-		net_if_set_link_addr(data->iface, data->mac_addr, sizeof(data->mac_addr),
-				     NET_LINK_ETHERNET);
 		eth_intel_igc_set_mac_filter(dev, DEST_ADDR, data->mac_addr, 0, 0);
 		return 0;
 	}
@@ -495,28 +506,25 @@ static int eth_intel_igc_set_config(const struct device *dev, enum ethernet_conf
 	return -ENOTSUP;
 }
 
-static const struct device *eth_intel_igc_get_phy(const struct device *dev)
+static const struct device *eth_intel_igc_get_phy(const struct device *dev,
+						 struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_intel_igc_mac_cfg *cfg = dev->config;
 
 	return cfg->phy;
 }
 
 #if defined(CONFIG_NET_STATISTICS_ETHERNET)
-static struct net_stats_eth *eth_intel_igc_get_stats(const struct device *dev)
+static struct net_stats_eth *eth_intel_igc_get_stats(const struct device *dev,
+						     struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_intel_igc_mac_data *data = dev->data;
-	const struct eth_intel_igc_mac_cfg *cfg = dev->config;
 	struct net_stats_eth *stats = &data->stats;
 
-	stats->bytes.sent += sys_read32(data->base + INTEL_IGC_TOTL);
-	stats->bytes.received += sys_read32(data->base + INTEL_IGC_TORL);
-	stats->pkts.tx += sys_read32(data->base + INTEL_IGC_TPT);
-	stats->pkts.rx += sys_read32(data->base + INTEL_IGC_TPR);
-	stats->broadcast.tx += sys_read32(data->base + INTEL_IGC_BPTC);
-	stats->broadcast.rx += sys_read32(data->base + INTEL_IGC_BPRC);
-	stats->multicast.tx += sys_read32(data->base + INTEL_IGC_MPTC);
-	stats->multicast.rx += sys_read32(data->base + INTEL_IGC_MPRC);
 	stats->errors.rx += sys_read32(data->base + INTEL_IGC_RERC);
 	stats->error_details.rx_length_errors += sys_read32(data->base + INTEL_IGC_RLEC);
 	stats->error_details.rx_crc_errors += sys_read32(data->base + INTEL_IGC_CRCERRS);
@@ -532,7 +540,7 @@ static struct net_stats_eth *eth_intel_igc_get_stats(const struct device *dev)
 	stats->flow_control.tx_flow_control_xon += sys_read32(data->base + INTEL_IGC_XONTXC);
 	stats->flow_control.tx_flow_control_xoff += sys_read32(data->base + INTEL_IGC_XOFFTXC);
 	stats->collisions += sys_read32(data->base + INTEL_IGC_COLC);
-	for (uint8_t queue = 0; queue < cfg->num_queues; queue++) {
+	for (uint8_t queue = 0; queue < data->num_queues; queue++) {
 		stats->tx_dropped += sys_read32(data->base + INTEL_IGC_TQDPC(queue));
 	}
 
@@ -614,7 +622,8 @@ static int eth_intel_igc_tx_frag(const struct device *dev, struct net_pkt *pkt,
  */
 static int eth_intel_igc_tx_data(const struct device *dev, struct net_pkt *pkt)
 {
-	const struct eth_intel_igc_mac_cfg *cfg = dev->config;
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_intel_igc_mac_data *data = dev->data;
 	uint8_t queue = 0;
 	int ret = 0;
@@ -628,11 +637,11 @@ static int eth_intel_igc_tx_data(const struct device *dev, struct net_pkt *pkt)
 	net_pkt_ref(pkt);
 
 	queue = net_tx_priority2tc(net_pkt_priority(pkt));
-	if (queue >= cfg->num_queues) {
-		queue = cfg->num_queues - 1;
+	if (queue >= data->num_queues) {
+		queue = data->num_queues - 1U;
 	}
 
-	for (struct net_buf *frag = pkt->frags; frag; frag = frag->frags) {
+	NET_PKT_FRAG_FOR_EACH(pkt, frag) {
 		/* Hold the Header fragment until transmit clean done */
 		if (frag == pkt->frags) {
 			net_pkt_frag_ref(frag);
@@ -800,7 +809,7 @@ static void eth_intel_igc_init_tx_desc_ring(const struct eth_intel_igc_mac_cfg *
 	uint64_t desc_addr;
 	uint32_t config;
 
-	for (uint8_t queue = 0; queue < cfg->num_queues; queue++) {
+	for (uint8_t queue = 0; queue < data->num_queues; queue++) {
 		k_sem_init(&data->tx.sem[queue], 1, 1);
 
 		/* Disable the transmit descriptor ring */
@@ -841,7 +850,7 @@ static int eth_intel_igc_tx_dma_init(const struct device *dev)
 	uint32_t size;
 
 	/* Calculate the total size of the TX descriptor buffer */
-	size = cfg->num_queues * cfg->num_tx_desc * sizeof(union dma_tx_desc);
+	size = data->num_queues * cfg->num_tx_desc * sizeof(union dma_tx_desc);
 	/* Allocate memory for the TX descriptor buffer */
 	size = ROUND_UP(size, sizeof(union dma_tx_desc));
 	data->tx.desc = (union dma_tx_desc *)eth_intel_igc_aligned_alloc(size);
@@ -892,14 +901,14 @@ static int eth_intel_igc_rx_desc_prepare(const struct device *dev)
 	uint8_t *buf;
 
 	/* Allocate memory for receive DMA buffer */
-	data->rx.buf = (uint8_t *)k_calloc(cfg->num_queues * cfg->num_rx_desc, ETH_MAX_FRAME_SZ);
+	data->rx.buf = (uint8_t *)k_calloc(data->num_queues * cfg->num_rx_desc, ETH_MAX_FRAME_SZ);
 	if (data->rx.buf == NULL) {
 		LOG_ERR("Receive DMA buffer alloc failed");
 		return -ENOBUFS;
 	}
 
 	/* Assign allocated memory to each descriptor as per it's index */
-	for (uint8_t queue = 0; queue < cfg->num_queues; queue++) {
+	for (uint8_t queue = 0; queue < data->num_queues; queue++) {
 		desc = &data->rx.desc[queue * cfg->num_rx_desc];
 
 		for (uint32_t desc_idx = 0; desc_idx < cfg->num_rx_desc; desc_idx++) {
@@ -928,7 +937,7 @@ static void eth_intel_igc_init_rx_desc_ring(const struct eth_intel_igc_mac_cfg *
 	uint64_t desc_addr;
 	uint32_t config;
 
-	for (uint8_t queue = 0; queue < cfg->num_queues; queue++) {
+	for (uint8_t queue = 0; queue < data->num_queues; queue++) {
 		k_sem_init(&data->rx.sem[queue], 1, 1);
 
 		/* Disable the receive descriptor ring */
@@ -991,7 +1000,7 @@ static int eth_intel_igc_rx_dma_init(const struct device *dev)
 	sys_write32(0, data->base + INTEL_IGC_RXCSUM);
 
 	/* Calculate the total size of the RX descriptor buffer */
-	size = cfg->num_queues * cfg->num_rx_desc * sizeof(union dma_rx_desc);
+	size = data->num_queues * cfg->num_rx_desc * sizeof(union dma_rx_desc);
 	size = ROUND_UP(size, sizeof(union dma_rx_desc));
 
 	/* Allocate memory for the RX descriptor buffer */
@@ -1156,7 +1165,6 @@ static int eth_intel_igc_init_mac_hw(const struct device *dev)
 	eth_intel_igc_rx_addrs_init(dev);
 
 	eth_intel_igc_get_dev_ownership(data);
-	eth_intel_igc_map_intr_to_vector(dev);
 	eth_intel_igc_init_speed(data);
 
 	return ret;
@@ -1164,6 +1172,8 @@ static int eth_intel_igc_init_mac_hw(const struct device *dev)
 
 static int eth_intel_igc_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_intel_igc_mac_cfg *cfg = dev->config;
 	struct eth_intel_igc_mac_data *data = dev->data;
 	int ret = 0;
@@ -1200,7 +1210,7 @@ static int eth_intel_igc_init(const struct device *dev)
 	return 0;
 }
 
-static const struct ethernet_api eth_api = {
+static DEVICE_API(ethernet, eth_api) = {
 	.iface_api.init = eth_intel_igc_iface_init,
 	.get_capabilities = eth_intel_igc_get_caps,
 	.set_config = eth_intel_igc_set_config,
@@ -1327,7 +1337,7 @@ static const struct ethernet_api eth_api = {
 	INTEL_IGC_SETUP_QUEUE_WORK(n);                                                             \
 	ETH_NET_DEVICE_DT_INST_DEFINE(n, eth_intel_igc_init, NULL, &eth_data_##n, &eth_cfg_##n,    \
 				      CONFIG_ETH_INIT_PRIORITY, &eth_api,                          \
-				      CONFIG_ETH_INTEL_IGC_NET_MTU);                               \
+				      NET_ETH_MTU);                                                \
 	INTEL_IGC_MAC_CONFIG_IRQ(n)
 
 DT_INST_FOREACH_STATUS_OKAY(INTEL_IGC_MAC_INIT)

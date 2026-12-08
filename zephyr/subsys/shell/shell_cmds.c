@@ -12,6 +12,7 @@
 #include "shell_vt100.h"
 
 #define SHELL_MSG_CMD_NOT_SUPPORTED	"Command not supported.\n"
+#define SHELL_HELP_ALIASES		"Print defined aliases"
 #define SHELL_HELP_COMMENT		"Ignore lines beginning with 'rem '"
 #define SHELL_HELP_RETVAL		"Print return value of most recent command"
 #define SHELL_HELP_CLEAR		"Clear screen."
@@ -69,6 +70,10 @@
 /* 10 == {esc, [, 2, 5, 0, ;, 2, 5, 0, '\0'} */
 #define SHELL_CURSOR_POSITION_BUFFER	(10u)
 
+#if defined(CONFIG_SHELL_ALIASES)
+extern const struct shell_alias shell_aliases[];
+#endif
+
 /* Function reads cursor position from terminal. */
 static int cursor_position_get(const struct shell *sh, uint16_t *x, uint16_t *y)
 {
@@ -94,8 +99,14 @@ static int cursor_position_get(const struct shell *sh, uint16_t *x, uint16_t *y)
 	/* timeout for terminal response = ~1s */
 	for (uint16_t i = 0; i < 1000; i++) {
 		do {
-			(void)sh->iface->api->read(sh->iface, &c,
-						      sizeof(c), &cnt);
+			int ret;
+
+			ret = sh->iface->api->read(sh->iface, &c,
+						   sizeof(c), &cnt);
+			if (ret < 0) {
+				return ret;
+			}
+
 			if (cnt == 0) {
 				k_busy_wait(1000);
 				break;
@@ -181,6 +192,7 @@ static int terminal_size_get(const struct shell *sh)
 	uint16_t y; /* vertical position */
 	int ret_val = 0;
 
+	z_shell_lock(sh);
 	z_cursor_save(sh);
 
 	/* Assumption: terminal width and height < 999. */
@@ -189,7 +201,7 @@ static int terminal_size_get(const struct shell *sh)
 	/* Move to last row. */
 	z_shell_op_cursor_horiz_move(sh, SHELL_MAX_TERMINAL_SIZE);
 
-	if (cursor_position_get(sh, &x, &y) == 0) {
+	if ((cursor_position_get(sh, &x, &y) == 0) && (x != 0U) && (y != 0U)) {
 		sh->ctx->vt100_ctx.cons.terminal_wid = x;
 		sh->ctx->vt100_ctx.cons.terminal_hei = y;
 	} else {
@@ -197,6 +209,8 @@ static int terminal_size_get(const struct shell *sh)
 	}
 
 	z_cursor_restore(sh);
+	z_transport_buffer_flush(sh);
+	z_shell_unlock(sh);
 	return ret_val;
 }
 
@@ -213,8 +227,11 @@ static int cmd_clear(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argv);
 
+	z_shell_lock(sh);
 	Z_SHELL_VT100_CMD(sh, SHELL_VT100_CURSORHOME);
 	Z_SHELL_VT100_CMD(sh, SHELL_VT100_CLEARSCREEN);
+	z_transport_buffer_flush(sh);
+	z_shell_unlock(sh);
 
 	return 0;
 }
@@ -360,7 +377,7 @@ static int cmd_history(const struct shell *sh, size_t argc, char **argv)
 
 	while (1) {
 		z_shell_history_get(sh->history, true,
-				    sh->ctx->temp_buff, &len);
+				    (uint8_t *)sh->ctx->temp_buff, &len);
 
 		if (len) {
 			shell_print(sh, "[%3d] %s",
@@ -404,9 +421,12 @@ static int cmd_resize_default(const struct shell *sh,
 	ARG_UNUSED(argc);
 	ARG_UNUSED(argv);
 
+	z_shell_lock(sh);
 	Z_SHELL_VT100_CMD(sh, SHELL_VT100_SETCOL_80);
 	sh->ctx->vt100_ctx.cons.terminal_wid = CONFIG_SHELL_DEFAULT_TERMINAL_WIDTH;
 	sh->ctx->vt100_ctx.cons.terminal_hei = CONFIG_SHELL_DEFAULT_TERMINAL_HEIGHT;
+	z_transport_buffer_flush(sh);
+	z_shell_unlock(sh);
 
 	return 0;
 }
@@ -471,6 +491,27 @@ static int cmd_select(const struct shell *sh, size_t argc, char **argv)
 
 	return -EINVAL;
 }
+
+#if defined(CONFIG_SHELL_ALIASES)
+static int cmd_get_aliases(const struct shell *sh, size_t argc, char **argv)
+{
+	int i = 0;
+
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	shell_print(sh, "Shell aliases:\n");
+
+	while (shell_aliases[i].alias != NULL) {
+		shell_print(sh, "%-8s  %s", shell_aliases[i].alias,
+			    shell_aliases[i].command);
+
+		i++;
+	}
+
+	return 0;
+}
+#endif /* CONFIG_SHELL_ALIASES */
 
 SHELL_STATIC_SUBCMD_SET_CREATE(m_sub_colors,
 	SHELL_COND_CMD_ARG(CONFIG_SHELL_VT100_COMMANDS, off, NULL,
@@ -551,3 +592,8 @@ SHELL_COND_CMD_ARG_REGISTER(CONFIG_SHELL_CMDS_SELECT, select, NULL,
 			    SHELL_OPT_ARG_CHECK_SKIP);
 SHELL_COND_CMD_ARG_REGISTER(CONFIG_SHELL_CMDS_RETURN_VALUE, retval, NULL,
 			    SHELL_HELP_RETVAL, cmd_get_retval, 1, 0);
+
+#if defined(CONFIG_SHELL_ALIASES)
+SHELL_COND_CMD_ARG_REGISTER(CONFIG_SHELL_CMDS_ALIASES, aliases, NULL,
+			    SHELL_HELP_ALIASES, cmd_get_aliases, 1, 0);
+#endif /* CONFIG_SHELL_ALIASES */

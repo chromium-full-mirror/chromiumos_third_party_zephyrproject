@@ -9,6 +9,7 @@
 #include "display_renesas_ra.h"
 #include "r_glcdc.h"
 #include <zephyr/drivers/clock_control/renesas_ra_cgc.h>
+#include <zephyr/linker/devicetree_regions.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/irq.h>
@@ -33,7 +34,7 @@ struct display_ra_data {
 	const uint8_t *pend_buf;
 	const uint8_t *front_buf;
 	uint8_t pixel_size;
-	enum display_pixel_format current_pixel_format;
+	pixel_format_t current_pixel_format;
 	uint8_t *frame_buffer;
 	uint32_t frame_buffer_len;
 	struct k_sem frame_buf_sem;
@@ -53,9 +54,6 @@ static void renesas_ra_callback_adapter(display_callback_args_t *p_args)
 	struct display_ra_data *data = dev->data;
 
 	if (p_args->event == DISPLAY_EVENT_LINE_DETECTION) {
-		if (data->front_buf != data->pend_buf) {
-			data->front_buf = data->pend_buf;
-		}
 
 		k_sem_give(&data->frame_buf_sem);
 	}
@@ -117,8 +115,6 @@ static int ra_display_write(const struct device *dev, const uint16_t x, const ui
 #endif /* CONFIG_RENESAS_RA_GLCDC_FB_NUM == 0 */
 	}
 
-	k_sem_reset(&data->frame_buf_sem);
-
 	if (data->front_buf != l_pend_buf) {
 		data->pend_buf = l_pend_buf;
 
@@ -143,7 +139,9 @@ static int ra_display_write(const struct device *dev, const uint16_t x, const ui
 	}
 
 	if (vsync_wait) {
+		k_sem_reset(&data->frame_buf_sem);
 		k_sem_take(&data->frame_buf_sem, K_FOREVER);
+		data->front_buf = data->pend_buf;
 	}
 
 	return 0;
@@ -199,6 +197,13 @@ static int ra_display_blanking_off(const struct device *dev)
 	return ret;
 }
 
+static const pixel_format_t ra_display_supported_pixel_formats[] = {
+	PIXEL_FORMAT_RGB_888,
+	PIXEL_FORMAT_ARGB_8888,
+	PIXEL_FORMAT_RGB_565,
+	0,
+};
+
 static void ra_display_get_capabilities(const struct device *dev,
 					struct display_capabilities *capabilities)
 {
@@ -209,18 +214,18 @@ static void ra_display_get_capabilities(const struct device *dev,
 	capabilities->y_resolution = config->height;
 	capabilities->current_orientation = DISPLAY_ORIENTATION_NORMAL;
 	capabilities->supported_pixel_formats =
-		PIXEL_FORMAT_RGB_888 | PIXEL_FORMAT_ARGB_8888 | PIXEL_FORMAT_RGB_565;
+		ra_display_supported_pixel_formats;
 	capabilities->current_pixel_format = data->current_pixel_format;
 	capabilities->screen_info = 0U;
 }
 
 static int ra_display_set_pixel_format(const struct device *dev,
-				       const enum display_pixel_format pixel_format)
+				       const pixel_format_t pixel_format)
 {
 	const struct display_ra_config *config = dev->config;
 	struct display_ra_data *data = dev->data;
 	display_runtime_cfg_t layer_cfg;
-	enum display_pixel_format set_pixel_format;
+	pixel_format_t set_pixel_format;
 	display_in_format_t hardware_pixel_format;
 	uint32_t buf_len;
 	fsp_err_t err;
@@ -367,20 +372,6 @@ static int display_init(const struct device *dev)
 	struct display_ra_data *data = dev->data;
 	int err;
 
-#if BSP_FEATURE_BSP_HAS_GRAPHICS_DOMAIN
-
-	R_BSP_RegisterProtectDisable(BSP_REG_PROTECT_OM_LPC_BATT);
-	FSP_HARDWARE_REGISTER_WAIT(
-		(R_SYSTEM->PDCTRGD & (R_SYSTEM_PDCTRGD_PDCSF_Msk | R_SYSTEM_PDCTRGD_PDPGSF_Msk)),
-		R_SYSTEM_PDCTRGD_PDPGSF_Msk);
-	R_SYSTEM->PDCTRGD = 0;
-	FSP_HARDWARE_REGISTER_WAIT(
-		(R_SYSTEM->PDCTRGD & (R_SYSTEM_PDCTRGD_PDCSF_Msk | R_SYSTEM_PDCTRGD_PDPGSF_Msk)),
-		0);
-	R_BSP_RegisterProtectEnable(BSP_REG_PROTECT_OM_LPC_BATT);
-
-#endif
-
 	if (config->pincfg != NULL) {
 		err = pinctrl_apply_state(config->pincfg, PINCTRL_STATE_DEFAULT);
 		if (err) {
@@ -404,10 +395,12 @@ static int display_init(const struct device *dev)
 		return -EIO;
 	}
 
-	err = gpio_pin_configure_dt(&config->backlight_gpio, GPIO_OUTPUT_ACTIVE);
-	if (err) {
-		LOG_ERR("config backlight gpio failed");
-		return err;
+	if (config->backlight_gpio.port != NULL) {
+		err = gpio_pin_configure_dt(&config->backlight_gpio, GPIO_OUTPUT_ACTIVE);
+		if (err) {
+			LOG_ERR("config backlight gpio failed");
+			return err;
+		}
 	}
 
 	config->irq_configure();
@@ -432,11 +425,9 @@ static int display_init(const struct device *dev)
 #define RENESAS_RA_FRAME_BUFFER_LEN(id)                                                            \
 	(RENESAS_RA_GLCDC_PIXEL_BYTE_SIZE(id) * DT_INST_PROP(id, height) * DT_INST_PROP(id, width))
 
-#ifdef CONFIG_RENESAS_RA_GLCDC_FRAME_BUFFER_SECTION
-#define FRAME_BUFFER_SECTION Z_GENERIC_SECTION(CONFIG_RENESAS_RA_GLCDC_FRAME_BUFFER_SECTION)
-#else
-#define FRAME_BUFFER_SECTION
-#endif /* CONFIG_RENESAS_RA_GLCDC_FRAME_BUFFER_SECTION */
+#define FRAME_BUFFER_SECTION(n)                                                                    \
+	COND_CODE_1(DT_INST_NODE_HAS_PROP(n, ext_ram),                                             \
+	(Z_GENERIC_SECTION(LINKER_DT_NODE_REGION_NAME(DT_INST_PHANDLE(n, ext_ram)))), ())
 
 #define RENESAS_RA_GLCDC_DEVICE_PINCTRL_INIT(n)                                                    \
 	COND_CODE_1(DT_INST_NODE_HAS_PROP(n, pinctrl_0), (PINCTRL_DT_INST_DEFINE(n)), ())
@@ -448,7 +439,8 @@ static int display_init(const struct device *dev)
 #define RENESAS_RA_DEVICE_INIT(id)                                                                 \
 	RENESAS_RA_GLCDC_DEVICE_PINCTRL_INIT(id);                                                  \
 	IRQ_CONFIGURE_FUNC(id)                                                                     \
-	FRAME_BUFFER_SECTION static uint8_t __aligned(64)                                          \
+	FRAME_BUFFER_SECTION(id)                                                                   \
+	static uint8_t __aligned(8)                                                                \
 	fb_background##id[CONFIG_RENESAS_RA_GLCDC_FB_NUM * RENESAS_RA_FRAME_BUFFER_LEN(id)];       \
 	static const glcdc_extended_cfg_t display_extend_cfg##id = {                               \
 		.tcon_hsync = RENESAS_RA_GLCDC_TCON_HSYNC_PIN(id),                                 \

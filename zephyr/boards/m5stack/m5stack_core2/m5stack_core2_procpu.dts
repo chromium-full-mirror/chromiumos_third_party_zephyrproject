@@ -5,22 +5,23 @@
  */
 /dts-v1/;
 
-#include <espressif/esp32/esp32_d0wd_v3.dtsi>
+#include <espressif/esp32/esp32.dtsi>
 #include "m5stack_core2-pinctrl.dtsi"
 #include "grove_connectors.dtsi"
 #include "m5stack_mbus_connectors.dtsi"
-#include <zephyr/dt-bindings/display/ili9xxx.h>
+#include <zephyr/dt-bindings/display/panel.h>
 #include <zephyr/dt-bindings/regulator/axp192.h>
 #include <espressif/partitions_0x1000_amp.dtsi>
 
 / {
-	model = "M5Stack Core2 PROCPU";
 	compatible = "m5stack,core2";
+	model = "M5Stack Core2 PROCPU";
 
 	aliases {
 		pwr-led = &pwr_led;
 		uart-0 = &uart0;
 		i2c-0 = &i2c0;
+		i2s-tx0 = &i2s0;
 		watchdog0 = &wdt0;
 		rtc = &pfc8563_rtc;
 		led0 = &led_pwr;
@@ -59,10 +60,10 @@
 
 		ili9342c: ili9342c@0 {
 			compatible = "ilitek,ili9342c";
-			mipi-max-frequency = <30000000>;
 			reg = <0>;
+			mipi-max-frequency = <30000000>;
 			vin-supply = <&lcd_bg>;
-			pixel-format = <ILI9XXX_PIXEL_FORMAT_RGB565>;
+			pixel-format = <PANEL_PIXEL_FORMAT_RGB_565X>;
 			display-inversion;
 			width = <320>;
 			height = <240>;
@@ -79,6 +80,7 @@
 
 &flash0 {
 	reg = <0x0 DT_SIZE_M(16)>;
+	ranges = <0x0 0x0 DT_SIZE_M(16)>;
 };
 
 &psram0 {
@@ -86,20 +88,21 @@
 };
 
 &uart0 {
-	status = "okay";
 	current-speed = <115200>;
 	pinctrl-0 = <&uart0_tx_gpio1 &uart0_rx_gpio3>;
 	pinctrl-names = "default";
+	status = "okay";
 };
 
 &uart1 {
-	status = "disabled";
 	current-speed = <115200>;
 	pinctrl-0 = <&uart1_rx_gpio33 &uart1_tx_gpio32>;
 	pinctrl-names = "default";
+	status = "disabled";
 };
 
 &gpio0 {
+	gpio-reserved-ranges = <20 1>, <24 1>, <28 4>;
 	status = "okay";
 };
 
@@ -108,19 +111,13 @@
 };
 
 &i2c0 {
-	status = "okay";
 	clock-frequency = <I2C_BITRATE_FAST>;
 	sda-gpios = <&gpio0 21 GPIO_OPEN_DRAIN>;
 	scl-gpios = <&gpio0 22 GPIO_OPEN_DRAIN>;
 	pinctrl-0 = <&i2c0_default>;
 	scl-timeout-us = <0>;
 	pinctrl-names = "default";
-
-	pfc8563_rtc: pfc8563@51 {
-		compatible = "nxp,pcf8563";
-		reg = <0x51>;
-		status = "okay";
-	};
+	status = "okay";
 
 	axp192_pmic: axp192@34 {
 		compatible = "x-powers,axp192";
@@ -179,6 +176,13 @@
 				output-high;
 				line-name = "bus_pwr_en";
 			};
+
+			spk_en: axp192_gpio2 {
+				gpio-hog;
+				gpios = <2 GPIO_ACTIVE_HIGH>;
+				output-high;
+				line-name = "spk-en";
+			};
 		};
 	};
 
@@ -190,33 +194,39 @@
 		screen-width = <320>;
 		screen-height = <240>;
 	};
+
+	pfc8563_rtc: pfc8563@51 {
+		compatible = "nxp,pcf8563";
+		reg = <0x51>;
+		status = "okay";
+	};
 };
 
 &i2c1 {
-	status = "disabled";
 	clock-frequency = <I2C_BITRATE_STANDARD>;
 	sda-gpios = <&gpio1 0 GPIO_OPEN_DRAIN>;
 	scl-gpios = <&gpio1 1 GPIO_OPEN_DRAIN>;
 	pinctrl-0 = <&i2c1_default>;
 	pinctrl-names = "default";
+	status = "disabled";
 };
 
 &spi3 {
 	#address-cells = <1>;
 	#size-cells = <0>;
-	status = "okay";
 	pinctrl-0 = <&spim3_default>;
 	pinctrl-names = "default";
 	dma-enabled;
 	clock-frequency = <20000000>;
 	cs-gpios = <&gpio0 5 GPIO_ACTIVE_LOW>,
 		   <&gpio0 4 GPIO_ACTIVE_LOW>;
+	status = "okay";
 
 	sd0: sd@1 {
 		compatible = "zephyr,sdhc-spi-slot";
 		reg = <1>;
-		status = "okay";
 		spi-max-frequency = <20000000>;
+		status = "okay";
 
 		mmc {
 			compatible = "zephyr,sdmmc-disk";
@@ -224,6 +234,12 @@
 			status = "okay";
 		};
 	};
+};
+
+&i2s0 {
+	pinctrl-0 = <&i2s0_default>;
+	pinctrl-names = "default";
+	status = "okay";
 };
 
 &timer0 {

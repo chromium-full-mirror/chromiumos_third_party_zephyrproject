@@ -33,10 +33,6 @@
 #define CONFIG_LOG_BACKEND_RTT_RETRY_CNT 10
 #endif
 
-#if defined(CONFIG_LOG_BACKEND_RTT_OUTPUT_DICTIONARY_HEX)
-static const uint8_t LOG_HEX_SEP[10] = "##ZLOGV1##";
-#endif
-
 #define DROP_MAX 99
 
 #define DROP_MSG "messages dropped:    \r\n"
@@ -282,7 +278,29 @@ static int data_out(uint8_t *data, size_t length, void *ctx)
 	return logging_func(data, length, ctx);
 }
 
-LOG_OUTPUT_DEFINE(log_output_rtt, data_out, char_buf, sizeof(char_buf));
+static int get_available(void *ctx)
+{
+	ARG_UNUSED(ctx);
+
+	int space;
+
+	if (IS_ENABLED(CONFIG_LOG_BACKEND_RTT_MODE_OVERWRITE)) {
+		space = _SEGGER_RTT.aUp[CONFIG_LOG_BACKEND_RTT_BUFFER].SizeOfBuffer;
+	} else {
+		space = SEGGER_RTT_GetAvailWriteSpace(CONFIG_LOG_BACKEND_RTT_BUFFER);
+	}
+
+	/* In hex mode each byte is encoded as 2 characters */
+	if (IS_ENABLED(CONFIG_LOG_BACKEND_RTT_OUTPUT_DICTIONARY_HEX)) {
+		space /= 2;
+	}
+
+	return space;
+}
+
+LOG_OUTPUT_EXT_DEFINE(log_output_rtt, data_out,
+		      IS_ENABLED(CONFIG_LOG_BACKEND_RTT_OUTPUT_DICTIONARY) ? get_available : NULL,
+		      char_buf, sizeof(char_buf));
 
 static void log_backend_rtt_cfg(void)
 {
@@ -297,9 +315,11 @@ static void log_backend_rtt_init(struct log_backend const *const backend)
 		log_backend_rtt_cfg();
 	}
 
-#if defined(CONFIG_LOG_BACKEND_RTT_OUTPUT_DICTIONARY_HEX)
-	logging_func((uint8_t *)LOG_HEX_SEP, sizeof(LOG_HEX_SEP), NULL);
-#endif
+	if (IS_ENABLED(CONFIG_LOG_BACKEND_RTT_OUTPUT_DICTIONARY_HEX)) {
+		static const char hex_sep[LOG_DICT_SEP_LEN] = LOG_DICT_HEX_SEP;
+
+		logging_func((uint8_t *)hex_sep, sizeof(hex_sep), NULL);
+	}
 
 	host_present = true;
 	line_pos = line_buf;

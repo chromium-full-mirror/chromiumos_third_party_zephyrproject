@@ -5,7 +5,10 @@
  */
 
 #define DT_DRV_COMPAT ite_it8xxx2_flash_controller
-#define SOC_NV_FLASH_NODE DT_INST(0, soc_nv_flash)
+
+#include "flash_priv.h"
+
+#define SOC_NV_FLASH_NODE SOC_NV_FLASH_CHILD_NODE(0)
 
 #define FLASH_WRITE_BLK_SZ DT_PROP(SOC_NV_FLASH_NODE, write_block_size)
 #define FLASH_ERASE_BLK_SZ DT_PROP(SOC_NV_FLASH_NODE, erase_block_size)
@@ -89,6 +92,15 @@ static const struct flash_parameters flash_it8xxx2_parameters = {
 	.write_block_size = FLASH_WRITE_BLK_SZ,
 	.erase_value = 0xff,
 };
+
+static bool __soc_ram_code flash_it8xxx2_is_valid_range(off_t offset, size_t len)
+{
+	if ((offset < 0) || (offset >= (off_t)CHIP_FLASH_SIZE_BYTES)) {
+		return false;
+	}
+
+	return len <= (CHIP_FLASH_SIZE_BYTES - (size_t)offset);
+}
 
 void __soc_ram_code ramcode_reset_i_cache(void)
 {
@@ -209,7 +221,9 @@ void __soc_ram_code ramcode_flash_cmd_read_status(enum flash_status_mask mask,
 	 */
 	while ((flash_regs->SMFI_ECINDDR & mask) != target) {
 		/* read status and check if it is we want. */
-		;
+		for (volatile int delay = 0; delay < 100; delay++) {
+			/* Inline delay to ensure this is RAM resident */
+		}
 	}
 
 	/* transaction done, drive #CS high */
@@ -350,6 +364,14 @@ static int __soc_ram_code flash_it8xxx2_read(const struct device *dev, off_t off
 	uint8_t *data_t = data;
 	int i;
 
+	if (len == 0U) {
+		return 0;
+	}
+
+	if (!flash_it8xxx2_is_valid_range(offset, len)) {
+		return -EINVAL;
+	}
+
 	for (i = 0; i < len; i++) {
 		flash_regs->SMFI_ECINDAR3 = EC_INDIRECT_READ_INTERNAL_FLASH;
 		flash_regs->SMFI_ECINDAR2 = (offset >> 16) & GENMASK(7, 0);
@@ -375,6 +397,14 @@ static int __soc_ram_code flash_it8xxx2_write(const struct device *dev, off_t of
 	struct flash_it8xxx2_dev_data *data = dev->data;
 	int ret = -EINVAL;
 	unsigned int key;
+
+	if (len == 0U) {
+		return 0;
+	}
+
+	if (!flash_it8xxx2_is_valid_range(offset, len)) {
+		return -EINVAL;
+	}
 
 	/*
 	 * Check that the offset and length are multiples of the write
@@ -417,6 +447,14 @@ static int __soc_ram_code flash_it8xxx2_erase(const struct device *dev, off_t of
 	struct flash_it8xxx2_dev_data *data = dev->data;
 	int v_size = len, v_addr = offset, ret = -EINVAL;
 	unsigned int key;
+
+	if (len == 0U) {
+		return 0;
+	}
+
+	if (!flash_it8xxx2_is_valid_range(offset, len)) {
+		return -EINVAL;
+	}
 
 	/*
 	 * Check that the offset and length are multiples of the write

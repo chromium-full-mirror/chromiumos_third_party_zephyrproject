@@ -33,10 +33,29 @@
 extern "C" {
 #endif
 
-#define NET_ICMPV4_ECHO_REQUEST 8    /**< ICMPv4 Echo-Request */
-#define NET_ICMPV4_ECHO_REPLY   0    /**< ICMPv4 Echo-Reply */
-#define NET_ICMPV6_ECHO_REQUEST 128  /**< ICMPv6 Echo-Request */
-#define NET_ICMPV6_ECHO_REPLY   129  /**< ICMPv6 Echo-Reply */
+#define NET_ICMPV4_ECHO_REPLY    0  /**< ICMPv4 Echo-Reply */
+#define NET_ICMPV4_DST_UNREACH   3  /**< ICMPv4 Destination Unreachable */
+#define NET_ICMPV4_SOURCE_QUENCH 4  /**< ICMPv4 Source Quench */
+#define NET_ICMPV4_REDIRECT      5  /**< ICMPv4 Redirect */
+#define NET_ICMPV4_ECHO_REQUEST  8  /**< ICMPv4 Echo-Request */
+#define NET_ICMPV4_TIME_EXCEEDED 11 /**< ICMPv4 Time Exceeded */
+#define NET_ICMPV4_PARAM_PROBLEM 12 /**< ICMPv4 Parameter Problem */
+
+#define NET_ICMPV6_DST_UNREACH    1   /**< ICMPv6 Destination Unreachable */
+#define NET_ICMPV6_PACKET_TOO_BIG 2   /**< ICMPv6 Packet Too Big */
+#define NET_ICMPV6_TIME_EXCEEDED  3   /**< ICMPv6 Time Exceeded */
+#define NET_ICMPV6_PARAM_PROBLEM  4   /**< ICMPv6 Parameter Problem */
+#define NET_ICMPV6_ECHO_REQUEST   128 /**< ICMPv6 Echo-Request */
+#define NET_ICMPV6_ECHO_REPLY     129 /**< ICMPv6 Echo-Reply */
+#define NET_ICMPV6_MLD_QUERY      130 /**< ICMPv6 Multicast Listener Query */
+#define NET_ICMPV6_MLDV1_REPORT   131 /**< ICMPv6 Multicast Listener Report v1 */
+#define NET_ICMPV6_MLDV1_DONE     132 /**< ICMPv6 Multicast Listener Done v1 */
+#define NET_ICMPV6_RS             133 /**< ICMPv6 Router Solicitation */
+#define NET_ICMPV6_RA             134 /**< ICMPv6 Router Advertisement */
+#define NET_ICMPV6_NS             135 /**< ICMPv6 Neighbor Solicitation */
+#define NET_ICMPV6_NA             136 /**< ICMPv6 Neighbor Advertisement */
+#define NET_ICMPV6_REDIRECT       137 /**< ICMPv6 Redirect */
+#define NET_ICMPV6_MLDV2          143 /**< ICMPv6 Multicast Listener Report v2 */
 
 struct net_icmp_ctx;
 struct net_icmp_ip_hdr;
@@ -51,12 +70,19 @@ struct net_icmp_ping_params;
  * @param ip_hdr IP header of the packet.
  * @param icmp_hdr ICMP header of the packet.
  * @param user_data A valid pointer to user data or NULL
+ *
+ * @retval NET_OK The packet was handled successfully and no further
+ *         handlers will be called.
+ * @retval NET_CONTINUE The packet was not handled by this handler
+ *         and should be passed to the next one.
+ * @retval NET_DROP The packet should be dropped and no further handlers
+ *         will be called.
  */
-typedef int (*net_icmp_handler_t)(struct net_icmp_ctx *ctx,
-				  struct net_pkt *pkt,
-				  struct net_icmp_ip_hdr *ip_hdr,
-				  struct net_icmp_hdr *icmp_hdr,
-				  void *user_data);
+typedef enum net_verdict (*net_icmp_handler_t)(struct net_icmp_ctx *ctx,
+					       struct net_pkt *pkt,
+					       struct net_icmp_ip_hdr *ip_hdr,
+					       struct net_icmp_hdr *icmp_hdr,
+					       void *user_data);
 
 /**
  * @typedef net_icmp_offload_ping_handler_t

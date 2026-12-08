@@ -8,17 +8,18 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/drivers/adc.h>
+#include <zephyr/dt-bindings/adc/stm32_adc.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/pm/device_runtime.h>
 #include <stm32_ll_adc.h>
 
 LOG_MODULE_REGISTER(stm32_vbat, CONFIG_SENSOR_LOG_LEVEL);
 
-#if DT_HAS_COMPAT_STATUS_OKAY(st_stm32_vbat)
-#define DT_DRV_COMPAT st_stm32_vbat
-#else
-#error "No compatible devicetree node found"
-#endif
+#ifdef CONFIG_STM32_HAL2
+#define STM32_ADC_COMMON_INSTANCE	ADC_COMMON_INSTANCE
+#else /* CONFIG_STM32_HAL2 */
+#define STM32_ADC_COMMON_INSTANCE	__LL_ADC_COMMON_INSTANCE
+#endif /* CONFIG_STM32_HAL2 */
 
 struct stm32_vbat_data {
 	const struct device *adc;
@@ -39,7 +40,6 @@ static int stm32_vbat_sample_fetch(const struct device *dev, enum sensor_channel
 	struct stm32_vbat_data *data = dev->data;
 	struct adc_sequence *sp = &data->adc_seq;
 	int rc;
-	uint32_t path;
 
 	if (chan != SENSOR_CHAN_ALL && chan != SENSOR_CHAN_VOLTAGE) {
 		return -ENOTSUP;
@@ -48,25 +48,19 @@ static int stm32_vbat_sample_fetch(const struct device *dev, enum sensor_channel
 	k_mutex_lock(&data->mutex, K_FOREVER);
 	pm_device_runtime_get(data->adc);
 
-	rc = adc_channel_setup(data->adc, &data->adc_cfg);
+	if (!IS_ENABLED(CONFIG_STM32_VBAT_INJECTED)) {
+		rc = adc_channel_setup(data->adc, &data->adc_cfg);
 
-	if (rc) {
-		LOG_DBG("Setup AIN%u got %d", data->adc_cfg.channel_id, rc);
-		goto unlock;
+		if (rc != 0) {
+			LOG_DBG("Setup AIN%u got %d", data->adc_cfg.channel_id, rc);
+			goto unlock;
+		}
 	}
-
-	path = LL_ADC_GetCommonPathInternalCh(__LL_ADC_COMMON_INSTANCE(data->adc_base));
-	LL_ADC_SetCommonPathInternalCh(__LL_ADC_COMMON_INSTANCE(data->adc_base),
-				       LL_ADC_PATH_INTERNAL_VBAT | path);
 
 	rc = adc_read(data->adc, sp);
 	if (rc == 0) {
 		data->raw = data->sample_buffer;
 	}
-
-	path = LL_ADC_GetCommonPathInternalCh(__LL_ADC_COMMON_INSTANCE(data->adc_base));
-	LL_ADC_SetCommonPathInternalCh(__LL_ADC_COMMON_INSTANCE(data->adc_base),
-				       path &= ~LL_ADC_PATH_INTERNAL_VBAT);
 
 unlock:
 	pm_device_runtime_put(data->adc);
@@ -110,7 +104,7 @@ static int stm32_vbat_init(const struct device *dev)
 	}
 
 	if (!device_is_ready(data->adc)) {
-		LOG_ERR("Device %s is not ready", data->adc->name);
+		LOG_ERR_DEVICE_NOT_READY(data->adc);
 		return -ENODEV;
 	}
 
@@ -119,38 +113,61 @@ static int stm32_vbat_init(const struct device *dev)
 		.buffer = &data->sample_buffer,
 		.buffer_size = sizeof(data->sample_buffer),
 		.resolution = 12U,
+#ifdef CONFIG_STM32_VBAT_INJECTED
+		.priority = 1,
+#endif /* CONFIG_STM32_VBAT_INJECTED */
 	};
+
+	if (IS_ENABLED(CONFIG_STM32_VBAT_INJECTED)) {
+		int rc = adc_channel_setup(data->adc, &data->adc_cfg);
+
+		if (rc != 0) {
+			LOG_DBG("Setup AIN%u got %d", data->adc_cfg.channel_id, rc);
+			return rc;
+		}
+	}
 
 	return 0;
 }
 
-#define ASSERT_VBAT_ADC_ENABLED(inst)	\
-	BUILD_ASSERT(DT_NODE_HAS_STATUS_OKAY(DT_INST_IO_CHANNELS_CTLR(inst)),			\
-		"ADC instance '" DT_NODE_FULL_NAME(DT_INST_IO_CHANNELS_CTLR(inst)) "' needed "	\
-		"by Vbat sensor '" DT_NODE_FULL_NAME(DT_DRV_INST(inst)) "' is not enabled")
+#define ASSERT_VBAT_ADC_ENABLED(node_id)							\
+	BUILD_ASSERT(DT_NODE_HAS_STATUS_OKAY(DT_IO_CHANNELS_CTLR(node_id)),			\
+		"ADC instance '" DT_NODE_FULL_NAME(DT_IO_CHANNELS_CTLR(node_id)) "' needed "	\
+		"by sensor '" DT_NODE_FULL_NAME(node_id) "' is not enabled")
 
-#define STM32_VBAT_DEFINE(inst)									\
-	ASSERT_VBAT_ADC_ENABLED(inst);								\
+#define STM32_VBAT_DEFINE(node_id, ord)								\
+	ASSERT_VBAT_ADC_ENABLED(node_id);							\
 												\
-	static struct stm32_vbat_data stm32_vbat_dev_data_##inst = {				\
-		.adc = DEVICE_DT_GET(DT_INST_IO_CHANNELS_CTLR(inst)),				\
-		.adc_base = (ADC_TypeDef *)DT_REG_ADDR(DT_INST_IO_CHANNELS_CTLR(inst)),		\
+	static struct stm32_vbat_data CONCAT(stm32_vbat_dev_data_, ord) = {			\
+		.adc = DEVICE_DT_GET(DT_IO_CHANNELS_CTLR(node_id)),				\
+		.adc_base = (ADC_TypeDef *)DT_REG_ADDR(DT_IO_CHANNELS_CTLR(node_id)),		\
 		.adc_cfg = {									\
 			.gain = ADC_GAIN_1,							\
 			.reference = ADC_REF_INTERNAL,						\
 			.acquisition_time = ADC_ACQ_TIME_MAX,					\
-			.channel_id = DT_INST_IO_CHANNELS_INPUT(inst),				\
+			.channel_id = DT_IO_CHANNELS_INPUT(node_id),				\
 			.differential = 0,							\
+			COND_CASE_1(								\
+				DT_NODE_HAS_COMPAT(node_id, st_stm32_vbat),			\
+				(.input_positive = STM32_ADC_INPUT_VBAT),			\
+				DT_NODE_HAS_COMPAT(node_id, st_stm32_vddcore),			\
+				(.input_positive = STM32_ADC_INPUT_VDDCORE),			\
+				(.input_positive = STM32_ADC_INPUT_NONE))			\
 		},										\
 	};											\
 												\
-	static const struct stm32_vbat_config stm32_vbat_dev_config_##inst = {			\
-		.ratio = DT_INST_PROP(inst, ratio),						\
+	static const struct stm32_vbat_config CONCAT(stm32_vbat_dev_config_, ord) = {		\
+		.ratio = DT_PROP_OR(node_id, ratio, 1),						\
 	};											\
 												\
-	SENSOR_DEVICE_DT_INST_DEFINE(inst, stm32_vbat_init, NULL,				\
-			      &stm32_vbat_dev_data_##inst, &stm32_vbat_dev_config_##inst,	\
-			      POST_KERNEL, CONFIG_SENSOR_INIT_PRIORITY,				\
-			      &stm32_vbat_driver_api);
+	SENSOR_DEVICE_DT_DEFINE(node_id, stm32_vbat_init, NULL,					\
+				&CONCAT(stm32_vbat_dev_data_, ord),				\
+				&CONCAT(stm32_vbat_dev_config_, ord),				\
+				POST_KERNEL, CONFIG_SENSOR_INIT_PRIORITY,			\
+				&stm32_vbat_driver_api);
 
-DT_INST_FOREACH_STATUS_OKAY(STM32_VBAT_DEFINE)
+#define STM32_VBAT_FOREACH_DEFINE(node_id)							\
+	STM32_VBAT_DEFINE(node_id, DT_DEP_ORD(node_id))
+
+DT_FOREACH_STATUS_OKAY(st_stm32_vbat, STM32_VBAT_FOREACH_DEFINE)
+DT_FOREACH_STATUS_OKAY(st_stm32_vddcore, STM32_VBAT_FOREACH_DEFINE)

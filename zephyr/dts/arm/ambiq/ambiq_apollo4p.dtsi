@@ -60,25 +60,13 @@
 		};
 	};
 
-	/* TCM */
-	tcm: tcm@10000000 {
-		compatible = "zephyr,memory-region";
-		reg = <0x10000000 0x10000>;
-		zephyr,memory-region = "ITCM";
-	};
-
-	/* SRAM */
-	sram0: memory@10010000 {
-		compatible = "mmio-sram";
-		reg = <0x10010000 0x2B0000>;
-	};
-
 	soc {
 		compatible = "ambiq,apollo4p", "ambiq,apollo4x", "simple-bus";
 
 		flash: flash-controller@18000 {
 			compatible = "ambiq,flash-controller";
 			reg = <0x00018000 0x1e8000>;
+			ranges;
 
 			#address-cells = <1>;
 			#size-cells = <1>;
@@ -87,14 +75,20 @@
 			flash0: flash@18000 {
 				compatible = "soc-nv-flash";
 				reg = <0x00018000 0x1e8000>;
+				ranges = <0x0 0x00018000 0x1e8000>;
+				erase-block-size = <2048>;
+				write-block-size = <16>;
+				#address-cells = <1>;
+				#size-cells = <1>;
 			};
 		};
 
-		stimer0: stimer@40008800 {
-			compatible = "ambiq,stimer";
-			reg = <0x40008800 0x80>;
-			interrupts = <32 0>;
-			status = "okay";
+		rtc0: rtc@40004800 {
+			compatible = "ambiq,rtc";
+			reg = <0x40004800 0x210>;
+			interrupts = <2 0>;
+			alarms-count = <1>;
+			status = "disabled";
 		};
 
 		timer0: timer@40008000 {
@@ -110,8 +104,8 @@
 
 			pwm {
 				compatible = "ambiq,timer-pwm";
-				status = "disabled";
 				#pwm-cells = <3>;
+				status = "disabled";
 			};
 		};
 
@@ -128,8 +122,8 @@
 
 			pwm {
 				compatible = "ambiq,timer-pwm";
-				status = "disabled";
 				#pwm-cells = <3>;
+				status = "disabled";
 			};
 		};
 
@@ -146,8 +140,8 @@
 
 			pwm {
 				compatible = "ambiq,timer-pwm";
-				status = "disabled";
 				#pwm-cells = <3>;
+				status = "disabled";
 			};
 		};
 
@@ -164,8 +158,8 @@
 
 			pwm {
 				compatible = "ambiq,timer-pwm";
-				status = "disabled";
 				#pwm-cells = <3>;
+				status = "disabled";
 			};
 		};
 
@@ -182,14 +176,14 @@
 
 			pwm {
 				compatible = "ambiq,timer-pwm";
-				status = "disabled";
 				#pwm-cells = <3>;
+				status = "disabled";
 			};
 		};
 
 		timer5: timer@400080a0 {
 			compatible = "ambiq,timer";
-			reg = <0x400080A0 0x20>;
+			reg = <0x400080a0 0x20>;
 			interrupts = <72 0>;
 			clk-source = "CLK_SELECT_HFRC_DIV64";
 
@@ -200,14 +194,14 @@
 
 			pwm {
 				compatible = "ambiq,timer-pwm";
-				status = "disabled";
 				#pwm-cells = <3>;
+				status = "disabled";
 			};
 		};
 
 		timer6: timer@400080c0 {
 			compatible = "ambiq,timer";
-			reg = <0x400080C0 0x20>;
+			reg = <0x400080c0 0x20>;
 			interrupts = <73 0>;
 			clk-source = "CLK_SELECT_HFRC_DIV64";
 
@@ -218,14 +212,14 @@
 
 			pwm {
 				compatible = "ambiq,timer-pwm";
-				status = "disabled";
 				#pwm-cells = <3>;
+				status = "disabled";
 			};
 		};
 
 		timer7: timer@400080e0 {
 			compatible = "ambiq,timer";
-			reg = <0x400080E0 0x20>;
+			reg = <0x400080e0 0x20>;
 			interrupts = <74 0>;
 			clk-source = "CLK_SELECT_HFRC_DIV64";
 
@@ -236,8 +230,8 @@
 
 			pwm {
 				compatible = "ambiq,timer-pwm";
-				status = "disabled";
 				#pwm-cells = <3>;
+				status = "disabled";
 			};
 		};
 
@@ -254,8 +248,8 @@
 
 			pwm {
 				compatible = "ambiq,timer-pwm";
-				status = "disabled";
 				#pwm-cells = <3>;
+				status = "disabled";
 			};
 		};
 
@@ -272,8 +266,8 @@
 
 			pwm {
 				compatible = "ambiq,timer-pwm";
-				status = "disabled";
 				#pwm-cells = <3>;
+				status = "disabled";
 			};
 		};
 
@@ -290,8 +284,8 @@
 
 			pwm {
 				compatible = "ambiq,timer-pwm";
-				status = "disabled";
 				#pwm-cells = <3>;
+				status = "disabled";
 			};
 		};
 
@@ -308,8 +302,8 @@
 
 			pwm {
 				compatible = "ambiq,timer-pwm";
-				status = "disabled";
 				#pwm-cells = <3>;
+				status = "disabled";
 			};
 		};
 
@@ -326,14 +320,14 @@
 
 			pwm {
 				compatible = "ambiq,timer-pwm";
-				status = "disabled";
 				#pwm-cells = <3>;
+				status = "disabled";
 			};
 		};
 
 		timer13: timer@400081a0 {
 			compatible = "ambiq,timer";
-			reg = <0x400081A0 0x20>;
+			reg = <0x400081a0 0x20>;
 			interrupts = <80 0>;
 			clk-source = "CLK_SELECT_HFRC_DIV64";
 
@@ -344,14 +338,14 @@
 
 			pwm {
 				compatible = "ambiq,timer-pwm";
-				status = "disabled";
 				#pwm-cells = <3>;
+				status = "disabled";
 			};
 		};
 
 		timer14: timer@400081c0 {
 			compatible = "ambiq,timer";
-			reg = <0x400081C0 0x20>;
+			reg = <0x400081c0 0x20>;
 			interrupts = <81 0>;
 			clk-source = "CLK_SELECT_HFRC_DIV64";
 
@@ -362,14 +356,14 @@
 
 			pwm {
 				compatible = "ambiq,timer-pwm";
-				status = "disabled";
 				#pwm-cells = <3>;
+				status = "disabled";
 			};
 		};
 
 		timer15: timer@400081e0 {
 			compatible = "ambiq,timer";
-			reg = <0x400081E0 0x20>;
+			reg = <0x400081e0 0x20>;
 			interrupts = <82 0>;
 			clk-source = "CLK_SELECT_HFRC_DIV64";
 
@@ -380,8 +374,73 @@
 
 			pwm {
 				compatible = "ambiq,timer-pwm";
-				status = "disabled";
 				#pwm-cells = <3>;
+				status = "disabled";
+			};
+		};
+
+		stimer0: stimer@40008800 {
+			compatible = "ambiq,stimer";
+			reg = <0x40008800 0x80>;
+			interrupts = <32 0>;
+			status = "okay";
+		};
+
+		pinctrl: pin-controller@40010000 {
+			compatible = "ambiq,apollo4-pinctrl";
+			reg = <0x40010000 0x800>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			gpio: gpio@40010000 {
+				compatible = "ambiq,gpio";
+				reg = <0x40010000>;
+				ranges;
+				gpio-map-mask = <0xffffffe0 0xffffffc0>;
+				gpio-map-pass-thru = <0x1f 0x3f>;
+				gpio-map = <0x00 0x0 &gpio0_31 0x0 0x0
+					    0x20 0x0 &gpio32_63 0x0 0x0
+					    0x40 0x0 &gpio64_95 0x0 0x0
+					    0x60 0x0 &gpio96_127 0x0 0x0>;
+				#gpio-cells = <2>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				gpio0_31: gpio0_31@0 {
+					compatible = "ambiq,gpio-bank";
+					reg = <0>;
+					gpio-controller;
+					#gpio-cells = <2>;
+					interrupts = <56 0>;
+					status = "disabled";
+				};
+
+				gpio32_63: gpio32_63@80 {
+					compatible = "ambiq,gpio-bank";
+					reg = <0x80>;
+					gpio-controller;
+					#gpio-cells = <2>;
+					interrupts = <57 0>;
+					status = "disabled";
+				};
+
+				gpio64_95: gpio64_95@100 {
+					compatible = "ambiq,gpio-bank";
+					reg = <0x100>;
+					gpio-controller;
+					#gpio-cells = <2>;
+					interrupts = <58 0>;
+					status = "disabled";
+				};
+
+				gpio96_127: gpio96_127@180 {
+					compatible = "ambiq,gpio-bank";
+					reg = <0x180>;
+					gpio-controller;
+					#gpio-cells = <2>;
+					interrupts = <59 0>;
+					status = "disabled";
+				};
 			};
 		};
 
@@ -417,6 +476,45 @@
 			status = "disabled";
 		};
 
+		wdt0: watchdog@40024000 {
+			compatible = "ambiq,watchdog";
+			reg = <0x40024000 0x400>;
+			interrupts = <1 0>;
+			clock-frequency = <16>;
+			status = "disabled";
+		};
+
+		ios0: ios@40034000 {
+			compatible = "ambiq,ios";
+			reg = <0x40034000 0x1000>;
+			interrupts = <4 0>, <5 0>;
+
+			spi {
+				compatible = "ambiq,spid";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
+
+			i2c {
+				compatible = "ambiq,ios-i2c";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
+		};
+
+		adc0: adc@40038000 {
+			compatible = "ambiq,adc";
+			reg = <0x40038000 0x400>;
+			interrupts = <19 0>;
+			interrupt-names = "ADC";
+			channel-count = <10>;
+			internal-vref-mv = <1190>;
+			#io-channel-cells = <1>;
+			status = "disabled";
+		};
+
 		iom0: iom@40050000 {
 			compatible = "ambiq,iom";
 			reg = <0x40050000 0x1000>;
@@ -426,16 +524,16 @@
 				compatible = "ambiq,spi";
 				#address-cells = <1>;
 				#size-cells = <0>;
-				status = "disabled";
 				zephyr,pm-device-runtime-auto;
+				status = "disabled";
 			};
 
 			i2c {
 				compatible = "ambiq,i2c";
 				#address-cells = <1>;
 				#size-cells = <0>;
-				status = "disabled";
 				zephyr,pm-device-runtime-auto;
+				status = "disabled";
 			};
 		};
 
@@ -448,16 +546,16 @@
 				compatible = "ambiq,spi";
 				#address-cells = <1>;
 				#size-cells = <0>;
-				status = "disabled";
 				zephyr,pm-device-runtime-auto;
+				status = "disabled";
 			};
 
 			i2c {
 				compatible = "ambiq,i2c";
 				#address-cells = <1>;
 				#size-cells = <0>;
-				status = "disabled";
 				zephyr,pm-device-runtime-auto;
+				status = "disabled";
 			};
 		};
 
@@ -470,16 +568,16 @@
 				compatible = "ambiq,spi";
 				#address-cells = <1>;
 				#size-cells = <0>;
-				status = "disabled";
 				zephyr,pm-device-runtime-auto;
+				status = "disabled";
 			};
 
 			i2c {
 				compatible = "ambiq,i2c";
 				#address-cells = <1>;
 				#size-cells = <0>;
-				status = "disabled";
 				zephyr,pm-device-runtime-auto;
+				status = "disabled";
 			};
 		};
 
@@ -492,16 +590,16 @@
 				compatible = "ambiq,spi";
 				#address-cells = <1>;
 				#size-cells = <0>;
-				status = "disabled";
 				zephyr,pm-device-runtime-auto;
+				status = "disabled";
 			};
 
 			i2c {
 				compatible = "ambiq,i2c";
 				#address-cells = <1>;
 				#size-cells = <0>;
-				status = "disabled";
 				zephyr,pm-device-runtime-auto;
+				status = "disabled";
 			};
 		};
 
@@ -514,16 +612,16 @@
 				compatible = "ambiq,spi";
 				#address-cells = <1>;
 				#size-cells = <0>;
-				status = "disabled";
 				zephyr,pm-device-runtime-auto;
+				status = "disabled";
 			};
 
 			i2c {
 				compatible = "ambiq,i2c";
 				#address-cells = <1>;
 				#size-cells = <0>;
-				status = "disabled";
 				zephyr,pm-device-runtime-auto;
+				status = "disabled";
 			};
 		};
 
@@ -536,16 +634,16 @@
 				compatible = "ambiq,spi";
 				#address-cells = <1>;
 				#size-cells = <0>;
-				status = "disabled";
 				zephyr,pm-device-runtime-auto;
+				status = "disabled";
 			};
 
 			i2c {
 				compatible = "ambiq,i2c";
 				#address-cells = <1>;
 				#size-cells = <0>;
-				status = "disabled";
 				zephyr,pm-device-runtime-auto;
+				status = "disabled";
 			};
 		};
 
@@ -558,16 +656,16 @@
 				compatible = "ambiq,spi";
 				#address-cells = <1>;
 				#size-cells = <0>;
-				status = "disabled";
 				zephyr,pm-device-runtime-auto;
+				status = "disabled";
 			};
 
 			i2c {
 				compatible = "ambiq,i2c";
 				#address-cells = <1>;
 				#size-cells = <0>;
-				status = "disabled";
 				zephyr,pm-device-runtime-auto;
+				status = "disabled";
 			};
 		};
 
@@ -580,28 +678,17 @@
 				compatible = "ambiq,spi";
 				#address-cells = <1>;
 				#size-cells = <0>;
-				status = "disabled";
 				zephyr,pm-device-runtime-auto;
+				status = "disabled";
 			};
 
 			i2c {
 				compatible = "ambiq,i2c";
 				#address-cells = <1>;
 				#size-cells = <0>;
-				status = "disabled";
 				zephyr,pm-device-runtime-auto;
+				status = "disabled";
 			};
-		};
-
-		adc0: adc@40038000 {
-			compatible = "ambiq,adc";
-			reg = <0x40038000 0x400>;
-			interrupts = <19 0>;
-			interrupt-names = "ADC";
-			channel-count = <10>;
-			internal-vref-mv = <1190>;
-			status = "disabled";
-			#io-channel-cells = <1>;
 		};
 
 		mspi0: spi@40060000 {
@@ -631,14 +718,6 @@
 			status = "disabled";
 		};
 
-		rtc0: rtc@40004800 {
-			compatible = "ambiq,rtc";
-			reg = <0x40004800 0x210>;
-			interrupts = <2 0>;
-			alarms-count = <1>;
-			status = "disabled";
-		};
-
 		sdio0: sdio@40070000 {
 			compatible = "ambiq,sdio";
 			reg = <0x40070000 0x100>;
@@ -646,84 +725,31 @@
 			max-bus-freq = <96000000>;
 			min-bus-freq = <375000>;
 			power-delay-ms = <50>;
-			status = "disabled";
 			zephyr,pm-device-runtime-auto;
+			status = "disabled";
 		};
 
 		usb: usb@400b0000 {
 			compatible = "ambiq,usb";
-			reg = <0x400B0000 0x4100>;
+			reg = <0x400b0000 0x4100>;
 			interrupts = <27 0>;
 			num-bidir-endpoints = <6>;
 			maximum-speed = "full-speed";
 			status = "disabled";
 		};
+	};
 
-		pinctrl: pin-controller@40010000 {
-			compatible = "ambiq,apollo4-pinctrl";
-			reg = <0x40010000 0x800>;
-			#address-cells = <1>;
-			#size-cells = <0>;
+	/* TCM */
+	tcm: tcm@10000000 {
+		compatible = "zephyr,memory-region";
+		reg = <0x10000000 0x10000>;
+		zephyr,memory-region = "ITCM";
+	};
 
-			gpio: gpio@40010000 {
-				compatible = "ambiq,gpio";
-				gpio-map-mask = <0xffffffe0 0xffffffc0>;
-				gpio-map-pass-thru = <0x1f 0x3f>;
-				gpio-map = <0x00 0x0 &gpio0_31 0x0 0x0
-					    0x20 0x0 &gpio32_63 0x0 0x0
-					    0x40 0x0 &gpio64_95 0x0 0x0
-					    0x60 0x0 &gpio96_127 0x0 0x0>;
-				reg = <0x40010000>;
-				#gpio-cells = <2>;
-				#address-cells = <1>;
-				#size-cells = <0>;
-				ranges;
-
-				gpio0_31: gpio0_31@0 {
-					compatible = "ambiq,gpio-bank";
-					gpio-controller;
-					#gpio-cells = <2>;
-					reg = <0>;
-					interrupts = <56 0>;
-					status = "disabled";
-				};
-
-				gpio32_63: gpio32_63@80 {
-					compatible = "ambiq,gpio-bank";
-					gpio-controller;
-					#gpio-cells = <2>;
-					reg = <0x80>;
-					interrupts = <57 0>;
-					status = "disabled";
-				};
-
-				gpio64_95: gpio64_95@100 {
-					compatible = "ambiq,gpio-bank";
-					gpio-controller;
-					#gpio-cells = <2>;
-					reg = <0x100>;
-					interrupts = <58 0>;
-					status = "disabled";
-				};
-
-				gpio96_127: gpio96_127@180 {
-					compatible = "ambiq,gpio-bank";
-					gpio-controller;
-					#gpio-cells = <2>;
-					reg = <0x180>;
-					interrupts = <59 0>;
-					status = "disabled";
-				};
-			};
-		};
-
-		wdt0: watchdog@40024000 {
-			compatible = "ambiq,watchdog";
-			reg = <0x40024000 0x400>;
-			interrupts = <1 0>;
-			clock-frequency = <16>;
-			status = "disabled";
-		};
+	/* SRAM */
+	sram0: memory@10010000 {
+		compatible = "mmio-sram";
+		reg = <0x10010000 0x2b0000>;
 	};
 };
 

@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <zephyr/dt-bindings/gpio/mikro-bus.h>
 #include "bl54l15_dvk_nrf54l_10_15-pinctrl.dtsi"
 
 / {
@@ -13,22 +14,22 @@
 
 		led0: led_0 {
 			gpios = <&gpio2 9 GPIO_ACTIVE_HIGH>;
-			label = "Green LED 0";
+			label = "Blue LED 0";
 		};
 
 		led1: led_1 {
 			gpios = <&gpio1 10 GPIO_ACTIVE_HIGH>;
-			label = "Green LED 1";
+			label = "Blue LED 1";
 		};
 
 		led2: led_2 {
 			gpios = <&gpio2 7 GPIO_ACTIVE_HIGH>;
-			label = "Green LED 2";
+			label = "Blue LED 2";
 		};
 
 		led3: led_3 {
 			gpios = <&gpio1 14 GPIO_ACTIVE_HIGH>;
-			label = "Green LED 3";
+			label = "Blue LED 3";
 		};
 	};
 
@@ -85,7 +86,52 @@
 		sw2 = &button2;
 		sw3 = &button3;
 		watchdog0 = &wdt31;
+		mcuboot-button0 = &button3;
+		mcuboot-led0 = &led2;
 	};
+
+	mikrobus_header: mikrobus-connector {
+		compatible = "mikro-bus";
+		#gpio-cells = <2>;
+		gpio-map-mask = <0xffffffff 0xffffffc0>;
+		gpio-map-pass-thru = <0 0x3f>;
+		gpio-map =
+			   /* Shared functions listed in () */
+			   <MIKROBUS_AN 0 &gpio1 13 0>,	/* (button 0, ain6) */
+			   <MIKROBUS_RST 0 &gpio0 4 0>,	/* (button 3) */
+			   <MIKROBUS_CS 0 &gpio2 9 0>,	/* (led 0) */
+			   <MIKROBUS_SCK 0 &gpio2 1 0>,
+			   <MIKROBUS_MISO 0 &gpio2 4 0>,
+			   <MIKROBUS_MOSI 0 &gpio2 2 0>,
+			   <MIKROBUS_PWM 0 &gpio1 14 0>,	/* (led 3) */
+			   <MIKROBUS_INT 0 &gpio1 10 0>,	/* (led 1) */
+			   <MIKROBUS_RX 0 &gpio1 8 0>,	/* (button 2) */
+			   <MIKROBUS_TX 0 &gpio1 9 0>,	/* (button 1) */
+			   <MIKROBUS_SCL 0 &gpio1 11 0>,
+			   <MIKROBUS_SDA 0 &gpio1 12 0>;
+	};
+
+	qwiic_connector: qwiic-connector {
+		compatible = "stemma-qt-connector";
+		#gpio-cells = <2>;
+		gpio-map-mask = <0xffffffff 0xffffffc0>;
+		gpio-map-pass-thru = <0 0x3f>;
+		gpio-map = <0 0 &gpio1 11 0>,	/* 4 - SCL */
+			   <1 0 &gpio1 12 0>;	/* 3 - SDA */
+	};
+};
+
+&i2c22 {
+	pinctrl-0 = <&i2c22_default>;
+	pinctrl-1 = <&i2c22_sleep>;
+	pinctrl-names = "default", "sleep";
+};
+
+&pwm20 {
+	pinctrl-0 = <&pwm20_default>;
+	pinctrl-1 = <&pwm20_sleep>;
+	pinctrl-names = "default", "sleep";
+	status = "okay";
 };
 
 &uart20 {
@@ -95,17 +141,17 @@
 	pinctrl-names = "default", "sleep";
 };
 
+&uart21 {
+	current-speed = <115200>;
+	pinctrl-0 = <&uart21_default>;
+	pinctrl-1 = <&uart21_sleep>;
+	pinctrl-names = "default", "sleep";
+};
+
 &uart30 {
 	current-speed = <115200>;
 	pinctrl-0 = <&uart30_default>;
 	pinctrl-1 = <&uart30_sleep>;
-	pinctrl-names = "default", "sleep";
-};
-
-&pwm20 {
-	status = "okay";
-	pinctrl-0 = <&pwm20_default>;
-	pinctrl-1 = <&pwm20_sleep>;
 	pinctrl-names = "default", "sleep";
 };
 

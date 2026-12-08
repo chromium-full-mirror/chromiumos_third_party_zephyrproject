@@ -26,7 +26,8 @@ LOG_MODULE_REGISTER(LOG_MODULE_NAME);
 #include <string.h>
 
 #include <zephyr/init.h>
-#include <zephyr/net/http/parser_url.h>
+#include <zephyr/sys/ringq.h>
+#include <zephyr/net/url.h>
 #include <zephyr/net/lwm2m.h>
 #include <zephyr/net/lwm2m_path.h>
 #include <zephyr/net/net_ip.h>
@@ -73,12 +74,6 @@ LOG_MODULE_REGISTER(LOG_MODULE_NAME);
 
 #define OUTPUT_CONTEXT_IN_USE_MARK (enum coap_block_size)(-1)
 
-#ifdef CONFIG_ZTEST
-#define STATIC
-#else
-#define STATIC static
-#endif
-
 /* Resources */
 
 /* Shared set of in-flight LwM2M messages */
@@ -92,8 +87,27 @@ static struct lwm2m_message *ongoing_block2_tx;
  */
 #define ENCODE_BUFFER_POOL_SIZE (CONFIG_LWM2M_NUM_OUTPUT_BLOCK_CONTEXT + 1)
 /* buffers for serializing big message bodies */
+#if defined(CONFIG_LWM2M_COAP_ENCODE_BUFFER_CUSTOM_SECTION)
+#define ENCODE_BUFFER_BLOCK_SIZE WB_UP(CONFIG_LWM2M_COAP_ENCODE_BUFFER_SIZE)
+/* Only the buffer is in the section. The slab is initialized by the engine, as the
+ * section may not be usable yet when the kernel initializes static memory slabs.
+ * The Kconfig value is already a string literal, so it is not passed through
+ * Z_GENERIC_SECTION(), which would stringify it again.
+ */
+static char body_encode_buffer[ENCODE_BUFFER_POOL_SIZE * ENCODE_BUFFER_BLOCK_SIZE]
+	__aligned(WB_UP(4)) __attribute__((section(CONFIG_LWM2M_COAP_ENCODE_BUFFER_SECTION_NAME)));
+static struct k_mem_slab body_encode_buffer_slab;
+
+static int body_encode_buffer_slab_init(void)
+{
+	return k_mem_slab_init(&body_encode_buffer_slab, body_encode_buffer,
+			       ENCODE_BUFFER_BLOCK_SIZE, ENCODE_BUFFER_POOL_SIZE);
+}
+LWM2M_ENGINE_INIT(body_encode_buffer_slab_init);
+#else
 K_MEM_SLAB_DEFINE_STATIC(body_encode_buffer_slab, CONFIG_LWM2M_COAP_ENCODE_BUFFER_SIZE,
 			 ENCODE_BUFFER_POOL_SIZE, 4);
+#endif
 #endif
 
 /* External resources */
@@ -103,8 +117,8 @@ sys_slist_t *lwm2m_engine_obj_inst_list(void);
 
 static int handle_request(struct coap_packet *request, struct lwm2m_message *msg);
 #if defined(CONFIG_LWM2M_COAP_BLOCK_TRANSFER)
-STATIC int build_msg_block_for_send(struct lwm2m_message *msg, uint16_t block_num,
-				    enum coap_block_size block_size);
+ZTESTABLE_STATIC int build_msg_block_for_send(struct lwm2m_message *msg, uint16_t block_num,
+					      enum coap_block_size block_size);
 struct coap_block_context *lwm2m_output_block_context(void);
 #endif
 
@@ -213,7 +227,7 @@ static void free_block_ctx(struct lwm2m_block_context *ctx)
 }
 
 #if defined(CONFIG_LWM2M_COAP_BLOCK_TRANSFER)
-STATIC int request_output_block_ctx(struct coap_block_context **ctx)
+ZTESTABLE_STATIC int request_output_block_ctx(struct coap_block_context **ctx)
 {
 	int ret = -ENOMEM;
 	int i;
@@ -234,7 +248,7 @@ STATIC int request_output_block_ctx(struct coap_block_context **ctx)
 	return ret;
 }
 
-STATIC void release_output_block_ctx(struct coap_block_context **ctx)
+ZTESTABLE_STATIC void release_output_block_ctx(struct coap_block_context **ctx)
 {
 	int i;
 
@@ -280,8 +294,8 @@ static inline void release_body_encode_buffer(uint8_t **buffer)
 	}
 }
 
-STATIC int build_msg_block_for_send(struct lwm2m_message *msg, uint16_t block_num,
-				    enum coap_block_size block_size)
+ZTESTABLE_STATIC int build_msg_block_for_send(struct lwm2m_message *msg, uint16_t block_num,
+					      enum coap_block_size block_size)
 {
 	int ret;
 	uint16_t payload_size;
@@ -390,7 +404,7 @@ STATIC int build_msg_block_for_send(struct lwm2m_message *msg, uint16_t block_nu
 	return 0;
 }
 
-STATIC int prepare_msg_for_send(struct lwm2m_message *msg)
+ZTESTABLE_STATIC int prepare_msg_for_send(struct lwm2m_message *msg)
 {
 	int ret;
 	/* save the big buffer for later use (splitting blocks) */
@@ -444,6 +458,231 @@ STATIC int prepare_msg_for_send(struct lwm2m_message *msg)
 
 #endif
 
+#if CONFIG_LWM2M_COAP_DEDUP_CACHE_SIZE > 0
+#define DEDUP_LIFETIME_MS (CONFIG_LWM2M_COAP_DEDUP_LIFETIME * MSEC_PER_SEC)
+
+/* Caller holds the client lock. */
+static void dedup_cache_clear(struct lwm2m_ctx *client_ctx)
+{
+	(void)memset(client_ctx->dedup_cache, 0, sizeof(client_ctx->dedup_cache));
+}
+
+void lwm2m_engine_dedup_clear(struct lwm2m_ctx *client_ctx)
+{
+	lwm2m_client_lock(client_ctx);
+	dedup_cache_clear(client_ctx);
+	lwm2m_client_unlock(client_ctx);
+}
+
+/* Caller holds the client lock. Expired entries are released on the way.
+ * The context's socket is connected, so it only receives datagrams from its
+ * server and the message ID alone identifies a request; no peer address is
+ * compared.
+ */
+static struct lwm2m_coap_dedup_entry *dedup_find(struct lwm2m_ctx *client_ctx, uint16_t mid)
+{
+	uint32_t now = k_uptime_get_32();
+
+	for (size_t i = 0; i < ARRAY_SIZE(client_ctx->dedup_cache); i++) {
+		struct lwm2m_coap_dedup_entry *entry = &client_ctx->dedup_cache[i];
+
+		if (!entry->in_use) {
+			continue;
+		}
+
+		if ((now - entry->timestamp) > DEDUP_LIFETIME_MS) {
+			(void)memset(entry, 0, sizeof(*entry));
+			continue;
+		}
+
+		if (entry->mid == mid) {
+			return entry;
+		}
+	}
+
+	return NULL;
+}
+
+/* Remember a handled request together with its response, evicting the oldest
+ * entry when the cache is full. Every response without a payload fits the
+ * entry. One that does not is recorded without its bytes, unless the request
+ * was a read whose duplicate is processed again anyway: such an entry would
+ * only evict others.
+ */
+static void dedup_add(struct lwm2m_ctx *client_ctx, uint8_t code, uint16_t mid,
+		      const struct lwm2m_message *msg)
+{
+	struct lwm2m_coap_dedup_entry *entry = NULL;
+	uint32_t now = k_uptime_get_32();
+	bool fits = msg->cpkt.offset <= LWM2M_COAP_DEDUP_RESPONSE_SIZE;
+
+	code &= COAP_REQUEST_MASK;
+	if (!fits && !msg->acknowledged && (code == COAP_METHOD_GET || code == COAP_METHOD_FETCH)) {
+		return;
+	}
+
+	lwm2m_client_lock(client_ctx);
+
+	for (size_t i = 0; i < ARRAY_SIZE(client_ctx->dedup_cache); i++) {
+		struct lwm2m_coap_dedup_entry *candidate = &client_ctx->dedup_cache[i];
+
+		if (!candidate->in_use) {
+			entry = candidate;
+			break;
+		}
+
+		if (entry == NULL || (now - candidate->timestamp) > (now - entry->timestamp)) {
+			entry = candidate;
+		}
+	}
+
+	(void)memset(entry, 0, sizeof(*entry));
+	entry->in_use = true;
+	entry->mid = mid;
+	entry->timestamp = now;
+	entry->acknowledged = msg->acknowledged;
+
+	if (fits) {
+		memcpy(entry->response, msg->cpkt.data, msg->cpkt.offset);
+		entry->response_len = msg->cpkt.offset;
+	}
+
+	lwm2m_client_unlock(client_ctx);
+}
+
+/* The separate response of an acknowledged request could not be sent, so a
+ * retransmission is answered with the response itself.
+ */
+static void dedup_response_lost(struct lwm2m_ctx *client_ctx, uint16_t mid)
+{
+	struct lwm2m_coap_dedup_entry *entry;
+
+	lwm2m_client_lock(client_ctx);
+
+	entry = dedup_find(client_ctx, mid);
+	if (entry != NULL) {
+		entry->acknowledged = false;
+	}
+
+	lwm2m_client_unlock(client_ctx);
+}
+
+/* Answer a retransmitted request with the response sent for the original one
+ * (RFC 7252 section 4.5). Returns true when the request needs no further
+ * handling.
+ */
+static bool dedup_handle_duplicate(struct lwm2m_ctx *client_ctx, uint8_t code, uint16_t mid)
+{
+	struct lwm2m_coap_dedup_entry *entry;
+	struct lwm2m_message *msg;
+	uint8_t response_len = 0;
+	bool acknowledged;
+	int r;
+
+	lwm2m_client_lock(client_ctx);
+
+	entry = dedup_find(client_ctx, mid);
+	if (entry == NULL) {
+		lwm2m_client_unlock(client_ctx);
+		return false;
+	}
+
+	acknowledged = entry->acknowledged;
+	if (!acknowledged && entry->response_len == 0) {
+		lwm2m_client_unlock(client_ctx);
+
+		/* Nothing to replay. A read is processed again, it has no
+		 * side effects. Only a gateway callback produces such a
+		 * response for other methods; those are not run again, so
+		 * the retransmission stays unanswered.
+		 */
+		code &= COAP_REQUEST_MASK;
+		if (code == COAP_METHOD_GET || code == COAP_METHOD_FETCH) {
+			return false;
+		}
+
+		LOG_WRN("Duplicate request (MID %u) without cached response dropped", mid);
+		return true;
+	}
+
+	msg = lwm2m_get_message(client_ctx);
+	if (msg == NULL) {
+		lwm2m_client_unlock(client_ctx);
+		LOG_ERR("Unable to get a lwm2m message!");
+		return true;
+	}
+
+	if (!acknowledged) {
+		response_len = entry->response_len;
+		memcpy(msg->msg_data, entry->response, response_len);
+	}
+
+	lwm2m_client_unlock(client_ctx);
+
+	LOG_DBG("Duplicate request (MID %u), resending response", mid);
+
+	if (acknowledged) {
+		/* The response went out separately; repeat the empty ACK. */
+		r = coap_packet_init(&msg->cpkt, msg->msg_data, sizeof(msg->msg_data),
+				     COAP_VERSION_1, COAP_TYPE_ACK, 0, NULL, COAP_CODE_EMPTY, mid);
+	} else {
+		r = coap_packet_parse(&msg->cpkt, msg->msg_data, response_len, NULL, 0);
+	}
+
+	if (r < 0) {
+		LOG_ERR("Unable to build cached response (err:%d)", r);
+		lwm2m_reset_message(msg, true);
+		return true;
+	}
+
+	msg->type = COAP_TYPE_ACK;
+	msg->code = coap_header_get_code(&msg->cpkt);
+	msg->mid = mid;
+
+	r = lwm2m_send_message_async(msg);
+	if (r < 0) {
+		LOG_ERR("Failed to resend response (err: %d)", r);
+		lwm2m_reset_message(msg, true);
+	}
+
+	return true;
+}
+#else
+static void dedup_cache_clear(struct lwm2m_ctx *client_ctx)
+{
+	ARG_UNUSED(client_ctx);
+}
+
+void lwm2m_engine_dedup_clear(struct lwm2m_ctx *client_ctx)
+{
+	ARG_UNUSED(client_ctx);
+}
+
+static void dedup_add(struct lwm2m_ctx *client_ctx, uint8_t code, uint16_t mid,
+		      const struct lwm2m_message *msg)
+{
+	ARG_UNUSED(client_ctx);
+	ARG_UNUSED(code);
+	ARG_UNUSED(mid);
+	ARG_UNUSED(msg);
+}
+
+static void dedup_response_lost(struct lwm2m_ctx *client_ctx, uint16_t mid)
+{
+	ARG_UNUSED(client_ctx);
+	ARG_UNUSED(mid);
+}
+
+static bool dedup_handle_duplicate(struct lwm2m_ctx *client_ctx, uint8_t code, uint16_t mid)
+{
+	ARG_UNUSED(client_ctx);
+	ARG_UNUSED(code);
+	ARG_UNUSED(mid);
+
+	return false;
+}
+#endif /* CONFIG_LWM2M_COAP_DEDUP_CACHE_SIZE > 0 */
+
 void lwm2m_engine_context_close(struct lwm2m_ctx *client_ctx)
 {
 	struct lwm2m_message *msg;
@@ -471,6 +710,7 @@ void lwm2m_engine_context_close(struct lwm2m_ctx *client_ctx)
 
 	coap_pendings_clear(client_ctx->pendings, ARRAY_SIZE(client_ctx->pendings));
 	coap_replies_clear(client_ctx->replies, ARRAY_SIZE(client_ctx->replies));
+	dedup_cache_clear(client_ctx);
 
 	client_ctx->connection_suspended = false;
 #if defined(CONFIG_LWM2M_QUEUE_MODE_ENABLED)
@@ -489,6 +729,7 @@ void lwm2m_engine_context_init(struct lwm2m_ctx *client_ctx)
 	sys_slist_init(&client_ctx->queued_messages);
 #endif
 	k_mutex_init(&client_ctx->lock);
+	lwm2m_engine_dedup_clear(client_ctx);
 }
 /* utility functions */
 
@@ -679,7 +920,8 @@ int lwm2m_init_message(struct lwm2m_message *msg)
 		goto cleanup_unlock;
 	}
 
-	r = coap_pending_init(msg->pending, &msg->cpkt, &msg->ctx->remote_addr, NULL);
+	r = coap_pending_init(msg->pending, &msg->cpkt,
+			      net_sad(&msg->ctx->remote_addr_storage), NULL);
 	if (r < 0) {
 		LOG_ERR("Unable to initialize a pending "
 			"retransmission (err:%d).",
@@ -1040,7 +1282,7 @@ static int lwm2m_write_handler_opaque(struct lwm2m_engine_obj_inst *obj_inst,
 					       last_pkt_block && last_block, opaque_ctx.len,
 					       opaque_ctx.offset);
 			if (ret < 0) {
-				/* -EEXIST will generate Bad Request LWM2M response. */
+				/* -EEXIST will generate Bad Request LwM2M response. */
 				return -EEXIST;
 			}
 
@@ -1107,6 +1349,7 @@ int lwm2m_write_handler(struct lwm2m_engine_obj_inst *obj_inst, struct lwm2m_eng
 		/* Get block_ctx for total_size (might be zero) */
 		total_size = msg->in.block_ctx->ctx.total_size;
 		offset = msg->in.block_ctx->opaque.offset;
+		last_block = msg->in.block_ctx->last_block;
 
 		LOG_DBG("BLOCK1: total:%zu current:%zu"
 			" last:%u",
@@ -1272,7 +1515,7 @@ int lwm2m_write_handler(struct lwm2m_engine_obj_inst *obj_inst, struct lwm2m_eng
 					       res_inst->res_inst_id, write_buf, len, last_block,
 					       total_size, offset);
 			if (ret < 0) {
-				/* -EEXIST will generate Bad Request LWM2M response. */
+				/* -EEXIST will generate Bad Request LwM2M response. */
 				return -EEXIST;
 			}
 
@@ -1404,7 +1647,7 @@ static int lwm2m_read_cached_data(struct lwm2m_message *msg,
 		read_info = &msg->cache_info->read_info[msg->cache_info->entry_size];
 		/* Store original timeseries ring buffer get states for failure handling */
 		read_info->cache_data = cached_data;
-		read_info->original_rb_get = cached_data->rb.get;
+		read_info->cached_rb_read_idx = cached_data->fifo.rb.read_idx;
 		msg->cache_info->entry_size++;
 		if (msg->cache_info->entry_limit) {
 			length = MIN(length, msg->cache_info->entry_limit);
@@ -2120,15 +2363,18 @@ static int parse_write_op(struct lwm2m_message *msg, uint16_t format)
 			free_block_ctx(block_ctx);
 
 			r = init_block_ctx(&msg->path, &block_ctx);
+		}
+
+		if (block_ctx == NULL) {
+			LOG_ERR("Cannot find block context");
+			return r < 0 ? r : -ENOMEM;
+		}
+
+		if (block_num == 0) {
 			/* If we have already parsed the packet, we can handle the block size
 			 * given by the server.
 			 */
 			block_ctx->ctx.block_size = block_size;
-		}
-
-		if (r < 0) {
-			LOG_ERR("Cannot find block context");
-			return r;
 		}
 
 		msg->in.block_ctx = block_ctx;
@@ -2192,6 +2438,29 @@ static int parse_write_op(struct lwm2m_message *msg, uint16_t format)
 	}
 
 	return r;
+}
+
+int lwm2m_check_path_access(struct lwm2m_message *msg)
+{
+#if defined(CONFIG_LWM2M_ACCESS_CONTROL_ENABLE)
+	int r;
+
+	r = access_control_check_access(msg->path.obj_id, msg->path.obj_inst_id,
+					msg->ctx->srv_obj_inst, msg->operation,
+					msg->ctx->bootstrap_mode);
+	if (r < 0) {
+		LOG_ERR("Access denied - Server obj %u does not have proper access to "
+			"resource",
+			msg->ctx->srv_obj_inst);
+		return r;
+	}
+#endif
+	if (msg->path.level > LWM2M_PATH_LEVEL_NONE &&
+	    msg->path.obj_id == LWM2M_OBJECT_SECURITY_ID && !msg->ctx->bootstrap_mode) {
+		return -EACCES;
+	}
+
+	return 0;
 }
 
 static int do_composite_write_op(struct lwm2m_message *msg, uint16_t format)
@@ -2504,20 +2773,8 @@ static int handle_request(struct coap_packet *request, struct lwm2m_message *msg
 		goto error;
 	}
 
-#if defined(CONFIG_LWM2M_ACCESS_CONTROL_ENABLE)
-	r = access_control_check_access(msg->path.obj_id, msg->path.obj_inst_id,
-					msg->ctx->srv_obj_inst, msg->operation,
-					msg->ctx->bootstrap_mode);
+	r = lwm2m_check_path_access(msg);
 	if (r < 0) {
-		LOG_ERR("Access denied - Server obj %u does not have proper access to "
-			"resource",
-			msg->ctx->srv_obj_inst);
-		goto error;
-	}
-#endif
-	if (msg->path.level > LWM2M_PATH_LEVEL_NONE &&
-	    msg->path.obj_id == LWM2M_OBJECT_SECURITY_ID && !msg->ctx->bootstrap_mode) {
-		r = -EACCES;
 		goto error;
 	}
 
@@ -2674,7 +2931,8 @@ static int lwm2m_response_promote_to_con(struct lwm2m_message *msg)
 		return -ENOMEM;
 	}
 
-	ret = coap_pending_init(msg->pending, &msg->cpkt, &msg->ctx->remote_addr, NULL);
+	ret = coap_pending_init(msg->pending, &msg->cpkt,
+				net_sad(&msg->ctx->remote_addr_storage), NULL);
 	if (ret < 0) {
 		LOG_ERR("Unable to initialize a pending "
 			"retransmission (err:%d).",
@@ -2904,6 +3162,11 @@ void lwm2m_udp_receive(struct lwm2m_ctx *client_ctx, uint8_t *buf, uint16_t buf_
 			return;
 		}
 
+		if (dedup_handle_duplicate(client_ctx, coap_header_get_code(&response),
+					   coap_header_get_id(&response))) {
+			return;
+		}
+
 		/* Clear out existing Block2 transfers when new requests come */
 		clear_ongoing_block2_tx();
 
@@ -2926,23 +3189,31 @@ void lwm2m_udp_receive(struct lwm2m_ctx *client_ctx, uint8_t *buf, uint16_t buf_
 		/* process the response to this request */
 		r = handle_request(&response, msg);
 		lwm2m_registry_unlock();
+		client_ctx->processed_req = NULL;
 		if (r < 0) {
 			return;
 		}
+
+		/* Record the request before the response can still fail to go
+		 * out, so that a retransmission is never processed twice.
+		 */
+		dedup_add(client_ctx, coap_header_get_code(&response),
+			  coap_header_get_id(&response), msg);
 
 		if (msg->acknowledged) {
 			r = lwm2m_response_promote_to_con(msg);
 			if (r < 0) {
 				LOG_ERR("Failed to promote response to CON: %d", r);
+				dedup_response_lost(client_ctx, coap_header_get_id(&response));
 				lwm2m_reset_message(msg, true);
 				return;
 			}
 		}
 
-		client_ctx->processed_req = NULL;
 		r = lwm2m_send_message_async(msg);
 		if (r < 0) {
 			LOG_ERR("Failed to send response (err: %d)", r);
+			dedup_response_lost(client_ctx, coap_header_get_id(&response));
 			lwm2m_reset_message(msg, true);
 			return;
 		}
@@ -3023,6 +3294,10 @@ static int notify_message_reply_cb(const struct coap_packet *response, struct co
 		sprint_token(reply->token, reply->tkl));
 
 	msg = find_msg(NULL, reply);
+	if (msg == NULL) {
+		LOG_ERR("Orphaned reply %p.", reply);
+		return 0;
+	}
 
 	/* remove observer on COAP_TYPE_RESET */
 	if (type == COAP_TYPE_RESET) {
@@ -3089,8 +3364,8 @@ static bool lwm2m_timeseries_data_rebuild(struct lwm2m_message *msg, int error_c
 
 	/* Put Ring buffer back to original */
 	for (int i = 0; i < cache_temp->entry_size; i++) {
-		cache_temp->read_info[i].cache_data->rb.get =
-			cache_temp->read_info[i].original_rb_get;
+		cache_temp->read_info[i].cache_data->fifo.rb.read_idx =
+			cache_temp->read_info[i].cached_rb_read_idx;
 	}
 
 	if (cache_temp->entry_limit) {
@@ -3125,8 +3400,8 @@ int generate_notify_message(struct lwm2m_ctx *ctx, struct observe_node *obs, voi
 
 	msg = lwm2m_get_message(ctx);
 	if (!msg) {
-		LOG_ERR("Unable to get a lwm2m message!");
-		return -ENOMEM;
+		LOG_DBG("No free message for notification");
+		return -EAGAIN;
 	}
 msg_init:
 
@@ -3142,7 +3417,8 @@ msg_init:
 		LOG_DBG("[%s] NOTIFY MSG START: %u/%u/%u(%u) token:'%s' [%s] %lld",
 			obs->resource_update ? "MANUAL" : "AUTO", path->obj_id, path->obj_inst_id,
 			path->res_id, path->level, sprint_token(obs->token, obs->tkl),
-			lwm2m_sprint_ip_addr(&ctx->remote_addr), (long long)k_uptime_get());
+			lwm2m_sprint_ip_addr(net_sad(&ctx->remote_addr_storage)),
+			(long long)k_uptime_get());
 
 		obj_inst = get_engine_obj_inst(path->obj_id, path->obj_inst_id);
 		if (!obj_inst) {
@@ -3154,7 +3430,8 @@ msg_init:
 	} else {
 		LOG_DBG("[%s] NOTIFY MSG START: (Composite)) token:'%s' [%s] %lld",
 			obs->resource_update ? "MANUAL" : "AUTO",
-			sprint_token(obs->token, obs->tkl), lwm2m_sprint_ip_addr(&ctx->remote_addr),
+			sprint_token(obs->token, obs->tkl),
+			lwm2m_sprint_ip_addr(net_sad(&ctx->remote_addr_storage)),
 			(long long)k_uptime_get());
 	}
 
@@ -3304,10 +3581,6 @@ int lwm2m_perform_composite_read_op(struct lwm2m_message *msg, uint16_t content_
 
 		ret = lwm2m_perform_read_object_instance(msg, obj_inst, &num_read);
 		if (ret == -ENOMEM) {
-			if (num_read > 0) {
-				/* Return what we have read so far */
-				goto put_end;
-			}
 			return ret;
 		}
 	}
@@ -3316,7 +3589,6 @@ int lwm2m_perform_composite_read_op(struct lwm2m_message *msg, uint16_t content_
 		return -ENOENT;
 	}
 
-put_end:
 	/* Add object end mark */
 	if (engine_put_end(&msg->out, &msg->path) < 0) {
 		return -ENOMEM;
@@ -3327,7 +3599,7 @@ put_end:
 
 int lwm2m_parse_peerinfo(char *url, struct lwm2m_ctx *client_ctx, bool is_firmware_uri)
 {
-	struct http_parser_url parser;
+	struct net_url u;
 #if defined(CONFIG_LWM2M_DNS_SUPPORT)
 	struct zsock_addrinfo *res, hints = {0};
 #endif
@@ -3337,24 +3609,20 @@ int lwm2m_parse_peerinfo(char *url, struct lwm2m_ctx *client_ctx, bool is_firmwa
 
 	LOG_DBG("Parse url: %s", url);
 
-	http_parser_url_init(&parser);
-	ret = http_parser_parse_url(url, strlen(url), 0, &parser);
+	ret = net_url_parse(url, &u);
 	if (ret < 0) {
 		LOG_ERR("Invalid url: %s", url);
 		return -ENOTSUP;
 	}
 
-	off = parser.field_data[UF_SCHEMA].off;
-	len = parser.field_data[UF_SCHEMA].len;
-
 	/* check for supported protocol */
-	if (strncmp(url + off, "coaps", len) != 0) {
+	if (!net_url_scheme_is(&u, "coap") && !net_url_scheme_is(&u, "coaps")) {
 		return -EPROTONOSUPPORT;
 	}
 
 	/* check for DTLS requirement */
 	client_ctx->use_dtls = false;
-	if (len == 5U && strncmp(url + off, "coaps", len) == 0) {
+	if (net_url_scheme_is(&u, "coaps")) {
 #if defined(CONFIG_LWM2M_DTLS_SUPPORT)
 		client_ctx->use_dtls = true;
 #else
@@ -3362,38 +3630,38 @@ int lwm2m_parse_peerinfo(char *url, struct lwm2m_ctx *client_ctx, bool is_firmwa
 #endif /* CONFIG_LWM2M_DTLS_SUPPORT */
 	}
 
-	if (!(parser.field_set & (1 << UF_PORT))) {
+	if (!net_url_has_port(&u)) {
 		if (is_firmware_uri && client_ctx->use_dtls) {
 			/* Set to default coaps firmware update port */
-			parser.port = CONFIG_LWM2M_FIRMWARE_PORT_SECURE;
+			u.port_value = CONFIG_LWM2M_FIRMWARE_PORT_SECURE;
 		} else if (is_firmware_uri) {
 			/* Set to default coap firmware update port */
-			parser.port = CONFIG_LWM2M_FIRMWARE_PORT_NONSECURE;
+			u.port_value = CONFIG_LWM2M_FIRMWARE_PORT_NONSECURE;
 		} else {
 			/* Set to default LwM2M server port */
-			parser.port = CONFIG_LWM2M_PEER_PORT;
+			u.port_value = CONFIG_LWM2M_PEER_PORT;
 		}
 	}
 
-	off = parser.field_data[UF_HOST].off;
-	len = parser.field_data[UF_HOST].len;
+	off = u.host.off;
+	len = u.host.len;
 
 	/* truncate host portion */
 	tmp = url[off + len];
 	url[off + len] = '\0';
 
 	/* initialize remote_addr */
-	(void)memset(&client_ctx->remote_addr, 0, sizeof(client_ctx->remote_addr));
+	(void)memset(&client_ctx->remote_addr_storage, 0, sizeof(client_ctx->remote_addr_storage));
 
 	/* try and set IP address directly */
-	client_ctx->remote_addr.sa_family = NET_AF_INET6;
+	client_ctx->remote_addr_storage.ss_family = NET_AF_INET6;
 	ret = net_addr_pton(NET_AF_INET6, url + off,
-			    &((struct net_sockaddr_in6 *)&client_ctx->remote_addr)->sin6_addr);
+			&((struct net_sockaddr_in6 *)&client_ctx->remote_addr_storage)->sin6_addr);
 	/* Try to parse again using NET_AF_INET */
 	if (ret < 0) {
-		client_ctx->remote_addr.sa_family = NET_AF_INET;
+		client_ctx->remote_addr_storage.ss_family = NET_AF_INET;
 		ret = net_addr_pton(NET_AF_INET, url + off,
-				&((struct net_sockaddr_in *)&client_ctx->remote_addr)->sin_addr);
+			&((struct net_sockaddr_in *)&client_ctx->remote_addr_storage)->sin_addr);
 	}
 
 	if (ret < 0) {
@@ -3416,8 +3684,19 @@ int lwm2m_parse_peerinfo(char *url, struct lwm2m_ctx *client_ctx, bool is_firmwa
 			goto cleanup;
 		}
 
-		memcpy(&client_ctx->remote_addr, res->ai_addr, sizeof(client_ctx->remote_addr));
-		client_ctx->remote_addr.sa_family = res->ai_family;
+		if (res->ai_addrlen > sizeof(client_ctx->remote_addr_storage)) {
+			LOG_DBG("Resolved address does not fit (%u > %zu)", res->ai_addrlen,
+				sizeof(client_ctx->remote_addr_storage));
+			zsock_freeaddrinfo(res);
+			ret = -EINVAL;
+			goto cleanup;
+		}
+
+		/* net_addr_pton() above may have left a partial address behind. */
+		(void)memset(&client_ctx->remote_addr_storage, 0,
+			     sizeof(client_ctx->remote_addr_storage));
+		memcpy(&client_ctx->remote_addr_storage, res->ai_addr, res->ai_addrlen);
+		client_ctx->remote_addr_storage.ss_family = res->ai_family;
 		zsock_freeaddrinfo(res);
 #if defined(CONFIG_LWM2M_DTLS_SUPPORT)
 		/** copy url pointer to be used in socket */
@@ -3431,10 +3710,12 @@ int lwm2m_parse_peerinfo(char *url, struct lwm2m_ctx *client_ctx, bool is_firmwa
 	}
 
 	/* set port */
-	if (client_ctx->remote_addr.sa_family == NET_AF_INET6) {
-		net_sin6(&client_ctx->remote_addr)->sin6_port = net_htons(parser.port);
-	} else if (client_ctx->remote_addr.sa_family == NET_AF_INET) {
-		net_sin(&client_ctx->remote_addr)->sin_port = net_htons(parser.port);
+	if (client_ctx->remote_addr_storage.ss_family == NET_AF_INET6) {
+		net_sin6(net_sad(&client_ctx->remote_addr_storage))->sin6_port =
+			net_htons(u.port_value);
+	} else if (client_ctx->remote_addr_storage.ss_family == NET_AF_INET) {
+		net_sin(net_sad(&client_ctx->remote_addr_storage))->sin_port =
+			net_htons(u.port_value);
 	} else {
 		ret = -EPROTONOSUPPORT;
 	}
@@ -3519,11 +3800,11 @@ static bool init_next_pending_timeseries_data(struct lwm2m_cache_read_info *cach
 					  sys_slist_t *lwm2m_path_list,
 					  sys_slist_t *lwm2m_path_free_list)
 {
-	uint32_t bytes_available = 0;
+	uint32_t entries = 0;
 
 	/* Check do we have still pending data to send */
 	for (int i = 0; i < cache_temp->entry_size; i++) {
-		if (ring_buf_is_empty(&cache_temp->read_info[i].cache_data->rb)) {
+		if (sys_ringq_empty(&cache_temp->read_info[i].cache_data->fifo)) {
 			/* Skip Empty cached buffers */
 			continue;
 		}
@@ -3534,14 +3815,14 @@ static bool init_next_pending_timeseries_data(struct lwm2m_cache_read_info *cach
 			return false;
 		}
 
-		bytes_available += ring_buf_size_get(&cache_temp->read_info[i].cache_data->rb);
+		entries += sys_ringq_size(&cache_temp->read_info[i].cache_data->fifo);
 	}
 
-	if (bytes_available == 0) {
+	if (entries == 0) {
 		return false;
 	}
 
-	LOG_INF("Allocate a new message for pending data %u", bytes_available);
+	LOG_INF("Allocate a new message for pending data %u", entries);
 	cache_temp->entry_size = 0;
 	cache_temp->entry_limit = 0;
 	return true;

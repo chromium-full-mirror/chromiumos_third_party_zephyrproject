@@ -1,4 +1,4 @@
-# Copyright 2022-2025 NXP
+# Copyright 2022-2026 NXP
 # SPDX-License-Identifier: Apache-2.0
 
 menuconfig WIFI_NXP
@@ -11,6 +11,9 @@ menuconfig WIFI_NXP
 	select SDIO_STACK if !SOC_SERIES_RW6XX
 	select WIFI_NM
 	select EVENTS
+	select WIFI_HAS_2_4_GHZ
+	select WIFI_HAS_5_GHZ if NXP_RW610 || NXP_88W8987 || NXP_IW416 || NXP_IW61X || NXP_IW610
+	imply WIFI_HAS_5_GHZ if NXP_WIFI_CUSTOM
 	depends on DT_HAS_NXP_WIFI_ENABLED
 	help
 	  Enable NXP SoC Wi-Fi support.
@@ -73,41 +76,30 @@ config NXP_88W8987
 	bool "NXP 88W8987 [EXPERIMENTAL]"
 	select EXPERIMENTAL
 	help
-	  Enable NXP 88W8987 Wi-Fi connectivity,
-	  More information about 88W8987 device you can find on
-	  https://www.nxp.com/products/wireless-connectivity/wi-fi-plus-bluetooth-plus-802-15-4/2-4-5-ghz-dual-band-1x1-wi-fi-5-802-11ac-plus-bluetooth-5-2-solution:88W8987
+	  Enable NXP 88W8987 Wi-Fi connectivity.
 
 config NXP_IW416
 	bool "NXP IW416 [EXPERIMENTAL]"
 	select EXPERIMENTAL
 	help
-	  Enable NXP IW416 Wi-Fi connectivity,
-	  More information about IW416 device you can find on
-	  https://www.nxp.com/products/wireless-connectivity/wi-fi-plus-bluetooth-plus-802-15-4/2-4-5-ghz-dual-band-1x1-wi-fi-4-802-11n-plus-bluetooth-5-2-solution:IW416
+	  Enable NXP IW416 Wi-Fi connectivity.
 
 config NXP_IW61X
 	bool "NXP IW61X [EXPERIMENTAL]"
 	select EXPERIMENTAL
 	help
-	  Enable NXP IW61X Wi-Fi connectivity,
-	  More information about IW61X device you can find on
-	  https://www.nxp.com/products/wireless-connectivity/wi-fi-plus-bluetooth-plus-802-15-4/2-4-5ghz-dual-band-1x1-wi-fi-6-802-11ax-plus-bluetooth-5-2-solution:IW611
-	  https://www.nxp.com/products/wireless-connectivity/wi-fi-plus-bluetooth-plus-802-15-4/2-4-5-ghz-dual-band-1x1-wi-fi-6-802-11ax-plus-bluetooth-5-2-plus-802-15-4-tri-radio-solution:IW612
+	  Enable NXP IW61X Wi-Fi connectivity.
 
 config NXP_88W8801
 	bool "NXP 88W8801 [EXPERIMENTAL]"
 	select EXPERIMENTAL
 	help
-	  Enable NXP 88W8801 Wi-Fi connectivity,
-	  More information about 88W8801 device you can find on
-	  https://www.nxp.com/products/wireless-connectivity/wi-fi-plus-bluetooth-plus-802-15-4/2-4-ghz-single-band-1x1-wi-fi-4-802-11n-solution:88W8801
+	  Enable NXP 88W8801 Wi-Fi connectivity.
 
 config NXP_IW610
 	bool "NXP IW610"
 	help
-	  Enable NXP IW610 Wi-Fi connectivity,
-	  More information about IW610 device you can find on
-	  https://www.nxp.com/products/wireless-connectivity/wi-fi-plus-bluetooth-plus-802-15-4/2-4-5ghz-dual-band-1x1-wi-fi-6-plus-bluetooth-low-energy-5-4-plus-802-15-4-tri-radio-solution:IW610
+	  Enable NXP IW610 Wi-Fi connectivity.
 
 endchoice
 
@@ -145,10 +137,6 @@ config NXP_88W8987_MURATA_1ZM_USD
 	  Bluetooth® 5.1 BR/EDR/LE up to 433Mbps PHY data rate on Wi-Fi® and
 	  3Mbps PHY data rate on Bluetooth®.
 
-	  Detailed information about Murata Type 1ZM module you can find on
-	  https://www.murata.com/en-us/products/connectivitymodule/wi-fi-bluetooth/overview/lineup/type1zm
-	  https://www.murata.com/en-us/products/connectivitymodule/wi-fi-bluetooth/overview/lineup/usd-m2-adapter
-
 config NXP_88W8987_MURATA_1ZM_M2
 	bool "NXP MURATA-1ZM-M2"
 	help
@@ -156,9 +144,6 @@ config NXP_88W8987_MURATA_1ZM_M2
 	  NXP 88W8987 combo chipset which supports Wi-Fi® 802.11a/b/g/n/ac +
 	  Bluetooth® 5.1 BR/EDR/LE up to 433Mbps PHY data rate on Wi-Fi® and
 	  3Mbps PHY data rate on Bluetooth®.
-
-	  Detailed information about Murata Type 1ZM module you can find on
-	  https://www.murata.com/en-us/products/connectivitymodule/wi-fi-bluetooth/overview/lineup/type1zm
 
 endchoice
 
@@ -218,10 +203,6 @@ config NXP_IW416_MURATA_1XK_USD
 	  Bluetooth® 5.2 BR/EDR/LE up to 150 Mbps PHY data rate on Wi-Fi® and
 	  3Mbps PHY data rate on Bluetooth®.
 
-	  Detailed information about Type 1XK module you can find on
-	  https://www.murata.com/en-us/products/connectivitymodule/wi-fi-bluetooth/overview/lineup/type1xk
-	  https://www.murata.com/en-us/products/connectivitymodule/wi-fi-bluetooth/overview/lineup/usd-m2-adapter
-
 config NXP_IW416_MURATA_1XK_M2
 	bool "NXP IW416-MURATA-1XK-M2"
 	help
@@ -230,30 +211,16 @@ config NXP_IW416_MURATA_1XK_M2
 	  Bluetooth® 5.2 BR/EDR/LE up to 150 Mbps PHY data rate on Wi-Fi® and
 	  3Mbps PHY data rate on Bluetooth®.
 
-	  Detailed information about Type 1XK module you can find on
-	  https://www.murata.com/en-us/products/connectivitymodule/wi-fi-bluetooth/overview/lineup/type1xk
+config NXP_IW416_UBX_MAYA_W1_USD
+	bool "NXP IW416-UBX-MAYA-W1-USD"
+	help
+	  u-blox MAYA-W1 series is a small and high performance module based on
+	  NXP IW416 combo chipset which supports Wi-Fi 802.11a/b/g/n +
+	  Bluetooth 5.2 BR/EDR/LE up to 150 Mbps PHY data rate on Wi-Fi and
+	  3Mbps PHY data rate on Bluetooth.
 
-endchoice
-
-choice NXP_IW416_REGION
-	prompt "Select NXP Wi-Fi Regulatory Domain"
-	depends on NXP_IW416 && !NXP_WIFI_CUSTOM
-	default NXP_IW416_REGION_WW
-
-config NXP_IW416_REGION_WW
-	bool "Regulatory domain WW"
-
-config NXP_IW416_REGION_CA
-	bool "Regulatory domain CA"
-
-config NXP_IW416_REGION_JP
-	bool "Regulatory domain JP"
-
-config NXP_IW416_REGION_EU
-	bool "Regulatory domain EU"
-
-config NXP_IW416_REGION_US
-	bool "Regulatory domain US"
+	  Detailed information about EVK-MAYA-W1 you can find on
+	  https://www.u-blox.com/en/product/maya-w1-series
 
 endchoice
 
@@ -269,10 +236,6 @@ config NXP_IW612_MURATA_2EL_USD
 	  Bluetooth® 5.3 BR/EDR/LE + 802.15.4 up to 601Mbps PHY data rate on Wi-fi®
 	  and 2Mbps PHY data rate on Bluetooth®.
 
-	  Detailed information about Type 2EL module you can find on
-	  https://www.murata.com/en-us/products/connectivitymodule/wi-fi-bluetooth/overview/lineup/type2el
-	  https://www.murata.com/en-us/products/connectivitymodule/wi-fi-bluetooth/overview/lineup/usd-m2-adapter
-
 config NXP_IW612_MURATA_2EL_M2
 	bool "NXP IW612-MURATA-2EL-M2"
 	help
@@ -280,9 +243,6 @@ config NXP_IW612_MURATA_2EL_M2
 	  NXP IW612 combo chipset which supports Wi-Fi® 802.11a/b/g/n/ac/ax +
 	  Bluetooth® 5.3 BR/EDR/LE + 802.15.4 up to 601Mbps PHY data rate on Wi-fi®
 	  and 2Mbps PHY data rate on Bluetooth®.
-
-	  Detailed information about Type 2EL module you can find on
-	  https://www.murata.com/en-us/products/connectivitymodule/wi-fi-bluetooth/overview/lineup/type2el
 
 config NXP_IW611_MURATA_2DL_USD
 	bool "NXP IW611-MURATA-2DL-USD"
@@ -292,10 +252,6 @@ config NXP_IW611_MURATA_2DL_USD
 	  Bluetooth® 5.3 BR/EDR/LE up to 601Mbps PHY data rate on Wi-fi® and
 	  2Mbps PHY data rate on Bluetooth®.
 
-	  Detailed information about Type 2DL module you can find on
-	  https://www.murata.com/en-us/products/connectivitymodule/wi-fi-bluetooth/overview/lineup/type2dl
-	  https://www.murata.com/en-us/products/connectivitymodule/wi-fi-bluetooth/overview/lineup/usd-m2-adapter
-
 config NXP_IW611_MURATA_2DL_M2
 	bool "NXP IW611-MURATA-2DL-M2"
 	help
@@ -304,30 +260,53 @@ config NXP_IW611_MURATA_2DL_M2
 	  Bluetooth® 5.3 BR/EDR/LE up to 601Mbps PHY data rate on Wi-fi® and
 	  2Mbps PHY data rate on Bluetooth®.
 
-	  Detailed information about Type 2DL module you can find on
-	  https://www.murata.com/en-us/products/connectivitymodule/wi-fi-bluetooth/overview/lineup/type2dl
+config NXP_IW611_EZURIO_NX611
+	bool "NXP IW611-EZURIO-NX611"
+	help
+	  Ezurio Sona NX611 is a small and very high performance module based
+	  on NXP IW611 combo chipset which supports Wi-Fi 802.11a/b/g/n/ac/ax +
+	  Bluetooth 5.4 BR/EDR/LE up to 600 Mbps PHY data rate on Wi-Fi and
+	  2Mbps PHY data rate on Bluetooth. Uses Ezurio-qualified firmware.
 
-endchoice
+config NXP_IW612_UBX_MAYA_W276_M2
+	bool "NXP IW612-UBX-MAYA-W276-M2"
+	help
+	  u-blox MAYA-W276 is a small and very high performance module based on
+	  NXP IW612 combo chipset which supports Wi-Fi 802.11a/b/g/n/ac/ax +
+	  Bluetooth 5.3 BR/EDR/LE + 802.15.4.
 
-choice NXP_IW61X_REGION
-	prompt "Select NXP Wi-Fi Regulatory Domain"
-	depends on NXP_IW61X && !NXP_WIFI_CUSTOM
-	default NXP_IW61X_REGION_WW
+	  Detailed information about MAYA-W2 series you can find on
+	  https://www.u-blox.com/en/product/maya-w2-series
 
-config NXP_IW61X_REGION_WW
-	bool "Regulatory domain WW"
+config NXP_IW611_UBX_JODY_W5_USD
+	bool "NXP AW611-UBX-JODY-W5-USD"
+	help
+	  u-blox JODY-W5 is a small and very high performance module based on
+	  NXP AW611 combo chipset which supports Wi-Fi 802.11a/b/g/n/ac/ax +
+	  Bluetooth 5.3 BR/EDR/LE.
 
-config NXP_IW61X_REGION_CA
-	bool "Regulatory domain CA"
+	  Detailed information about JODY-W5 series you can find on
+	  https://www.u-blox.com/en/product/jody-w5-series
 
-config NXP_IW61X_REGION_JP
-	bool "Regulatory domain JP"
+config NXP_AW611_UBX_JODY_W5_M2
+	bool "NXP IW611-UBX-JODY-W5-M2"
+	help
+	  u-blox JODY-W5 is a small and very high performance module based on
+	  NXP AW611 combo chipset which supports Wi-Fi 802.11a/b/g/n/ac/ax +
+	  Bluetooth 5.3 BR/EDR/LE.
 
-config NXP_IW61X_REGION_EU
-	bool "Regulatory domain EU"
+	  Detailed information about JODY-W5 series you can find on
+	  https://www.u-blox.com/en/product/jody-w5-series
 
-config NXP_IW61X_REGION_US
-	bool "Regulatory domain US"
+config NXP_IW612_QUECTEL_FGS060N_USD
+	bool "NXP IW612-QUECTEL-FGS060N"
+	help
+	  Quectel FGS060N is a small and very high performance module based on
+	  NXP IW612 combo chipset which supports Wi-Fi 802.11a/b/g/n/ac/ax +
+	  Bluetooth 5.3 BR/EDR/LE + 802.15.4.
+
+	  Detailed information about FGS060N module you can find on
+	  https://www.quectel.com/product/wifi-bt-fgs060n
 
 endchoice
 
@@ -362,19 +341,12 @@ config NXP_88W8801_MURATA_2DS_USD
 	  based on NXP 88W8801 chipset which supports Wi-Fi® 802.11b/g/n
 	  up to 72.2 Mbps PHY data rate.
 
-	  Detailed information about Murata Type 2DS module you can find on
-	  https://www.murata.com/en-us/products/connectivitymodule/wi-fi-bluetooth/overview/lineup/type2ds
-	  https://www.murata.com/en-us/products/connectivitymodule/wi-fi-bluetooth/overview/lineup/usd-m2-adapter
-
 config NXP_88W8801_MURATA_2DS_M2
 	bool "NXP MURATA-2DS-M2"
 	help
 	  Murata Type 2DS is a small high-performance module (integrated PCB antenna)
 	  based on NXP 88W8801 chipset which supports Wi-Fi® 802.11b/g/n
 	  up to 72.2 Mbps PHY data rate.
-
-	  Detailed information about Murata Type 2DS module you can find on
-	  https://www.murata.com/en-us/products/connectivitymodule/wi-fi-bluetooth/overview/lineup/type2ds
 
 endchoice
 
@@ -389,9 +361,6 @@ config NXP_IW610_MURATA_2LL_M2
 	  combo chipset which supports Wi-Fi™ 802.11a/b/g/n/ac/ax HE20 + Bluetooth®. 5.4
 	  Low Energy + 802.15.4 up to 114.7Mbps PHY data rate on Wi-Fi™ and 2Mbps PHY data
 	  rate on Bluetooth® Low Energy.
-
-	  Detailed information about Type 2LL module you can find on
-	  https://www.murata.com/en-us/products/connectivitymodule/wi-fi-bluetooth/overview/lineup/type2ll
 
 config NXP_IW610_RD_USD
 	bool "NXP IW610-RD-USD [EXPERIMENTAL]"
@@ -419,6 +388,7 @@ menu "Wi-Fi driver Stack configurations"
 config NXP_WIFI_MON_TASK_STACK_SIZE
 	int "Mon thread stack size"
 	depends on NXP_RW610 || NXP_IW610 || NXP_IW61X || NXP_IW416
+	default 5120 if NXP_WIFI_RECOVERY
 	default 3072
 	help
 	  This option specifies the size of the stack used by the mon task.
@@ -447,6 +417,12 @@ config NXP_WIFI_DRIVER_TASK_STACK_SIZE
 	default 2048
 	help
 	  This option specifies the size of the stack used by the wifi driver task.
+
+config NXP_WIFI_CORE_TASK_STACK_SIZE
+	int "Wifi core task stack size"
+	default 2048
+	help
+	  This option specifies the size of the stack used by the wifi core task.
 
 config NXP_WIFI_SCAN_TASK_STACK_SIZE
 	int "Wifi scan task stack size"
@@ -505,7 +481,6 @@ menu "Wi-Fi Station Support"
 
 config NXP_WIFI_STA_AUTO_CONN
 	bool "Automatically starts STA connection"
-	default n
 	help
 	  This option enables Station auto connection support.
 
@@ -539,6 +514,12 @@ config NXP_WIFI_STA_RECONNECT
 	  This option enables Station auto reconnection support,
 	  when disconnected from current associated Access Point.
 
+config NXP_WIFI_MAX_RECONNECT_LIMIT
+	int "Max reconnect limit"
+	default 5
+	help
+	  This option sets the max reconnect limit.
+
 config NXP_WIFI_AUTO_POWER_SAVE
 	bool "Automatically starts Power Save support"
 	default y
@@ -563,6 +544,7 @@ config NXP_WIFI_SCAN_WITH_RSSIFILTER
 config NXP_WIFI_MAX_AP_ENTRIES
 	int "Maximum scan entries"
 	range 1 30
+	default 5 if NXP_WIFI_SLIM
 	default 10
 	help
 	  This is the maximum number of entries in the
@@ -574,11 +556,39 @@ config NXP_WIFI_MAX_AP_ENTRIES
 	  only the highest signal strength APs in the list.
 
 config NXP_WIFI_SCAN_CHANNEL_GAP
-	int "Max scan channel gap"
-	default 1
+	bool "Scan channel gap enable"
+	default y if !NXP_WIFI_SLIM
 	help
-	  This option sets the max scan channel gap time between two scan commands.
+	  Enable scan channel gap.
 
+config NXP_WIFI_MAX_RESCAN_LIMIT
+	int "Max scan limit"
+	default 30
+	help
+	  This option sets the max scan limit.
+
+config NXP_WIFI_SCHED_SCAN_DEFAULT_ITERATION
+	int "Scheduled scan default iteration when planned iteration is 0"
+	default 6
+	help
+	  Provide limited iteration when the sched_scan plan iteration is 0.
+	  After sched_scan stop, the hostap will re-trigger a sched_scan.
+	  This is to avoid unexpected infinite scan in some corner cases.
+	  Set to 0 to use infinite scan.
+
+config NXP_WIFI_SCHED_SCAN_MIN_INTERVAL
+	int "Scheduled scan minimum interval for each scan"
+	default 30
+	range 1 65535
+	help
+	  Minimum intreval in seconds of sched_scan plan.
+	  This is to save power for some use cases.
+
+config NXP_WIFI_BG_SCAN
+	bool "Background scan enable"
+	default y
+	help
+	  Enable background scan.
 endmenu
 
 config NXP_WIFI_WMM_UAPSD
@@ -589,7 +599,7 @@ config NXP_WIFI_WMM_UAPSD
 
 config NXP_WIFI_ROAMING
 	bool "Wi-Fi Soft Roaming"
-	default y
+	default y if !NXP_WIFI_SLIM
 	select WIFI_NM_WPA_SUPPLICANT_ROAMING if WIFI_NM_WPA_SUPPLICANT
 	select WIFI_NM_WPA_SUPPLICANT_SKIP_DHCP_ON_ROAMING if WIFI_NM_WPA_SUPPLICANT
 	help
@@ -614,7 +624,7 @@ config NXP_WIFI_11V
 
 config NXP_WIFI_11R
 	bool "802.11R Support"
-	default y
+	default y if !NXP_WIFI_SLIM
 	depends on WIFI_NM_WPA_SUPPLICANT
 	help
 	  This option enables the use of 802.11r support.
@@ -647,10 +657,10 @@ config NXP_WIFI_MAX_PRIO
 
 config NXP_WIFI_SOFTAP_SUPPORT
 	bool "Wi-Fi SoftAP Support"
-	select NET_DHCPV4_SERVER
 	select WIFI_NM_HOSTAPD_AP if WIFI_NM_WPA_SUPPLICANT
 	imply WIFI_NM_HOSTAPD_WPS if WIFI_NM_HOSTAPD_AP && WIFI_NM_WPA_SUPPLICANT_WPS
-	imply WIFI_NM_HOSTAPD_CRYPTO_ENTERPRISE if WIFI_NM_HOSTAPD_AP && WIFI_NM_WPA_SUPPLICANT_CRYPTO_ENTERPRISE
+	imply WIFI_NM_HOSTAPD_CRYPTO_ENTERPRISE if WIFI_NM_HOSTAPD_AP && \
+		WIFI_NM_WPA_SUPPLICANT_CRYPTO_ENTERPRISE
 	default y if WIFI_USAGE_MODE_AP || WIFI_USAGE_MODE_STA_AP
 	help
 	  Option to enable Wi-Fi SoftAP functions in the Wi-Fi driver.
@@ -673,15 +683,14 @@ config NXP_WIFI_SOFTAP_IP_BASE
 	string "NXP SoftAP base address"
 	default "192.168.10.2"
 
-config NXP_WIFI_CAPA
-	bool "Wi-Fi Soft AP Capability"
+config NXP_WIFI_SOFTAP_DHCP_SERVER
+	bool "DHCP server for SoftAP"
 	default y
-	help
-	  This option enables uAP Wi-Fi Capability in the Wi-Fi driver.
+	select NET_DHCPV4_SERVER
 
 config NXP_WIFI_UAP_STA_MAC_ADDR_FILTER
 	bool "Wi-Fi SoftAP clients allow/block list"
-	default y
+	default y if !NXP_WIFI_SLIM
 	help
 	  Allow/Block MAC addresses specified in the allowed list.
 
@@ -718,7 +727,7 @@ endmenu
 config NXP_WIFI_11AX
 	bool "802.11AX Support"
 	default y
-	select NXP_WIFI_11AC
+	select NXP_WIFI_11AC if NXP_WIFI_5GHz_SUPPORT
 	select NXP_WIFI_WMM
 	depends on NXP_RW610 || NXP_IW61X || NXP_IW610 || NXP_WIFI_CUSTOM
 	help
@@ -754,19 +763,19 @@ config NXP_WIFI_MULTI_BSSID_SUPPORT
 
 config NXP_WIFI_FRAG_THRESHOLD
 	bool "Set Fragment Threshold Support"
-	default y
+	default y if !NXP_WIFI_SLIM
 	help
 	  This option enables the set of fragment threshold support.
 
 config NXP_WIFI_FORCE_RTS
 	bool "Force RTS Support"
-	default y
+	default y if !NXP_WIFI_SLIM
 	help
 	  This option enables the set of force RTS support.
 
 config NXP_WIFI_TX_AMPDU_PROT_MODE
 	bool "TX AMPDU Protection Mode Support"
-	default y
+	default y if !NXP_WIFI_SLIM
 	help
 	  This option enables TX AMPDU protection mode support.
 
@@ -778,7 +787,7 @@ config NXP_WIFI_EXTERNAL_COEX_PTA
 
 config NXP_WIFI_TURBO_MODE
 	bool "Turbo Mode"
-	default y
+	default y if !NXP_WIFI_SLIM
 	depends on NXP_WIFI_WMM
 	depends on !NXP_88W8801
 	help
@@ -800,7 +809,9 @@ config NXP_WIFI_5GHz_SUPPORT
 
 config NXP_WIFI_TX_RX_ZERO_COPY
 	bool "Zero memory copy TX/RX data packets"
-	depends on NXP_RW610 || NXP_WIFI_SDIO_MULTI_PORT_TX_AGGR
+	depends on (NXP_RW610 || SDHC_SUPPORTS_SCATTER_GATHER_TRANSFER) && NXP_WIFI_WMM
+	select SDHC_SCATTER_GATHER_TRANSFER if !NXP_RW610
+	select NET_L2_ETHERNET_EXTRA_TX_PKT_HEADROOM if !NXP_RW610
 	imply NET_IPV4_FRAGMENT
 	help
 	  This option enables the Zero memory copy of data packets in Wi-Fi driver data path.
@@ -818,7 +829,7 @@ config NXP_WIFI_TX_PER_TRACK
 
 config NXP_WIFI_CSI
 	bool "CSI support"
-	default y
+	default y if !NXP_WIFI_SLIM
 	help
 	  This option enable/disable channel state information collection.
 
@@ -841,13 +852,31 @@ config NXP_WIFI_CSI_AMI
 	select NXP_LIBCSI_CM7_20M if NXP_IW610
 	depends on NXP_WIFI_CSI
 	help
-	  This option enable/disable channel state information to calculate ambient motion index feature.
+	  This option enable/disable channel state information to calculate ambient motion index
+	  feature.
+
+config NXP_WIFI_WLS
+	bool "Wireless Location Service"
+	select FPU
+	default y if (NXP_IW61X && WIFI_NM_WPA_SUPPLICANT && !ARM64)
+	depends on NXP_WIFI_CSI
+	help
+	  Enable/Disable Wireless Location Service(WLS) feature.
+
+config NXP_WIFI_MAX_CSI_LOCAL_BUF
+	int "Max csi local buffer entry"
+	default 20
+	depends on NXP_WIFI_CSI
+	help
+	  This option sets the max csi local buffer entry.
 
 config NXP_WIFI_RESET
 	bool "Wi-Fi reset"
 	default y
-	imply NXP_WIFI_IND_DNLD if NXP_IW610 && !NXP_WIFI_CUSTOM_HOST
-	imply NXP_WIFI_IND_RESET if NXP_IW610 && !NXP_WIFI_CUSTOM_HOST
+	imply NXP_WIFI_IND_DNLD if (NXP_IW610 || NXP_IW61X || NXP_IW416)
+	imply NXP_WIFI_IND_RESET if (NXP_IW610 || NXP_IW61X || NXP_IW416)
+	imply NXP_WIFI_IND_OOB_RESET if (NXP_IW610 || NXP_IW61X || NXP_IW416) && \
+		!NXP_WIFI_CUSTOM_HOST
 	help
 	  This option is used to enable/disable/reset Wi-Fi.
 
@@ -867,7 +896,8 @@ config NXP_WIFI_UNII4_BAND_SUPPORT
 
 config NXP_WIFI_RECOVERY
 	bool "RECOVERY"
-	depends on NXP_RW610 || NXP_IW610
+	depends on NXP_RW610 || NXP_IW610 || NXP_IW61X || NXP_IW416
+	default y if NXP_IW416
 	help
 	  This option is used to enable wifi recovery support.
 
@@ -875,7 +905,7 @@ if NXP_RW610 || NXP_IW610
 
 config NXP_WIFI_NET_MONITOR
 	bool "Networking monitor"
-	default y
+	default y if !NXP_WIFI_SLIM
 	help
 	  This option is used to set/get network monitor configuration.
 
@@ -898,6 +928,13 @@ config NXP_OVERRIDE_CALIBRATION_DATA
 	help
 	  This option is used to override default calibration data.
 
+config NXP_WIFI_FRDM_RW612_EXT_ANT_CALDATA
+	bool "Use external-antenna calibration data on FRDM-RW612"
+	depends on NXP_RW610 && BOARD_FRDM_RW612
+	select NXP_OVERRIDE_CALIBRATION_DATA
+	help
+	  Use external-antenna calibration data on the FRDM-RW612 board.
+
 if NXP_IW61X
 
 config WLAN_CALDATA_2ANT_HI_ISO
@@ -909,6 +946,11 @@ config WLAN_CALDATA_2ANT_LO_ISO
 	bool "Select 2ANT LOW ISOLATION"
 	help
 	  This option is used to select 2ANT Low Isolation Caldata.
+
+config WLAN_CALDATA_2ANT_HI_ISO_41DB
+	bool "Select 41DB 2ANT HIGH ISOLATION"
+	help
+	  This option is used to select 2ANT High Isolation Caldata of 41db.
 
 endif # NXP_IW61X
 
@@ -979,6 +1021,13 @@ config NXP_WIFI_ANT_DETECT
 	  This option is used to auto detect which two antennas are present and
 	  then configure corresponding evaluate Mode-X to firmware and enable antenna diversity.
 
+config NXP_WIFI_EXT_ANT_GAIN
+	bool "External antenna gain configuration"
+	default y
+	help
+	  This option enables runtime configuration of net antenna gain
+	  per sub-band via host command.
+
 config NXP_WIFI_WLAN_CALDATA_1ANT
 	bool "One antenna"
 	help
@@ -1023,6 +1072,7 @@ config NXP_WIFI_MEM_ACCESS
 
 config NXP_WIFI_REG_ACCESS
 	bool
+	default y
 	help
 	  This option enables register access cmd in the Wi-Fi driver.
 
@@ -1040,17 +1090,11 @@ config NXP_WIFI_TX_RX_HISTOGRAM
 
 config NXP_WIFI_RF_TEST_MODE
 	bool "WLAN RF Test Mode"
-	default y if NXP_RW610 || NXP_IW610
+	default y if NXP_RW610 || NXP_IW610 || NXP_IW61X || NXP_IW416
 	help
 	  This option enables WLAN test mode commands.
 
-config NXP_WIFI_EU_VALIDATION
-	bool "EU Validation"
-	default y
-	help
-	  This option enables EU Validation Support.
-
-if NXP_RW610 || NXP_IW61X || NXP_IW610
+if NXP_RW610 || NXP_IW61X || NXP_IW610 || NXP_IW416
 
 config NXP_WIFI_CLOCKSYNC
 	bool "Clock sync using TSF latch"
@@ -1061,14 +1105,13 @@ config NXP_WIFI_CLOCKSYNC
 config NXP_WIFI_COMPRESS_TX_PWTBL
 	bool "Compress TX Power Table Support"
 	default y
-	depends on (NXP_RW610 || NXP_IW61X_REGION_WW || NXP_IW610)
 	help
 	  This option enables the use of Compress TX Power Table support.
 
 config NXP_WIFI_COMPRESS_RU_TX_PWTBL
 	bool "Compress RU TX Power Table Support"
 	default y
-	depends on (NXP_RW610 || NXP_IW61X_REGION_WW || NXP_IW610)
+	depends on !NXP_IW416
 	help
 	  This option enables the use of Compress RU TX Power Table support.
 
@@ -1076,7 +1119,7 @@ endif
 
 config NXP_WIFI_EU_CRYPTO
 	bool "Wi-Fi EU Crypto"
-	default y
+	default y if !NXP_WIFI_SLIM
 	depends on !NXP_88W8801
 	help
 	  This option enables Wi-Fi EU Crypto support in the Wi-Fi driver.
@@ -1124,7 +1167,7 @@ config NXP_WIFI_CUSTOM_CALDATA
 	help
 	  This option force to use custom calibration data.
 
-if NXP_88W8987 || NXP_IW416 || NXP_IW610
+if NXP_88W8987 || NXP_IW416 || NXP_IW610 || NXP_IW61X
 
 config NXP_WIFI_FW_AUTO_RECONNECT
 	bool "Firmware Auto Reconnect"
@@ -1142,7 +1185,25 @@ config NXP_WIFI_IND_RESET
 	help
 	  This option enables the use of Wi-Fi independent reset support.
 
+config NXP_WIFI_IND_OOB_RESET
+	bool "Wi-Fi Independent Out-of-band Reset"
+	depends on NXP_WIFI_IND_RESET && NXP_WIFI_IND_DNLD
+	help
+	  Add another Wi-Fi independent reset option by external GPIO.
+
 endif
+
+config NXP_WIFI_SLIM
+	bool "Wi-Fi SLIM feature"
+	help
+	  Enable SLIM feature for resource-constrained platforms. Disable
+	  some advanced Wi-Fi features to reduce memory and code size.
+	  When enabled, features with "default y" will be disabled by default.
+
+config NXP_WIFI_SLIM_DISABLE_DEBUG
+	bool "Wi-Fi SLIM disable debug logs"
+	help
+	  Disable Wi-Fi debug logs (error, warning) to reduce memory and code size.
 
 config NXP_WIFI_SMOKE_TESTS
 	bool "Smoke Tests"
@@ -1198,11 +1259,20 @@ endif
 
 endif # NXP_WIFI_SMOKE_TESTS
 
+config NXP_WIFI_EXTRA_TX_HEADROOM
+	int "Extra headroom reserved before 802.3 eth header"
+	default 26 if NET_L2_ETHERNET_EXTRA_TX_PKT_HEADROOM
+	default 0
+	help
+	  Reserve extra payload before 802.3 eth header.
+	  Make sure this val adding eth header reserve size is 4 bytes
+	  aligned for DMA access.
+
 menu "Development and Debugging"
 
 config NXP_WIFI_ENABLE_ERROR_LOGS
 	bool "WiFi driver error logs control"
-	default y if WIFI_LOG_LEVEL_ERR || WIFI_LOG_LEVEL_DBG
+	default y if (WIFI_LOG_LEVEL_ERR || WIFI_LOG_LEVEL_DBG) && !NXP_WIFI_SLIM_DISABLE_DEBUG
 	help
 	  If you enable this, error messages will be printed in case of error
 	  conditions. This will increase the size of the image. It is strongly
@@ -1211,35 +1281,26 @@ config NXP_WIFI_ENABLE_ERROR_LOGS
 
 config NXP_WIFI_ENABLE_WARNING_LOGS
 	bool "WiFi driver warning logs control"
-	default y if WIFI_LOG_LEVEL_WRN || WIFI_LOG_LEVEL_DBG
+	default y if (WIFI_LOG_LEVEL_WRN || WIFI_LOG_LEVEL_DBG) && !NXP_WIFI_SLIM_DISABLE_DEBUG
 	help
 	  If you enable this, error messages will be printed in case of error
 	  conditions. This will increase the size of the image. It is strongly
 	  recommended to keep it enabled during development, to quickly
 	  localize problems.
 
-config NXP_WIFI_DEBUG_BUILD
-	bool "Debug build"
-	depends on WIFI_LOG_LEVEL_DBG
-	help
-	  If you enable this the debug options will be
-	  enabled. Asserts will be also be enabled.
-
-config NXP_WIFI_OS_DEBUG
-	bool "OS debug"
-	depends on NXP_WIFI_DEBUG_BUILD
-	help
-	  If you enable this the OS abstraction APIs debugs will be enabled.
-
 config NXP_WIFI_NET_DEBUG
 	bool "NET debug"
-	depends on NXP_WIFI_DEBUG_BUILD
 	help
 	  If you enable this the network driver abstraction APIs debugs will be enabled.
 
+config NXP_WIFI_SUPP_DEBUG
+	bool "Supplicant interface debug"
+	default y if WIFI_NM_WPA_SUPPLICANT_LOG_LEVEL_DBG
+	help
+	  If you enable this the supplicant interface debugs will be enabled.
+
 config NXP_WIFI_WLCMGR_DEBUG
 	bool "Wireless Connection Manager"
-	depends on NXP_WIFI_DEBUG_BUILD
 	help
 	  If you enable this the WLAN Connection Manager APIs debugs will be enabled.
 
@@ -1407,5 +1468,19 @@ config RX_CHAN_INFO
 config TXPD_RXPD_V3
 	bool
 	default y
+
+if NXP_WIFI_TX_RX_ZERO_COPY && !NXP_RW610
+
+# For SDHC zero copy, net buf size should be multiples of SDHC block size
+configdefault NET_BUF_DATA_SIZE
+	default 2048
+
+# For SDHC zero copy, net buf should be aligned by cache line size.
+# On platforms without DCACHE, align to SDHC DMA transfer requirement.
+configdefault NET_BUF_ALIGNMENT
+	default DCACHE_LINE_SIZE if DCACHE
+	default SDHC_BUFFER_ALIGNMENT
+
+endif # NXP_WIFI_TX_RX_ZERO_COPY && !NXP_RW610
 
 endif # WIFI_NXP

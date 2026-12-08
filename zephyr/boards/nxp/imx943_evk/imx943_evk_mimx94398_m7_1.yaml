@@ -15,4 +15,8 @@ toolchain:
   - gnuarmemb
 supported:
   - uart
+  - watchdog
+testing:
+  binaries:
+    - flash.bin
 vendor: nxp

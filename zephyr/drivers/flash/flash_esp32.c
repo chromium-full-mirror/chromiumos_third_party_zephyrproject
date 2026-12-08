@@ -5,7 +5,10 @@
  */
 
 #define DT_DRV_COMPAT espressif_esp32_flash_controller
-#define SOC_NV_FLASH_NODE DT_INST(0, soc_nv_flash)
+
+#include "flash_priv.h"
+
+#define SOC_NV_FLASH_NODE SOC_NV_FLASH_CHILD_NODE(0)
 
 #define FLASH_WRITE_BLK_SZ DT_PROP(SOC_NV_FLASH_NODE, write_block_size)
 #define FLASH_ERASE_BLK_SZ DT_PROP(SOC_NV_FLASH_NODE, erase_block_size)
@@ -14,7 +17,10 @@
  * HAL includes go first to
  * avoid BIT macro redefinition
  */
+#include <esp_cpu.h>
+#include <esp_efuse.h>
 #include <esp_flash.h>
+#include <esp_memory_utils.h>
 #include <spi_flash_mmap.h>
 #include <soc/spi_struct.h>
 #include <esp_flash_encrypt.h>
@@ -40,7 +46,7 @@ LOG_MODULE_REGISTER(flash_esp32, CONFIG_FLASH_LOG_LEVEL);
 
 #define FLASH_SEM_TIMEOUT (k_is_in_isr() ? K_NO_WAIT : K_FOREVER)
 
-#ifdef CONFIG_ESP32_EFUSE_VIRTUAL_KEEP_IN_FLASH
+#ifdef CONFIG_SOC_FAMILY_ESPRESSIF_EFUSE_VIRTUAL_KEEP_IN_FLASH
 #define ENCRYPTION_IS_VIRTUAL (!efuse_hal_flash_encryption_enabled())
 #else
 #define ENCRYPTION_IS_VIRTUAL 0
@@ -54,10 +60,18 @@ struct flash_esp32_dev_config {
 	spi_dev_t *controller;
 };
 
-#ifdef CONFIG_ESP_FLASH_ASYNC
+#if defined(CONFIG_ESP_FLASH_ASYNC) || defined(CONFIG_ESP_FLASH_PSRAM_STACK_HANDOFF)
+#define FLASH_HAS_REQ 1
+#endif
 
-#ifdef CONFIG_ESP_FLASH_ASYNC_WORK
-K_THREAD_STACK_DEFINE(esp_flash_workqueue_stack, CONFIG_ESP_FLASH_ASYNC_WORK_STACK_SIZE);
+#if defined(CONFIG_ESP_FLASH_ASYNC_WORK) || defined(CONFIG_ESP_FLASH_PSRAM_STACK_HANDOFF)
+#define FLASH_HAS_WORKQ 1
+#endif
+
+#ifdef FLASH_HAS_REQ
+
+#ifdef FLASH_HAS_WORKQ
+K_KERNEL_STACK_DEFINE(esp_flash_workqueue_stack, CONFIG_ESP_FLASH_ASYNC_WORK_STACK_SIZE);
 static struct k_work_q esp_flash_workqueue;
 #endif
 
@@ -85,11 +99,11 @@ enum host_remote_cmd {
 	CMD_RESPONSE
 };
 #endif
-#endif /* CONFIG_ESP_FLASH_ASYNC */
+#endif /* FLASH_HAS_REQ */
 
 struct flash_esp32_dev_data {
 #ifdef CONFIG_MULTITHREADING
-#ifdef CONFIG_ESP_FLASH_ASYNC
+#ifdef FLASH_HAS_REQ
 	const struct device *dev;
 	struct k_mutex lock;
 	struct flash_req req;
@@ -132,17 +146,64 @@ static inline void flash_esp32_sem_give(const struct device *dev)
 
 #endif /* CONFIG_MULTITHREADING && !CONFIG_ESP_FLASH_ASYNC */
 
+#ifdef CONFIG_ESP_FLASH_PSRAM_STACK_HANDOFF
+/*
+ * External RAM is unreachable while a flash operation has the cache disabled, so a caller
+ * running on a stack in external RAM hands the operation to the flash work queue, whose stack
+ * is in internal RAM. The work queue thread runs the operation directly, as its stack is not in
+ * external RAM.
+ */
+static bool flash_esp32_stack_in_ext_ram(void)
+{
+	return !k_is_in_isr() && esp_ptr_external_ram(esp_cpu_get_sp());
+}
+
+static int flash_esp32_handoff(const struct device *dev, enum flash_op op, off_t addr, void *buf,
+			       size_t len)
+{
+	struct flash_esp32_dev_data *data = dev->data;
+	struct flash_req *req = &data->req;
+	k_tid_t wq_thread = k_work_queue_thread_get(&esp_flash_workqueue);
+	int ret;
+
+	/* No timeout, as on the direct path: flash_esp32_sem_take() waits forever too. */
+	(void)k_mutex_lock(&data->lock, K_FOREVER);
+	req->op = op;
+	req->addr = addr;
+	req->len = len;
+	req->buf = buf;
+
+	/* Run the request at the caller's priority if that is higher, to avoid inversion. */
+	k_thread_priority_set(wq_thread, MIN(k_thread_priority_get(k_current_get()),
+					     CONFIG_ESP_FLASH_ASYNC_WORK_PRIORITY));
+	ret = k_work_submit_to_queue(&esp_flash_workqueue, &data->work);
+	if (ret < 0) {
+		k_thread_priority_set(wq_thread, CONFIG_ESP_FLASH_ASYNC_WORK_PRIORITY);
+		k_mutex_unlock(&data->lock);
+		return ret;
+	}
+
+	/* No timeout: the worker uses req and buf, maybe on this stack, until it gives sync. */
+	(void)k_sem_take(&data->sync, K_FOREVER);
+	ret = req->result;
+	k_thread_priority_set(wq_thread, CONFIG_ESP_FLASH_ASYNC_WORK_PRIORITY);
+	k_mutex_unlock(&data->lock);
+
+	return ret;
+}
+#endif /* CONFIG_ESP_FLASH_PSRAM_STACK_HANDOFF */
+
 #ifdef CONFIG_ESP_FLASH_HOST
 #ifndef CONFIG_MCUBOOT
 static int flash_esp32_read_check_enc(off_t address, void *buffer, size_t length)
 {
 	int ret = 0;
 
-	if (esp_flash_encryption_enabled()) {
-		LOG_DBG("Flash read ENCRYPTED - address 0x%lx size 0x%x", address, length);
+	if (esp_efuse_is_flash_encryption_enabled()) {
+		LOG_DBG("Flash read ENCRYPTED - address 0x%lx size 0x%x", (long)address, length);
 		ret = esp_flash_read_encrypted(NULL, address, buffer, length);
 	} else {
-		LOG_DBG("Flash read RAW - address 0x%lx size 0x%x", address, length);
+		LOG_DBG("Flash read RAW - address 0x%lx size 0x%x", (long)address, length);
 		ret = esp_flash_read(NULL, buffer, address, length);
 	}
 
@@ -158,11 +219,11 @@ static int flash_esp32_write_check_enc(off_t address, const void *buffer, size_t
 {
 	int ret = 0;
 
-	if (esp_flash_encryption_enabled() && !ENCRYPTION_IS_VIRTUAL) {
-		LOG_DBG("Flash write ENCRYPTED - address 0x%lx size 0x%x", address, length);
+	if (esp_efuse_is_flash_encryption_enabled() && !ENCRYPTION_IS_VIRTUAL) {
+		LOG_DBG("Flash write ENCRYPTED - address 0x%lx size 0x%x", (long)address, length);
 		ret = esp_flash_write_encrypted(NULL, address, buffer, length);
 	} else {
-		LOG_DBG("Flash write RAW - address 0x%lx size 0x%x", address, length);
+		LOG_DBG("Flash write RAW - address 0x%lx size 0x%x", (long)address, length);
 		ret = esp_flash_write(NULL, buffer, address, length);
 	}
 
@@ -174,21 +235,21 @@ static int flash_esp32_write_check_enc(off_t address, const void *buffer, size_t
 	return 0;
 }
 
-#ifdef CONFIG_ESP_FLASH_ENCRYPTION
+#ifdef CONFIG_ESP32_FLASH_ENCRYPTION
 #define FLASH_BUFFER_SIZE 32
 
 static bool aligned_flash_write(size_t dest_addr, const void *src, size_t size, bool erase);
 static bool aligned_flash_erase(size_t addr, size_t size);
 
-/* Auxiliar buffer to store the sector that will be partially written */
+/* Auxiliary buffer to store the sector that will be partially written */
 static uint8_t write_aux_buf[FLASH_SECTOR_SIZE] = {0};
 
-/* Auxiliar buffer to store the sector that will be partially erased */
+/* Auxiliary buffer to store the sector that will be partially erased */
 static uint8_t erase_aux_buf[FLASH_SECTOR_SIZE] = {0};
 
 static bool aligned_flash_write(size_t dest_addr, const void *src, size_t size, bool erase)
 {
-	bool flash_encryption_enabled = esp_flash_encryption_enabled();
+	bool flash_encryption_enabled = esp_efuse_is_flash_encryption_enabled();
 
 	/* When flash encryption is enabled, write alignment is 32 bytes, however to avoid
 	 * inconsistences the region may be erased right before writing, thus the alignment
@@ -351,7 +412,7 @@ static bool aligned_flash_erase(size_t addr, size_t size)
 
 	return true;
 }
-#endif /* CONFIG_ESP_FLASH_ENCRYPTION */
+#endif /* CONFIG_ESP32_FLASH_ENCRYPTION */
 #endif /* !CONFIG_MCUBOOT */
 
 #ifdef CONFIG_MCUBOOT
@@ -376,7 +437,7 @@ static int flash_esp32_read(const struct device *dev, off_t address, void *buffe
 	size_t remaining = length;
 	size_t copy_size = 0;
 	size_t aligned_size = 0;
-	bool allow_decrypt = esp_flash_encryption_enabled();
+	bool allow_decrypt = esp_efuse_is_flash_encryption_enabled();
 
 	if (flash_esp32_is_aligned(address, buffer, length)) {
 		ret = esp_rom_flash_read(address, buffer, length, allow_decrypt);
@@ -419,6 +480,11 @@ static int flash_esp32_read(const struct device *dev, off_t address, void *buffe
 		}
 	}
 #else
+#ifdef CONFIG_ESP_FLASH_PSRAM_STACK_HANDOFF
+	if (flash_esp32_stack_in_ext_ram()) {
+		return flash_esp32_handoff(dev, FLASH_OP_READ, address, buffer, length);
+	}
+#endif
 	flash_esp32_sem_take(dev);
 	ret = flash_esp32_read_check_enc(address, buffer, length);
 	flash_esp32_sem_give(dev);
@@ -443,16 +509,21 @@ static int flash_esp32_write(const struct device *dev, off_t address, const void
 		return -EINVAL;
 	}
 
-	bool encrypt = esp_flash_encryption_enabled();
+	bool encrypt = esp_efuse_is_flash_encryption_enabled();
 
 	ret = esp_rom_flash_write(address, (void *)buffer, length, encrypt);
 #else
+#ifdef CONFIG_ESP_FLASH_PSRAM_STACK_HANDOFF
+	if (flash_esp32_stack_in_ext_ram()) {
+		return flash_esp32_handoff(dev, FLASH_OP_WRITE, address, (void *)buffer, length);
+	}
+#endif
 	flash_esp32_sem_take(dev);
 
-#ifdef CONFIG_ESP_FLASH_ENCRYPTION
+#ifdef CONFIG_ESP32_FLASH_ENCRYPTION
 	bool erase = false;
 
-	if (esp_flash_encryption_enabled()) {
+	if (esp_efuse_is_flash_encryption_enabled()) {
 		/* Ensuring flash region has been erased before writing in order to
 		 * avoid inconsistences when hardware flash encryption is enabled.
 		 */
@@ -465,7 +536,7 @@ static int flash_esp32_write(const struct device *dev, off_t address, const void
 	}
 #else
 	ret = flash_esp32_write_check_enc(address, buffer, length);
-#endif /* CONFIG_ESP_FLASH_ENCRYPTION */
+#endif /* CONFIG_ESP32_FLASH_ENCRYPTION */
 
 	flash_esp32_sem_give(dev);
 #endif /* CONFIG_MCUBOOT */
@@ -485,14 +556,19 @@ static int flash_esp32_erase(const struct device *dev, off_t start, size_t len)
 #ifdef CONFIG_MCUBOOT
 	ret = esp_rom_flash_erase_range(start, len);
 #else
+#ifdef CONFIG_ESP_FLASH_PSRAM_STACK_HANDOFF
+	if (flash_esp32_stack_in_ext_ram()) {
+		return flash_esp32_handoff(dev, FLASH_OP_ERASE, start, NULL, len);
+	}
+#endif
 	flash_esp32_sem_take(dev);
 
-#ifdef CONFIG_ESP_FLASH_ENCRYPTION
+#ifdef CONFIG_ESP32_FLASH_ENCRYPTION
 	if (!aligned_flash_erase(start, len)) {
 		ret = -EIO;
 	}
 
-	if (esp_flash_encryption_enabled()) {
+	if (esp_efuse_is_flash_encryption_enabled()) {
 		uint8_t erased_val_buf[FLASH_BUFFER_SIZE];
 		uint32_t bytes_remaining = len;
 		uint32_t offset = start;
@@ -505,10 +581,10 @@ static int flash_esp32_erase(const struct device *dev, off_t start, size_t len)
 		 * value (0xFF) into flash when erasing a region.
 		 *
 		 * This is handled on this implementation because MCUboot's state
-		 * machine relies on erased valued data (0xFF) readed from a
+		 * machine relies on erased valued data (0xFF) read from a
 		 * previously erased region that was not written yet, however when
 		 * hardware flash encryption is enabled, the flash read always
-		 * decrypts whats being read from flash, thus a region that was
+		 * decrypts what is being read from flash, thus a region that was
 		 * erased would not be read as what MCUboot expected (0xFF).
 		 */
 		while (bytes_remaining != 0) {
@@ -522,7 +598,7 @@ static int flash_esp32_erase(const struct device *dev, off_t start, size_t len)
 	}
 #else
 	ret = esp_flash_erase_region(NULL, start, len);
-#endif /* CONFIG_ESP_FLASH_ENCRYPTION */
+#endif /* CONFIG_ESP32_FLASH_ENCRYPTION */
 
 	flash_esp32_sem_give(dev);
 #endif /* CONFIG_MCUBOOT */
@@ -545,7 +621,7 @@ static IRAM_ATTR int flash_esp32_read_async(const struct device *dev, off_t addr
 	if (k_is_in_isr()) {
 		return -EINVAL;
 	}
-	if (k_mutex_lock(&data->lock, K_TIMEOUT_ABS_SEC(CONFIG_ESP_FLASH_ASYNC_TIMEOUT))) {
+	if (k_mutex_lock(&data->lock, K_SECONDS(CONFIG_ESP_FLASH_ASYNC_TIMEOUT))) {
 		return -ETIMEDOUT;
 	}
 	req->op = FLASH_OP_READ;
@@ -569,7 +645,7 @@ static IRAM_ATTR int flash_esp32_write_async(const struct device *dev, off_t add
 	if (k_is_in_isr()) {
 		return -EINVAL;
 	}
-	if (k_mutex_lock(&data->lock, K_TIMEOUT_ABS_SEC(CONFIG_ESP_FLASH_ASYNC_TIMEOUT))) {
+	if (k_mutex_lock(&data->lock, K_SECONDS(CONFIG_ESP_FLASH_ASYNC_TIMEOUT))) {
 		return -ETIMEDOUT;
 	}
 	req->op = FLASH_OP_WRITE;
@@ -592,7 +668,7 @@ static IRAM_ATTR int flash_esp32_erase_async(const struct device *dev, off_t sta
 	if (k_is_in_isr()) {
 		return -EINVAL;
 	}
-	if (k_mutex_lock(&data->lock, K_TIMEOUT_ABS_SEC(CONFIG_ESP_FLASH_ASYNC_TIMEOUT))) {
+	if (k_mutex_lock(&data->lock, K_SECONDS(CONFIG_ESP_FLASH_ASYNC_TIMEOUT))) {
 		return -ETIMEDOUT;
 	}
 	req->op = FLASH_OP_ERASE;
@@ -606,7 +682,9 @@ static IRAM_ATTR int flash_esp32_erase_async(const struct device *dev, off_t sta
 
 	return req->result;
 }
+#endif /* CONFIG_ESP_FLASH_ASYNC */
 
+#ifdef FLASH_HAS_REQ
 #ifdef CONFIG_ESP_FLASH_HOST
 static void flash_process_request(const struct device *dev, struct flash_req *req)
 {
@@ -683,7 +761,7 @@ static void flash_cpu01_receive_cb(const struct device *ipm, void *user_data, ui
 #endif
 }
 #endif
-#endif /* CONFIG_ESP_FLASH_ASYNC */
+#endif /* FLASH_HAS_REQ */
 
 #if CONFIG_FLASH_PAGE_LAYOUT
 static const struct flash_pages_layout flash_esp32_pages_layout = {
@@ -709,20 +787,38 @@ static const struct flash_parameters *flash_esp32_get_parameters(const struct de
 
 static int flash_esp32_init(const struct device *dev)
 {
+#ifndef CONFIG_MCUBOOT
+	/*
+	 * Switch the main flash chip to OS-aware functions now that the
+	 * scheduler is running. These were left as the no-OS (cache-suspend)
+	 * functions during early boot in esp_flash_config(), because the
+	 * OS-aware path can guard flash access with a mutex. MCUboot runs
+	 * single-threaded and keeps the no-OS functions.
+	 */
+	esp_flash_app_init();
+#endif
+
 #ifdef CONFIG_MULTITHREADING
 	struct flash_esp32_dev_data *const data = dev->data;
 
-#ifdef CONFIG_ESP_FLASH_ASYNC
+#ifdef FLASH_HAS_REQ
+	data->dev = dev;
 	k_mutex_init(&data->lock);
-	k_sem_init(&data->sem, 0, 1);
 	k_sem_init(&data->sync, 0, 1);
 	k_work_init(&data->work, flash_worker);
+#endif
 
-#ifdef CONFIG_ESP_FLASH_ASYNC_WORK
+#ifdef FLASH_HAS_WORKQ
 	k_work_queue_init(&esp_flash_workqueue);
 	k_work_queue_start(&esp_flash_workqueue, esp_flash_workqueue_stack,
-			   K_THREAD_STACK_SIZEOF(esp_flash_workqueue_stack),
+			   K_KERNEL_STACK_SIZEOF(esp_flash_workqueue_stack),
 			   CONFIG_ESP_FLASH_ASYNC_WORK_PRIORITY, NULL);
+#endif
+
+#ifdef CONFIG_ESP_FLASH_ASYNC
+	k_sem_init(&data->sem, 0, 1);
+
+#ifdef CONFIG_ESP_FLASH_ASYNC_WORK
 	k_work_submit_to_queue(&esp_flash_workqueue, &data->work);
 #endif
 

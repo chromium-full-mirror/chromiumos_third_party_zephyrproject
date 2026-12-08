@@ -124,7 +124,7 @@ static int mchp_sha_process(sha_registers_t *const regs,
 	if (len == 0) {
 		/* For the empty message, automatic padding is not quired in this driver
 		 * (SHA_MSR.MSGSIZE and SHA_BCR.BYTCNT are configured to 0). The block to
-		 * be processed are the padded part (a one bit, then  '1' followed by zeor
+		 * be processed are the padded part (a one bit, then  '1' followed by zero
 		 * bits) and then the message length.
 		 */
 		regs->SHA_IDATAR[0] = FIRST_WORD_4_PADDING_EMPTY_MSG;
@@ -163,6 +163,7 @@ static struct crypto_mchp_sha_session *crypto_mchp_sha_get_unused_session(void)
 	k_sem_take(&mchp_sha_session_sem, K_FOREVER);
 	for (int i = 0; i < ARRAY_SIZE(mchp_sha_sessions); i++) {
 		if (!mchp_sha_sessions[i].in_use) {
+			mchp_sha_sessions[i].in_use = true;
 			session = &mchp_sha_sessions[i];
 			break;
 		}

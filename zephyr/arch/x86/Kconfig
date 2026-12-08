@@ -75,7 +75,7 @@ config X86_64
 	select 64BIT
 	select USE_SWITCH
 	select USE_SWITCH_SUPPORTED
-	select SCHED_IPI_SUPPORTED
+	select SCHED_IPI_SUPPORTED if SMP
 	select X86_MMU
 	select X86_CPU_HAS_MMX
 	select X86_CPU_HAS_SSE
@@ -239,10 +239,11 @@ choice
 	depends on REBOOT
 	default REBOOT_RST_CNT
 
-	config REBOOT_RST_CNT
-		bool "Reboot via RST_CNT register"
-		help
-		  Reboot via the RST_CNT register, going back to BIOS.
+config REBOOT_RST_CNT
+	bool "Reboot via RST_CNT register"
+	help
+	  Reboot via the RST_CNT register, going back to BIOS.
+
 endchoice
 
 config PCIE_MMIO_CFG
@@ -313,9 +314,12 @@ config MULTIBOOT_MEMMAP
 
 endif # MULTIBOOT
 
+DT_CHOSEN_ZEPHYR_CONSOLE := zephyr,console
+
 config X86_VERY_EARLY_CONSOLE
 	bool "Support very early boot printk"
 	depends on PRINTK
+	depends on $(dt_chosen_has_compat,$(DT_CHOSEN_ZEPHYR_CONSOLE),ns16550)
 	help
 	  Non-emulated X86 devices often require special hardware to attach
 	  a debugger, which may not be easily available. This option adds a
@@ -334,7 +338,6 @@ config X86_MMU
 
 config X86_COMMON_PAGE_TABLE
 	bool "Use a single page table for all threads"
-	default n
 	depends on USERSPACE
 	depends on !SMP
 	depends on !X86_KPTI
@@ -356,9 +359,12 @@ config X86_MAX_ADDITIONAL_MEM_DOMAINS
 
 	  Zephyr test cases assume 3 additional domains can be instantiated.
 
+DT_CHOSEN_Z_SRAM = zephyr,sram
+
 config X86_EXTRA_PAGE_TABLE_PAGES
 	int "Reserve extra pages in page table"
-	default 1 if X86_PAE && (KERNEL_VM_BASE != SRAM_BASE_ADDRESS)
+	default 1 if X86_PAE && ((SRAM_DEPRECATED_KCONFIG_SET && KERNEL_VM_BASE != SRAM_BASE_ADDRESS) || \
+		(!SRAM_DEPRECATED_KCONFIG_SET && KERNEL_VM_BASE != $(dt_chosen_reg_addr_int,$(DT_CHOSEN_Z_SRAM),0)))
 	default 0
 	depends on X86_MMU
 	help

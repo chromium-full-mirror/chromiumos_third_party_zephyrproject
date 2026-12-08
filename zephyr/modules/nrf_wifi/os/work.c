@@ -18,19 +18,19 @@
 
 LOG_MODULE_DECLARE(wifi_nrf, CONFIG_WIFI_NRF70_LOG_LEVEL);
 
-K_THREAD_STACK_DEFINE(bh_wq_stack_area, CONFIG_NRF70_BH_WQ_STACK_SIZE);
+K_KERNEL_STACK_DEFINE(bh_wq_stack_area, CONFIG_NRF70_BH_WQ_STACK_SIZE);
 struct k_work_q zep_wifi_bh_q;
 
-K_THREAD_STACK_DEFINE(irq_wq_stack_area, CONFIG_NRF70_IRQ_WQ_STACK_SIZE);
+K_KERNEL_STACK_DEFINE(irq_wq_stack_area, CONFIG_NRF70_IRQ_WQ_STACK_SIZE);
 struct k_work_q zep_wifi_intr_q;
 
 #ifdef CONFIG_NRF70_TX_DONE_WQ_ENABLED
-K_THREAD_STACK_DEFINE(tx_done_wq_stack_area, CONFIG_NRF70_TX_DONE_WQ_STACK_SIZE);
+K_KERNEL_STACK_DEFINE(tx_done_wq_stack_area, CONFIG_NRF70_TX_DONE_WQ_STACK_SIZE);
 struct k_work_q zep_wifi_tx_done_q;
 #endif /* CONFIG_NRF70_TX_DONE_WQ_ENABLED */
 
 #ifdef CONFIG_NRF70_RX_WQ_ENABLED
-K_THREAD_STACK_DEFINE(rx_wq_stack_area, CONFIG_NRF70_RX_WQ_STACK_SIZE);
+K_KERNEL_STACK_DEFINE(rx_wq_stack_area, CONFIG_NRF70_RX_WQ_STACK_SIZE);
 struct k_work_q zep_wifi_rx_q;
 #endif /* CONFIG_NRF70_RX_WQ_ENABLED */
 
@@ -78,31 +78,31 @@ static int workqueue_init(void)
 
 	k_work_queue_start(&zep_wifi_bh_q,
 			   bh_wq_stack_area,
-			   K_THREAD_STACK_SIZEOF(bh_wq_stack_area),
+			   K_KERNEL_STACK_SIZEOF(bh_wq_stack_area),
 			   CONFIG_NRF70_BH_WQ_PRIORITY,
 			   NULL);
 
-	k_thread_name_set(&zep_wifi_bh_q.thread, "nrf70_bh_wq");
+	k_thread_name_set(zep_wifi_bh_q.thread_id, "nrf70_bh_wq");
 
 	k_work_queue_init(&zep_wifi_intr_q);
 
 	k_work_queue_start(&zep_wifi_intr_q,
 			   irq_wq_stack_area,
-			   K_THREAD_STACK_SIZEOF(irq_wq_stack_area),
+			   K_KERNEL_STACK_SIZEOF(irq_wq_stack_area),
 			   CONFIG_NRF70_IRQ_WQ_PRIORITY,
 			   NULL);
 
-	k_thread_name_set(&zep_wifi_intr_q.thread, "nrf70_intr_wq");
+	k_thread_name_set(zep_wifi_intr_q.thread_id, "nrf70_intr_wq");
 #ifdef CONFIG_NRF70_TX_DONE_WQ_ENABLED
 	k_work_queue_init(&zep_wifi_tx_done_q);
 
 	k_work_queue_start(&zep_wifi_tx_done_q,
 			   tx_done_wq_stack_area,
-			   K_THREAD_STACK_SIZEOF(tx_done_wq_stack_area),
+			   K_KERNEL_STACK_SIZEOF(tx_done_wq_stack_area),
 			   CONFIG_NRF70_TX_DONE_WQ_PRIORITY,
 			   NULL);
 
-	k_thread_name_set(&zep_wifi_tx_done_q.thread, "nrf70_tx_done_wq");
+	k_thread_name_set(zep_wifi_tx_done_q.thread_id, "nrf70_tx_done_wq");
 #endif /* CONFIG_NRF70_TX_DONE_WQ_ENABLED */
 
 #ifdef CONFIG_NRF70_RX_WQ_ENABLED
@@ -110,18 +110,18 @@ static int workqueue_init(void)
 
 	k_work_queue_start(&zep_wifi_rx_q,
 			   rx_wq_stack_area,
-			   K_THREAD_STACK_SIZEOF(rx_wq_stack_area),
+			   K_KERNEL_STACK_SIZEOF(rx_wq_stack_area),
 			   CONFIG_NRF70_RX_WQ_PRIORITY,
 			   NULL);
 
-	k_thread_name_set(&zep_wifi_rx_q.thread, "nrf70_rx_wq");
+	k_thread_name_set(zep_wifi_rx_q.thread_id, "nrf70_rx_wq");
 #endif /* CONFIG_NRF70_RX_WQ_ENABLED */
 
 	return 0;
 }
 
-void work_init(struct zep_work_item *item, void (*callback)(unsigned long),
-		  unsigned long data)
+void work_init(struct zep_work_item *item, void (*callback)(unsigned long callbk_data),
+	       unsigned long data)
 {
 	item->callback = callback;
 	item->data = data;

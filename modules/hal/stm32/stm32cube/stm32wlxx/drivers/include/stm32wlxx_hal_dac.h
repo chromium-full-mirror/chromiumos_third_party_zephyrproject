@@ -246,9 +246,16 @@ typedef void (*pDAC_CallbackTypeDef)(DAC_HandleTypeDef *hdac);
 /** @defgroup DAC_ConnectOnChipPeripheral DAC ConnectOnChipPeripheral
   * @{
   */
-#define DAC_CHIPCONNECT_DISABLE    (0x00000000UL)
-#define DAC_CHIPCONNECT_ENABLE     (DAC_MCR_MODE1_0)
-
+#define DAC_CHIPCONNECT_DISABLE    (0x00000000UL)   /*!< DAC channel output is connected to external
+                                        pin.
+                                        Note: Depending on other parameters (mode normal or sample and hold,
+                                              output buffer state), output can also be connected to on-chip
+                                              peripherals, refer to ref manual. */
+#define DAC_CHIPCONNECT_ENABLE     (DAC_MCR_MODE1_0) /*!< DAC channel output is connected to on-chip
+                                        peripherals (via internal paths).
+                                        Note: Depending on other parameters (mode normal or sample and hold,
+                                              output buffer state), output can also be connected to external pin,
+                                              refer to ref manual. */
 /**
   * @}
   */
@@ -274,20 +281,6 @@ typedef void (*pDAC_CallbackTypeDef)(DAC_HandleTypeDef *hdac);
 /**
   * @}
   */
-
-/* Delay for DAC channel voltage settling time from DAC channel startup       */
-/* (transition from disable to enable).                                       */
-/* Note: DAC channel startup time depends on board application environment:   */
-/*       impedance connected to DAC channel output.                           */
-/*       The delay below is specified under conditions:                       */
-/*        - voltage maximum transition (lowest to highest value)              */
-/*        - until voltage reaches final value +-1LSB                          */
-/*        - DAC channel output buffer enabled                                 */
-/*        - load impedance of 5kOhm (min), 50pF (max)                         */
-/* Literal set to maximum value (refer to device datasheet,                   */
-/* parameter "tWAKEUP").                                                      */
-/* Unit: us                                                                   */
-#define DAC_DELAY_STARTUP_US          (8UL)   /*!< Delay for DAC channel voltage settling time from DAC channel startup (transition from disable to enable) */
 
 /* Exported macro ------------------------------------------------------------*/
 

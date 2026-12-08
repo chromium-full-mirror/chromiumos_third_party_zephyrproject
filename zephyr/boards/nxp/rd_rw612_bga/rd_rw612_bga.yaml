@@ -1,11 +1,11 @@
 #
-# Copyright 2022-2025 NXP
+# Copyright 2022-2026 NXP
 #
 # SPDX-License-Identifier: Apache-2.0
 #
 
 identifier: rd_rw612_bga
-name: NXP RD_RW612_BGA
+name: NXP RD-RW612-BGA
 type: mcu
 arch: arm
 toolchain:
@@ -30,6 +30,7 @@ supported:
   - usb_device
   - usb_host
   - watchdog
+  - wuc
   - netif:eth
   - netif:openthread
 vendor: nxp

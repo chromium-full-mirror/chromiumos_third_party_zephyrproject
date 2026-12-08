@@ -57,8 +57,9 @@ strlen_done:
 GTEXT(arch_buffer_validate)
 SECTION_FUNC(TEXT, arch_buffer_validate)
 
-	add	x1, x1, x0
 	mrs	x3, DAIF
+	adds	x1, x1, x0
+	b.cs	abv_fail
 	msr	DAIFSET, #DAIFSET_IRQ_BIT
 
 abv_loop:
@@ -92,6 +93,18 @@ abv_fail:
 
 GTEXT(z_arm64_do_syscall)
 SECTION_FUNC(TEXT, z_arm64_do_syscall)
+	/*
+	 * CFI: entered from z_arm64_sync_exc with SP at struct arch_esf.
+	 * Needed so GDB can unwind from syscall implementations.
+	 */
+	.cfi_sections .debug_frame
+	.cfi_startproc
+	.cfi_def_cfa sp, ___esf_t_SIZEOF
+	.cfi_offset 30, (___esf_t_spsr_elr_OFFSET + 8 - ___esf_t_SIZEOF)
+#ifdef CONFIG_FRAME_POINTER
+	.cfi_offset 29, (___esf_t_fp_OFFSET - ___esf_t_SIZEOF)
+#endif
+
 	/* Recover the syscall parameters from the ESF */
 	ldp	x0, x1, [sp, ___esf_t_x0_x1_OFFSET]
 	ldp	x2, x3, [sp, ___esf_t_x2_x3_OFFSET]
@@ -116,6 +129,17 @@ valid_syscall_id:
 	ldr	x9, =_k_syscall_table
 	ldr	x9, [x9, x8, lsl #3]
 
+#ifdef CONFIG_EXTRA_EXCEPTION_INFO
+	/*
+	 * Capture the user's callee-saved registers in the ESF: a syscall
+	 * handler may terminate the thread (bad syscall, oops, user stack
+	 * check) and this is the last point where the registers are
+	 * guaranteed to still hold the values of the user context at the
+	 * syscall entry.
+	 */
+	z_arm64_save_exception_info sp
+#endif
+
 	/* Jump into the syscall */
 	msr	daifclr, #(DAIFSET_IRQ_BIT)
 	blr	x9
@@ -125,4 +149,5 @@ valid_syscall_id:
 	str	x0, [sp, ___esf_t_x0_x1_OFFSET]
 
 	/* Return from exception */
+	.cfi_endproc
 	b	z_arm64_exit_exc

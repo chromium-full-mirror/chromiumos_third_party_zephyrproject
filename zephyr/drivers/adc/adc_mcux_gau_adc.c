@@ -16,6 +16,8 @@ LOG_MODULE_REGISTER(adc_mcux_gau_adc, CONFIG_ADC_LOG_LEVEL);
 #define ADC_CONTEXT_USES_KERNEL_TIMER
 #include "adc_context.h"
 
+#include "adc_common.h"
+
 #include <fsl_adc.h>
 
 #define NUM_ADC_CHANNELS 16
@@ -48,6 +50,9 @@ static int mcux_gau_adc_channel_setup(const struct device *dev,
 	ADC_Type *base = config->base;
 	uint8_t channel_id = channel_cfg->channel_id;
 	uint8_t source_channel = channel_cfg->input_positive;
+	uint8_t unit = ADC_ACQ_TIME_UNIT(channel_cfg->acquisition_time);
+	uint16_t warmup_us = ADC_ACQ_TIME_VALUE(channel_cfg->acquisition_time);
+	uint32_t interval;
 	uint32_t tmp_reg;
 
 	if (channel_cfg->differential) {
@@ -65,21 +70,22 @@ static int mcux_gau_adc_channel_setup(const struct device *dev,
 		return -EINVAL;
 	}
 
-	/* Set Acquisition/Warmup time */
-	tmp_reg = base->ADC_REG_INTERVAL;
-	base->ADC_REG_INTERVAL &= ~ADC_ADC_REG_INTERVAL_WARMUP_TIME_MASK;
-	base->ADC_REG_INTERVAL &= ~ADC_ADC_REG_INTERVAL_BYPASS_WARMUP_MASK;
-	if (channel_cfg->acquisition_time == 0) {
-		base->ADC_REG_INTERVAL |= ADC_ADC_REG_INTERVAL_BYPASS_WARMUP_MASK;
-	} else if (channel_cfg->acquisition_time <= 32) {
-		base->ADC_REG_INTERVAL |=
-			ADC_ADC_REG_INTERVAL_WARMUP_TIME(channel_cfg->acquisition_time - 1);
-	} else {
+	/* Nonzero unitless acquisition times are interpreted as microseconds. */
+	if ((unit != 0U && unit != ADC_ACQ_TIME_MICROSECONDS) || warmup_us > 32U) {
 		LOG_ERR("Invalid acquisition time requested of ADC");
 		return -EINVAL;
 	}
-	/* If user changed the warmup time, warn  */
-	if (base->ADC_REG_INTERVAL != tmp_reg) {
+
+	tmp_reg = base->ADC_REG_INTERVAL;
+	interval = tmp_reg & ~(ADC_ADC_REG_INTERVAL_WARMUP_TIME_MASK |
+			       ADC_ADC_REG_INTERVAL_BYPASS_WARMUP_MASK);
+	if (warmup_us == 0U) {
+		interval |= ADC_ADC_REG_INTERVAL_BYPASS_WARMUP_MASK;
+	} else {
+		interval |= ADC_ADC_REG_INTERVAL_WARMUP_TIME(warmup_us - 1U);
+	}
+	if (interval != tmp_reg) {
+		base->ADC_REG_INTERVAL = interval;
 		LOG_WRN("Acquisition/Warmup time is global to entire ADC peripheral, "
 		"i.e. channel_setup will override this property for all previous channels.");
 	}
@@ -139,8 +145,11 @@ static void mcux_gau_adc_read_samples(struct k_work *work)
 	/* using this variable to prevent buffer overflow */
 	size_t length = data->results_length;
 
-	while ((ADC_GetFifoDataCount(base) > 0) && (--length > 0)) {
-		*(data->results++) = (uint16_t)ADC_GetConversionResult(base);
+	while ((ADC_GetFifoDataCount(base) > 0) && (length-- > 0)) {
+		/* Signed result, clamp negative values near ground to 0 */
+		int16_t result = (int16_t)ADC_GetConversionResult(base);
+
+		*(data->results++) = (result < 0) ? 0U : (uint16_t)result;
 	}
 
 	adc_context_on_sampling_done(&data->ctx, dev);
@@ -171,6 +180,7 @@ static void adc_context_start_sampling(struct adc_context *ctx)
 	const struct mcux_gau_adc_config *config = data->dev->config;
 	ADC_Type *base = config->base;
 
+	data->repeat = data->results;
 	ADC_StopConversion(base);
 	ADC_DoSoftwareTrigger(base);
 }
@@ -192,7 +202,8 @@ static int mcux_gau_adc_do_read(const struct device *dev,
 	const struct mcux_gau_adc_config *config = dev->config;
 	ADC_Type *base = config->base;
 	struct mcux_gau_adc_data *data = dev->data;
-	uint8_t num_channels = 0;
+	uint8_t num_channels;
+	int ret;
 
 	/* if user selected channel >= NUM_ADC_CHANNELS that is invalid */
 	if (sequence->channels & (0xFFFF << NUM_ADC_CHANNELS)) {
@@ -201,16 +212,13 @@ static int mcux_gau_adc_do_read(const struct device *dev,
 	}
 
 	/* Count channels */
-	for (int i = 0; i < NUM_ADC_CHANNELS; i++) {
-		num_channels += ((sequence->channels & (0x1 << i)) ? 1 : 0);
-	}
+	num_channels = POPCOUNT(sequence->channels);
 
 	/* Buffer must hold (number of samples per channel) * (number of channels) samples */
-	if ((sequence->options != NULL && sequence->buffer_size <
-	    ((1 + sequence->options->extra_samplings) * num_channels)) ||
-	    (sequence->options == NULL && sequence->buffer_size < num_channels)) {
+	ret = adc_sequence_validate_buffer(sequence, num_channels, sizeof(uint16_t));
+	if (ret < 0) {
 		LOG_ERR("Buffer size too small");
-		return -ENOMEM;
+		return ret;
 	}
 
 	/* Set scan length in data struct for isr to understand & set scan length register */
@@ -267,8 +275,7 @@ static int mcux_gau_adc_do_read(const struct device *dev,
 	}
 
 	data->results = sequence->buffer;
-	data->results_length = sequence->buffer_size;
-	data->repeat = sequence->buffer;
+	data->results_length = sequence->buffer_size / sizeof(uint16_t);
 
 	adc_context_start_read(&data->ctx, sequence);
 

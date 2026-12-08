@@ -17,8 +17,8 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/logging/log_core.h>
 #include <zephyr/net_buf.h>
+#include <zephyr/sys/clock.h>
 #include <zephyr/sys/util.h>
-#include <zephyr/sys_clock.h>
 #include <zephyr/toolchain.h>
 
 #include "babblekit/flags.h"
@@ -26,6 +26,7 @@
 #include "babblekit/testcase.h"
 #include "bstests.h"
 #include "common.h"
+#include "iso_tx.h"
 
 LOG_MODULE_REGISTER(bis_broadcaster, LOG_LEVEL_INF);
 
@@ -34,10 +35,6 @@ LOG_MODULE_REGISTER(bis_broadcaster, LOG_LEVEL_INF);
 extern enum bst_result_t bst_result;
 static struct bt_iso_chan iso_chans[CONFIG_BT_ISO_MAX_CHAN];
 static struct bt_iso_chan *default_chan = &iso_chans[0];
-static uint16_t seq_num;
-NET_BUF_POOL_FIXED_DEFINE(tx_pool, CONFIG_BT_ISO_TX_BUF_COUNT,
-			  BT_ISO_SDU_BUF_SIZE(ARRAY_SIZE(mock_iso_data)),
-			  CONFIG_BT_CONN_TX_USER_DATA_SIZE, NULL);
 
 static struct bt_iso_chan_io_qos iso_tx = {
 	.sdu = 0U,
@@ -51,54 +48,7 @@ static struct bt_iso_chan_qos iso_qos = {
 };
 
 DEFINE_FLAG_STATIC(flag_iso_connected);
-
-static void send_data_cb(struct k_work *work);
-K_WORK_DELAYABLE_DEFINE(iso_send_work, send_data_cb);
-
-static void send_data(struct bt_iso_chan *chan)
-{
-	static size_t len_to_send = 1U;
-	struct net_buf *buf;
-	int ret;
-
-	if (!IS_FLAG_SET(flag_iso_connected)) {
-		/* TX has been aborted */
-		return;
-	}
-
-	buf = net_buf_alloc(&tx_pool, K_NO_WAIT);
-	TEST_ASSERT(buf != NULL, "Failed to allocate buffer");
-
-	net_buf_reserve(buf, BT_ISO_CHAN_SEND_RESERVE);
-
-	net_buf_add_mem(buf, mock_iso_data, len_to_send);
-
-	ret = bt_iso_chan_send(default_chan, buf, seq_num++);
-	if (ret < 0) {
-		LOG_DBG("Failed to send ISO data: %d", ret);
-		net_buf_unref(buf);
-
-		/* Reschedule for next interval */
-		k_work_reschedule(&iso_send_work, K_USEC(SDU_INTERVAL_US));
-
-		return;
-	}
-
-	len_to_send++;
-	if (len_to_send > chan->qos->tx->sdu) {
-		len_to_send = 1;
-	}
-}
-
-static void send_data_cb(struct k_work *work)
-{
-	const uint16_t tx_pool_cnt = tx_pool.uninit_count;
-
-	/* Send/enqueue as many as we can */
-	for (uint16_t i = 0U; i < tx_pool_cnt; i++) {
-		send_data(default_chan);
-	}
-}
+DEFINE_FLAG_STATIC(flag_big_active);
 
 static void iso_connected_cb(struct bt_iso_chan *chan)
 {
@@ -151,14 +101,16 @@ static void iso_connected_cb(struct bt_iso_chan *chan)
 		IN_RANGE(info.broadcaster.bis_number, BT_ISO_BIS_INDEX_MIN, BT_ISO_BIS_INDEX_MAX),
 		"Invalid BIS number 0x%02x", info.broadcaster.bis_number);
 
+	err = bt_iso_setup_data_path(chan, BT_HCI_DATAPATH_DIR_HOST_TO_CTLR, &hci_path);
+	TEST_ASSERT(err == 0, "Failed to set ISO data path: %d", err);
+
 	if (chan == default_chan) {
-		seq_num = 0U;
+		/* Register for TX to start sending */
+		err = iso_tx_register(chan);
+		TEST_ASSERT(err == 0, "Failed to register chan for TX: %d", err);
 
 		SET_FLAG(flag_iso_connected);
 	}
-
-	err = bt_iso_setup_data_path(chan, BT_HCI_DATAPATH_DIR_HOST_TO_CTLR, &hci_path);
-	TEST_ASSERT(err == 0, "Failed to set ISO data path: %d", err);
 }
 
 static void iso_disconnected_cb(struct bt_iso_chan *chan, uint8_t reason)
@@ -166,20 +118,28 @@ static void iso_disconnected_cb(struct bt_iso_chan *chan, uint8_t reason)
 	LOG_INF("ISO Channel %p disconnected (reason 0x%02x)", chan, reason);
 
 	if (chan == default_chan) {
-		k_work_cancel_delayable(&iso_send_work);
+		int err;
+
+		err = iso_tx_unregister(chan);
+		TEST_ASSERT(err == 0, "Failed to unregister chan for TX: %d", err);
 
 		UNSET_FLAG(flag_iso_connected);
 	}
 }
 
-static void sdu_sent_cb(struct bt_iso_chan *chan)
+static void big_started_cb(struct bt_iso_big *big)
 {
-	if (!IS_FLAG_SET(flag_iso_connected)) {
-		/* TX has been aborted */
-		return;
-	}
+	ARG_UNUSED(big);
 
-	send_data(chan);
+	SET_FLAG(flag_big_active);
+}
+
+static void big_stopped_cb(struct bt_iso_big *big, uint8_t reason)
+{
+	ARG_UNUSED(big);
+	ARG_UNUSED(reason);
+
+	UNSET_FLAG(flag_big_active);
 }
 
 static void init(void)
@@ -187,7 +147,12 @@ static void init(void)
 	static struct bt_iso_chan_ops iso_ops = {
 		.disconnected = iso_disconnected_cb,
 		.connected = iso_connected_cb,
-		.sent = sdu_sent_cb,
+		.sent = iso_tx_sent_cb,
+		.send_failed = iso_tx_send_failed_cb,
+	};
+	static struct bt_iso_big_cb big_cb = {
+		.started = big_started_cb,
+		.stopped = big_stopped_cb,
 	};
 	struct bt_le_local_features local_features;
 	int err;
@@ -197,6 +162,9 @@ static void init(void)
 
 	err = bt_le_get_local_features(&local_features);
 	TEST_ASSERT(err == 0, "Getting local features failed: %d", err);
+
+	err = bt_iso_big_register_cb(&big_cb);
+	TEST_ASSERT(err == 0, "Failed to register BIG callbacks: %d", err);
 
 	TEST_ASSERT(local_features.iso_mtu >= BT_HCI_ISO_SDU_HDR_SIZE + 1,
 		    "Invalid ISO MTU: %u < %d", local_features.iso_mtu,
@@ -212,6 +180,8 @@ static void init(void)
 	}
 
 	bk_sync_init();
+
+	iso_tx_init();
 }
 
 static void create_ext_adv(struct bt_le_ext_adv **adv)
@@ -241,14 +211,26 @@ static void start_ext_adv(struct bt_le_ext_adv *adv)
 	err = bt_le_ext_adv_start(adv, BT_LE_EXT_ADV_START_DEFAULT);
 	TEST_ASSERT(err == 0, "Failed to start extended advertising: %d", err);
 
-	/* FIXME: Temporary workaround to get around an assert in the controller
-	 * Open issue: https://github.com/zephyrproject-rtos/zephyr/issues/72852
-	 */
-	k_sleep(K_MSEC(100));
-
 	/* Enable Periodic Advertising */
 	err = bt_le_per_adv_start(adv);
 	TEST_ASSERT(err == 0, "Failed to enable periodic advertising: %d", err);
+}
+
+static void terminate_ext_adv(struct bt_le_ext_adv **adv)
+{
+	int err;
+
+	LOG_INF("Terminating extended and periodic advertising");
+
+	err = bt_le_per_adv_stop(*adv);
+	TEST_ASSERT(err == 0, "Failed to stop per_adv: %d", err);
+
+	err = bt_le_ext_adv_stop(*adv);
+	TEST_ASSERT(err == 0, "Failed to stop ext_adv: %d", err);
+
+	err = bt_le_ext_adv_delete(*adv);
+	TEST_ASSERT(err == 0, "Failed to delete ext_adv: %d", err);
+	*adv = NULL;
 }
 
 static void create_big(struct bt_le_ext_adv *adv, size_t cnt, struct bt_iso_big **out_big)
@@ -275,18 +257,7 @@ static void create_big(struct bt_le_ext_adv *adv, size_t cnt, struct bt_iso_big 
 	TEST_ASSERT(err == 0, "Failed to create BIG: %d", err);
 
 	WAIT_FOR_FLAG(flag_iso_connected);
-}
-
-static void start_tx(void)
-{
-	const uint16_t tx_pool_cnt = tx_pool.uninit_count;
-
-	LOG_INF("Starting TX");
-
-	/* Send/enqueue as many as we can */
-	for (uint16_t i = 0U; i < tx_pool_cnt; i++) {
-		send_data(default_chan);
-	}
+	WAIT_FOR_FLAG(flag_big_active);
 }
 
 static void terminate_big(struct bt_iso_big *big)
@@ -297,6 +268,8 @@ static void terminate_big(struct bt_iso_big *big)
 
 	err = bt_iso_big_terminate(big);
 	TEST_ASSERT(err == 0, "Failed to terminate BIG: %d", err);
+
+	WAIT_FOR_FLAG_UNSET(flag_big_active);
 
 	big = NULL;
 }
@@ -325,13 +298,14 @@ static void test_main(void)
 	create_ext_adv(&adv);
 	create_big(adv, 1U, &big);
 	start_ext_adv(adv);
-	start_tx();
 
 	/* Wait for receiver to tell us to terminate */
 	bk_sync_wait();
 
 	terminate_big(big);
 	big = NULL;
+
+	terminate_ext_adv(&adv);
 
 	TEST_PASS("Test passed");
 }
@@ -358,13 +332,14 @@ static void test_main_disable(void)
 	create_ext_adv(&adv);
 	create_big(adv, ARRAY_SIZE(iso_chans), &big);
 	start_ext_adv(adv);
-	start_tx();
 
 	/* Wait for receiver to tell us to terminate */
 	bk_sync_wait();
 
 	terminate_big(big);
 	big = NULL;
+
+	terminate_ext_adv(&adv);
 
 	TEST_PASS("Disable test passed");
 }
@@ -382,7 +357,7 @@ static void test_main_fragment(void)
 	 */
 	new_sdu_size = iso_qos.tx->sdu * 3U;
 
-	if (new_sdu_size > BT_ISO_MAX_SDU) {
+	if (new_sdu_size > ISO_TX_SDU_SIZE) {
 		TEST_FAIL("Not possible to use SDU size of 0x%08X (default SDU is 0x%04X)",
 			  new_sdu_size, iso_qos.tx->sdu);
 		return;
@@ -400,13 +375,14 @@ static void test_main_fragment(void)
 	create_ext_adv(&adv);
 	create_big(adv, 1U, &big);
 	start_ext_adv(adv);
-	start_tx();
 
 	/* Wait for receiver to tell us to terminate */
 	bk_sync_wait();
 
 	terminate_big(big);
 	big = NULL;
+
+	terminate_ext_adv(&adv);
 
 	TEST_PASS("Test passed");
 }

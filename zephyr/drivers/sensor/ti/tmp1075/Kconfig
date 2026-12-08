@@ -8,6 +8,7 @@ menuconfig TMP1075
 	default y
 	depends on DT_HAS_TI_TMP1075_ENABLED
 	select I2C
+	select GPIO if $(dt_compat_any_has_prop,$(DT_COMPAT_TI_TMP1075),alert-gpios)
 
 	help
 	  Enable the driver for Texas Instruments TMP1075 High-Accuracy Digital
@@ -15,10 +16,9 @@ menuconfig TMP1075
 
 if TMP1075
 
-config TMP1075_ALERT_INTERRUPTS
-	bool "Allow interrupts to service over and under temp alerts"
-	help
-	  This will set up interrupts to service under and over temp alerts
-	  see TMP1075 spec sheet for more information on how these work.
+module = TMP1075
+thread_priority = 10
+thread_stack_size = 1024
+source "drivers/sensor/Kconfig.trigger_template"
 
 endif # TMP1075

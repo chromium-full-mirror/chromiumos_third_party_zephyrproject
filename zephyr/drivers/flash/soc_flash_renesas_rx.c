@@ -28,8 +28,8 @@ extern void Excep_FCU_FRDYI(void);
 LOG_MODULE_REGISTER(flash_rx, CONFIG_FLASH_LOG_LEVEL);
 
 #define FLASH_RX_CF_INCLUDED DT_PROP(DT_NODELABEL(code_flash), programming_enable)
-#define ERASE_BLOCK_SIZE_0   DT_PROP(DT_INST(0, renesas_rx_nv_flash), erase_block_size)
-#define ERASE_BLOCK_SIZE_1   DT_PROP(DT_INST(1, renesas_rx_nv_flash), erase_block_size)
+#define ERASE_BLOCK_SIZE_0   DT_PROP(DT_NODELABEL(code_flash), erase_block_size)
+#define ERASE_BLOCK_SIZE_1   DT_PROP(DT_NODELABEL(data_flash), erase_block_size)
 
 BUILD_ASSERT((ERASE_BLOCK_SIZE_0 % FLASH_CF_BLOCK_SIZE) == 0,
 	     "erase-block-size expected to be a multiple of a block size");
@@ -158,7 +158,7 @@ static int flash_rx_write(const struct device *dev, off_t offset, const void *da
 
 	if (flash_data->FlashRegion == DATA_FLASH) {
 #ifdef CONFIG_FLASH_RENESAS_RX_BGO_ENABLED
-		/* Waitting for the write complete event flag, if BGO is SET */
+		/* Waiting for the write complete event flag, if BGO is SET */
 		while (!(flash_event.write_complete || flash_event.error)) {
 			k_sleep(K_USEC(10));
 		}
@@ -239,7 +239,7 @@ static int flash_rx_erase(const struct device *dev, off_t offset, size_t len)
 
 		if (flash_data->FlashRegion == DATA_FLASH) {
 #ifdef CONFIG_FLASH_RENESAS_RX_BGO_ENABLED
-			/* Waitting for the write complete event flag, if BGO is SET */
+			/* Waiting for the write complete event flag, if BGO is SET */
 			while (!(flash_event.erase_complete || flash_event.error)) {
 				k_sleep(K_USEC(10));
 			}

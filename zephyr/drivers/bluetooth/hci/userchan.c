@@ -25,6 +25,7 @@
 #include "userchan_bottom.h"
 
 #include <zephyr/bluetooth/bluetooth.h>
+#include <zephyr/bluetooth/buf.h>
 #include <zephyr/bluetooth/hci.h>
 #include <zephyr/drivers/bluetooth.h>
 
@@ -35,8 +36,9 @@ LOG_MODULE_REGISTER(bt_driver);
 #define DT_DRV_COMPAT zephyr_bt_hci_userchan
 
 struct uc_data {
+	/* bt_hci_driver_data must be first */
+	struct bt_hci_driver_data common;
 	int           fd;
-	bt_hci_recv_t recv;
 };
 
 static K_KERNEL_STACK_DEFINE(rx_thread_stack,
@@ -47,6 +49,12 @@ static unsigned short bt_dev_index;
 
 #define TCP_ADDR_BUFF_SIZE 16
 #define UNIX_ADDR_BUFF_SIZE 4096
+
+/* Fit the largest packet the host can receive. BT_BUF_RX_SIZE covers the H4
+ * type octet and the maximum of the ACL, event and ISO receive-buffer sizes,
+ * so it holds every packet type get_rx() accepts, including ISO.
+ */
+#define RX_FRAME_SIZE BT_BUF_RX_SIZE
 enum hci_connection_type {
 	HCI_USERCHAN,
 	HCI_TCP,
@@ -76,10 +84,10 @@ static bool is_hci_event_discardable(const struct bt_hci_evt_hdr *evt)
 		case BT_HCI_EVT_LE_EXT_ADVERTISING_REPORT: {
 			const struct bt_hci_evt_le_ext_advertising_report *ext_adv =
 				(const void *)meta_evt->data;
+			uint16_t adv_evt_type = sys_le16_to_cpu(ext_adv->adv_info[0].evt_type);
 
 			return (ext_adv->num_reports == 1) &&
-			       ((ext_adv->adv_info[0].evt_type & BT_HCI_LE_ADV_EVT_TYPE_LEGACY) !=
-				0);
+			       ((adv_evt_type & BT_HCI_LE_ADV_EVT_TYPE_LEGACY) != 0);
 		}
 #endif
 		default:
@@ -91,14 +99,15 @@ static bool is_hci_event_discardable(const struct bt_hci_evt_hdr *evt)
 	}
 }
 
-static struct net_buf *get_rx_evt(const uint8_t *data)
+static struct net_buf *get_rx_evt(const struct uc_data *uc, const uint8_t *data)
 {
 	const struct bt_hci_evt_hdr *evt = (const void *)data;
 	const bool discardable = is_hci_event_discardable(evt);
 	const k_timeout_t timeout = discardable ? K_NO_WAIT : K_SECONDS(1);
-	struct net_buf *buf;
+	struct net_buf *buf = NULL;
 
-	do {
+	/* close() waits for this thread, and no buffer may get freed before it returns. */
+	while ((buf == NULL) && (uc->fd >= 0)) {
 		buf = bt_buf_get_evt(evt->evt, discardable, timeout);
 		if (buf == NULL) {
 			if (discardable) {
@@ -107,7 +116,7 @@ static struct net_buf *get_rx_evt(const uint8_t *data)
 			}
 			LOG_WRN("Couldn't allocate a buffer after waiting 1 second.");
 		}
-	} while (!buf);
+	}
 
 	return buf;
 }
@@ -136,13 +145,13 @@ static struct net_buf *get_rx_iso(const uint8_t *data)
 	return buf;
 }
 
-static struct net_buf *get_rx(const uint8_t *buf)
+static struct net_buf *get_rx(const struct uc_data *uc, const uint8_t *buf)
 {
 	uint8_t hci_h4_type = buf[0];
 
 	switch (hci_h4_type) {
 	case BT_HCI_H4_EVT:
-		return get_rx_evt(&buf[1]);
+		return get_rx_evt(uc, &buf[1]);
 	case BT_HCI_H4_ACL:
 		return get_rx_acl(&buf[1]);
 	case BT_HCI_H4_ISO:
@@ -254,8 +263,8 @@ static void rx_thread(void *p1, void *p2, void *p3)
 
 	long frame_size = 0;
 
-	while (1) {
-		static uint8_t frame[512];
+	while (uc->fd >= 0) {
+		static uint8_t frame[RX_FRAME_SIZE];
 		struct net_buf *buf;
 		size_t buf_tailroom;
 		size_t buf_add_len;
@@ -277,20 +286,25 @@ static void rx_thread(void *p1, void *p2, void *p3)
 
 		len = nsi_host_read(uc->fd, frame + frame_size, sizeof(frame) - frame_size);
 		if (len < 0) {
-			if (nsi_host_get_errno() == EINTR) {
+			const int err = nsi_host_get_errno();
+
+			if (err == EINTR) {
 				k_yield();
 				continue;
 			}
 
-			LOG_ERR("Reading socket failed, errno %d", errno);
-			(void)nsi_host_close(uc->fd);
-			uc->fd = -1;
-			return;
+			LOG_ERR("Reading socket failed, errno %d", err);
+			break;
+		}
+
+		if (len == 0) {
+			LOG_ERR("Connection closed by the peer");
+			break;
 		}
 
 		frame_size += len;
 
-		while (frame_size > 0) {
+		while ((frame_size > 0) && (uc->fd >= 0)) {
 			const uint8_t *buf_add;
 			const uint8_t packet_type = frame_start[0];
 			const int32_t decoded_len = hci_packet_complete(frame_start, frame_size);
@@ -312,7 +326,7 @@ static void rx_thread(void *p1, void *p2, void *p3)
 			buf_add = frame_start + sizeof(packet_type);
 			buf_add_len = decoded_len - sizeof(packet_type);
 
-			buf = get_rx(frame_start);
+			buf = get_rx(uc, frame_start);
 
 			frame_size -= decoded_len;
 			frame_start += decoded_len;
@@ -331,12 +345,20 @@ static void rx_thread(void *p1, void *p2, void *p3)
 
 			net_buf_add_mem(buf, buf_add, buf_add_len);
 
-			LOG_DBG("Calling bt_recv(%p)", buf);
+			LOG_DBG("Calling bt_hci_recv(%p)", buf);
 
-			uc->recv(dev, buf);
+			bt_hci_recv(dev, buf);
 		}
 
 		k_yield();
+	}
+
+	/* The socket is still open if the connection was lost, rather than close() called. */
+	if (uc->fd >= 0) {
+		if (nsi_host_close(uc->fd) < 0) {
+			LOG_WRN("Closing the socket failed, errno %d", nsi_host_get_errno());
+		}
+		uc->fd = -1;
 	}
 }
 
@@ -351,7 +373,7 @@ static int uc_send(const struct device *dev, struct net_buf *buf)
 		return -EIO;
 	}
 
-	if (nsi_host_write(uc->fd, buf->data, buf->len) < 0) {
+	if (user_chan_send(uc->fd, buf->data, buf->len) < 0) {
 		return -nsi_host_get_errno();
 	}
 
@@ -359,7 +381,7 @@ static int uc_send(const struct device *dev, struct net_buf *buf)
 	return 0;
 }
 
-static int uc_open(const struct device *dev, bt_hci_recv_t recv)
+static int uc_open(const struct device *dev)
 {
 	struct uc_data *uc = dev->data;
 
@@ -381,8 +403,6 @@ static int uc_open(const struct device *dev, bt_hci_recv_t recv)
 		return -nsi_errno_from_mid(-uc->fd);
 	}
 
-	uc->recv = recv;
-
 	LOG_DBG("User Channel opened as fd %d", uc->fd);
 
 	k_thread_create(&rx_thread_data, rx_thread_stack,
@@ -399,20 +419,20 @@ static int uc_open(const struct device *dev, bt_hci_recv_t recv)
 static int uc_close(const struct device *dev)
 {
 	struct uc_data *uc = dev->data;
-	int rc;
 
+	/* The RX thread has closed the socket and ended on losing the connection. */
 	if (uc->fd < 0) {
-		return -ENETDOWN;
+		return 0;
 	}
 
-	rc = nsi_host_close(uc->fd);
-	if (rc < 0) {
-		return -nsi_errno_from_mid(-rc);
+	/* The descriptor is released even when closing it fails. */
+	if (nsi_host_close(uc->fd) < 0) {
+		LOG_WRN("Closing the socket failed, errno %d", nsi_host_get_errno());
 	}
 
 	uc->fd = -1;
 
-	return 0;
+	return k_thread_join(&rx_thread_data, K_FOREVER);
 }
 
 static DEVICE_API(bt_hci, uc_drv_api) = {
@@ -438,7 +458,9 @@ static int uc_init(const struct device *dev)
 	static struct uc_data uc_data_##inst = { \
 		.fd = -1, \
 	}; \
-	DEVICE_DT_INST_DEFINE(inst, uc_init, NULL, &uc_data_##inst, NULL, \
+	static const struct bt_hci_driver_config uc_config_##inst = \
+		BT_DT_HCI_DRIVER_CONFIG_INST_GET(inst); \
+	DEVICE_DT_INST_DEFINE(inst, uc_init, NULL, &uc_data_##inst, &uc_config_##inst, \
 			      POST_KERNEL, CONFIG_KERNEL_INIT_PRIORITY_DEVICE, &uc_drv_api)
 
 DT_INST_FOREACH_STATUS_OKAY(UC_DEVICE_INIT)

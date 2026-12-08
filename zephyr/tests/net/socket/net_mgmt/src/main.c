@@ -9,7 +9,7 @@ LOG_MODULE_REGISTER(net_test, CONFIG_NET_SOCKETS_LOG_LEVEL);
 
 #include <stdio.h>
 #include <zephyr/ztest_assert.h>
-#include <zephyr/sys_clock.h>
+#include <zephyr/sys/clock.h>
 #include <zephyr/net/net_ip.h>
 #include <zephyr/net/socket.h>
 #include <zephyr/net/socket_net_mgmt.h>
@@ -124,6 +124,7 @@ static void eth_fake_recalc_qav_idle_slopes(struct eth_fake_context *ctx)
 }
 
 static int eth_fake_set_config(const struct device *dev,
+			       struct net_if *iface __unused,
 			       enum ethernet_config_type type,
 			       const struct ethernet_config *config)
 {
@@ -171,6 +172,7 @@ static int eth_fake_set_config(const struct device *dev,
 }
 
 static int eth_fake_get_config(const struct device *dev,
+			       struct net_if *iface __unused,
 			       enum ethernet_config_type type,
 			       struct ethernet_config *config)
 {
@@ -220,14 +222,14 @@ static int eth_fake_get_config(const struct device *dev,
 	return 0;
 }
 
-static enum ethernet_hw_caps eth_fake_get_capabilities(const struct device *dev)
+static enum ethernet_hw_caps eth_fake_get_capabilities(const struct device *dev __unused,
+						       struct net_if *iface __unused)
 {
-	ARG_UNUSED(dev);
 	return ETHERNET_LINK_10BASE | ETHERNET_LINK_100BASE | ETHERNET_QAV |
 	       ETHERNET_PROMISC_MODE | ETHERNET_PRIORITY_QUEUES;
 }
 
-static struct ethernet_api eth_fake_api_funcs = {
+static DEVICE_API(ethernet, eth_fake_api_funcs) = {
 	.iface_api.init = eth_fake_iface_init,
 
 	.get_capabilities = eth_fake_get_capabilities,
@@ -349,7 +351,7 @@ static void iface_cb(struct net_if *iface, void *user_data)
 	struct net_if **my_iface = user_data;
 
 	if (net_if_l2(iface) == &NET_L2_GET_NAME(ETHERNET)) {
-		if (PART_OF_ARRAY(NET_IF_GET_NAME(eth_fake, 0), iface)) {
+		if (iface == NET_IF_GET(eth_fake, 0)) {
 			*my_iface = iface;
 		}
 	}
@@ -483,6 +485,40 @@ ZTEST(net_socket_net_mgmt, test_net_mgmt_catch_failure_kernel)
 ZTEST_USER(net_socket_net_mgmt, test_net_mgmt_catch_failure_user)
 {
 	test_net_mgmt_catch_events_failure();
+}
+
+/* recvfrom() with an addrlen too short for a net_sockaddr_nm fails without
+ * waiting for an event and leaves src_addr untouched.
+ */
+static void test_net_mgmt_recvfrom_short_addrlen(void)
+{
+	struct net_sockaddr_nm event_addr;
+	struct net_sockaddr_nm unchanged;
+	net_socklen_t event_addr_len = sizeof(event_addr) - 1U;
+	uint8_t buf[MAX_BUF_LEN];
+	int ret;
+	int err;
+
+	(void)memset(&event_addr, 0xaa, sizeof(event_addr));
+	(void)memset(&unchanged, 0xaa, sizeof(unchanged));
+
+	ret = zsock_recvfrom(fd, buf, sizeof(buf), ZSOCK_MSG_DONTWAIT,
+			     (struct net_sockaddr *)&event_addr,
+			     &event_addr_len);
+	err = errno;
+	zassert_equal(ret, -1, "recvfrom should fail (was %d)", ret);
+	zassert_equal(err, EINVAL, "unexpected errno (%d)", err);
+	zassert_mem_equal(&event_addr, &unchanged, sizeof(event_addr), "src_addr was written");
+}
+
+ZTEST(net_socket_net_mgmt, test_net_mgmt_recvfrom_short_addrlen_kernel)
+{
+	test_net_mgmt_recvfrom_short_addrlen();
+}
+
+ZTEST_USER(net_socket_net_mgmt, test_net_mgmt_recvfrom_short_addrlen_user)
+{
+	test_net_mgmt_recvfrom_short_addrlen();
 }
 
 ZTEST(net_socket_net_mgmt, test_net_mgmt_cleanup)

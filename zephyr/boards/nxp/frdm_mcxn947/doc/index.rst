@@ -114,6 +114,10 @@ can be used to configure the functionality of a pin.
 +------------+-----------------+----------------------------+
 | P4_PIO4_2  | UART            | UART TX cpu1               |
 +------------+-----------------+----------------------------+
+| PIO0_16    | PDM             | Microphone clock           |
++------------+-----------------+----------------------------+
+| PIO0_17    | PDM             | Microphone data 0          |
++------------+-----------------+----------------------------+
 
 System Clock
 ============
@@ -126,6 +130,19 @@ Serial Port
 
 The FRDM-MCXN947 SoC has 10 FLEXCOMM interfaces for serial communication.
 Flexcomm 4 is configured as UART for the console.
+
+.. include:: ../../common/mcxa-mcxn-power-management.rst.inc
+
+CPU1 does not support independent system power management.
+
+The ``wakeup-button`` alias selects SW2 on P0_23, routed to WUU external pin 5
+with a falling-edge interrupt.
+
+Only SRAMA, the first 32 KB at ``0x20000000``, survives Deep Power Down through
+the VBAT RAM LDO. The :zephyr_file:`samples/boards/nxp/mcxn_a/s2ram/mcxn.overlay`
+limits ``zephyr,sram`` to the 24 KB at ``0x20002000`` to avoid the boot ROM's
+scratch area. The default CPU0 RAM allocation is not a suspend-to-RAM layout;
+check that the entire retained working set fits before enabling this state.
 
 Programming and Debugging
 *************************
@@ -358,6 +375,31 @@ will print:
    LED state: OFF
    LED state: ON
 
+NAND Flash (Board Rework)
+*************************
+
+The FlexSPI PortA on FRDM-MCXN947 is pin-compatible with SPI NAND flash.
+A Macronix MX35LF1GE4AB (1 Gbit) can replace the W25Q64 NOR at U32 by
+board rework, providing 128 MB of NAND storage accessible via the FlexSPI
+controller.
+
+The ``mx35lf1ge4ab`` device tree node is present in the board DTS but disabled
+by default. Enable it with a devicetree overlay, and disable the NOR node
+since the two are mutually exclusive:
+
+.. code-block:: devicetree
+
+   &ext_flash_ctrl {
+       status = "disabled";
+   };
+
+   &mx35lf1ge4ab {
+       status = "okay";
+   };
+
+The :zephyr:code-sample:`littlefs` sample provides ready-made board files
+(``boards/frdm_mcxn947_nand.*``) that run LittleFS over Dhara FTL on this NAND.
+
 Troubleshooting
 ===============
 
@@ -369,10 +411,10 @@ Troubleshooting
    https://www.nxp.com/products/processors-and-microcontrollers/arm-microcontrollers/general-purpose-mcus/mcx-arm-cortex-m/mcx-n-series-microcontrollers/mcx-n94x-54x-highly-integrated-multicore-mcus-with-on-chip-accelerators-intelligent-peripherals-and-advanced-security:MCX-N94X-N54X
 
 .. _MCX-N947 Datasheet:
-   https://www.nxp.com/docs/en/data-sheet/MCXNx4xDS.pdf
+   https://www.nxp.com/docs/en/data-sheet/MCXNP184M150F70.pdf
 
 .. _MCX-N947 Reference Manual:
-   https://www.nxp.com/webapp/Download?colCode=MCXNX4XRM
+   https://www.nxp.com/webapp/Download?colCode=MCXNP184M150F70RM
 
 .. _FRDM-MCXN947 Website:
    https://www.nxp.com/design/design-center/development-boards/general-purpose-mcus/frdm-development-board-for-mcx-n94-n54-mcus:FRDM-MCXN947

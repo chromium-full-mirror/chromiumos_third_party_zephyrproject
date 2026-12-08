@@ -1,5 +1,5 @@
 #
-# Copyright 2024 NXP
+# SPDX-FileCopyrightText: Copyright 2024-2026 NXP
 #
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -16,6 +16,7 @@ toolchain:
 supported:
   - counter
   - gpio
+  - hwinfo
   - adc
   - flash
   - uart
@@ -24,4 +25,6 @@ supported:
   - spi
   - dma
   - watchdog
+  - crc
+  - mux
 vendor: nxp

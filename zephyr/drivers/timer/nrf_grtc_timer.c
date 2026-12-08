@@ -6,8 +6,10 @@
 
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
+#include <zephyr/devicetree.h>
 #include <zephyr/irq.h>
-#if defined(CONFIG_CLOCK_CONTROL_NRF)
+#if (defined(CONFIG_CLOCK_CONTROL_NRF) || defined(CONFIG_CLOCK_CONTROL_NRF_COMMON)) &&             \
+	!defined(CONFIG_HAS_NORDIC_MULTI_OPTION_CLOCKS)
 #include <zephyr/drivers/clock_control/nrf_clock_control.h>
 #endif
 #include <zephyr/drivers/pinctrl.h>
@@ -56,8 +58,21 @@
 
 #if DT_NODE_HAS_STATUS_OKAY(LFCLK_NODE)
 #define LFCLK_FREQUENCY_HZ DT_PROP(LFCLK_NODE, clock_frequency)
-#else
+#elif defined(CONFIG_CLOCK_CONTROL_NRF)
 #define LFCLK_FREQUENCY_HZ CONFIG_CLOCK_CONTROL_NRF_K32SRC_FREQUENCY
+#else
+#define LFCLK_FREQUENCY_HZ \
+	DT_PROP(DT_COMPAT_GET_ANY_STATUS_OKAY(nordic_nrf_clock_lfclk), k32src_frequency)
+#endif
+
+/* Deferred LFLPRC -> LFXO switch is only safe on images that control oscillators. */
+#if	(defined(CONFIG_NRF_GRTC_TIMER_SOURCE_LFXO) && \
+	 defined(CONFIG_SYSTEM_CLOCK_WAIT_FOR_AVAILABILITY) && \
+	 !(defined(CONFIG_TRUSTED_EXECUTION_NONSECURE) && \
+	   defined(CONFIG_NRF_SKIP_CLOCK_CONFIG)))
+#define NRF_GRTC_DEFER_LFXO_SWITCH 1
+#include <nrfx_clock_lfclk.h>
+static bool lfxo_switch;
 #endif
 
 /* Threshold used to determine if there is a risk of unexpected GRTC COMPARE event coming
@@ -174,7 +189,7 @@ static void sys_clock_timeout_handler(int32_t id, uint64_t cc_val, void *p_conte
 	}
 
 	last_elapsed = 0;
-	sys_clock_announce((int32_t)dticks);
+	sys_clock_announce(dticks);
 }
 
 int32_t z_nrf_grtc_timer_chan_alloc(void)
@@ -187,6 +202,23 @@ int32_t z_nrf_grtc_timer_chan_alloc(void)
 		return -ENOMEM;
 	}
 	err_code = nrfx_grtc_channel_alloc(&chan);
+	if (err_code < 0) {
+		return -ENOMEM;
+	}
+	ext_channels_allocated++;
+	return (int32_t)chan;
+}
+
+int32_t z_nrf_grtc_timer_ext_chan_alloc(void)
+{
+	uint8_t chan;
+	int err_code;
+
+	/* Prevent allocating all available channels - one must be left for system purposes. */
+	if (ext_channels_allocated >= EXT_CHAN_COUNT) {
+		return -ENOMEM;
+	}
+	err_code = nrfx_grtc_extended_channel_alloc(&chan);
 	if (err_code < 0) {
 		return -ENOMEM;
 	}
@@ -274,6 +306,49 @@ static int compare_set(int32_t chan, uint64_t target_time,
 	compare_int_unlock(chan, key);
 
 	return ret;
+}
+
+static void interval_set_nolocks(int32_t chan, uint32_t initial_val, uint32_t interval_value,
+				z_nrf_grtc_timer_compare_handler_t handler, void *user_data)
+{
+	nrfx_grtc_syscounter_cc_interval_set(chan, initial_val, interval_value);
+	if (handler) {
+		nrfx_grtc_channel_t user_channel_data = {
+			.handler = handler,
+			.p_context = user_data,
+			.channel = chan,
+		};
+		nrfx_grtc_channel_callback_set(chan, user_channel_data.handler,
+					user_channel_data.p_context);
+	}
+}
+
+static void interval_set(int32_t chan, uint32_t initial_val, uint32_t interval_value,
+				z_nrf_grtc_timer_compare_handler_t handler, void *user_data)
+{
+	bool key = compare_int_lock(chan);
+
+	interval_set_nolocks(chan, initial_val, interval_value, handler, user_data);
+
+	compare_int_unlock(chan, key);
+}
+
+int z_nrf_grtc_timer_interval_set(int32_t chan, uint32_t initial_value, uint32_t interval_value,
+				z_nrf_grtc_timer_compare_handler_t handler, void *user_data)
+{
+	if (NRFX_BIT((uint32_t)chan) && NRFX_GRTC_CONFIG_EXTENDED_CC_CHANNELS_MASK == 0) {
+		return -EPERM;
+	}
+
+	interval_set(chan, initial_value, interval_value,
+			(nrfx_grtc_cc_handler_t)handler, user_data);
+
+	return 0;
+}
+
+void z_nrf_grtc_timer_interval_stop(int32_t chan)
+{
+	nrfx_grtc_syscounter_cc_interval_reset(chan);
 }
 
 int z_nrf_grtc_timer_set(int32_t chan, uint64_t target_time,
@@ -449,18 +524,42 @@ ISR_DIRECT_DECLARE(nrfx_grtc_direct_irq_handler)
 
 void sys_clock_disable(void)
 {
-	nrfx_grtc_uninit();
+	int err __maybe_unused;
 #if defined(CONFIG_CLOCK_CONTROL_NRF)
-	int err;
 	struct onoff_manager *mgr =
 		z_nrf_clock_control_get_onoff((clock_control_subsys_t)CLOCK_CONTROL_NRF_TYPE_LFCLK);
 
 	err = onoff_release(mgr);
 	__ASSERT_NO_MSG(err >= 0);
 
+	nrfx_grtc_uninit();
 	nrfx_coredep_delay_us(1000);
+#elif defined(CONFIG_CLOCK_CONTROL_NRF_COMMON) && !defined(CONFIG_HAS_NORDIC_MULTI_OPTION_CLOCKS)
+	err = nrf_clock_control_release(DEVICE_DT_GET_ONE(nordic_nrf_clock_lfclk), NULL);
+
+	__ASSERT_NO_MSG(err >= 0);
+
+	nrfx_grtc_uninit();
+	nrfx_coredep_delay_us(1000);
+#else
+	nrfx_grtc_uninit();
 #endif
 }
+
+#if NRF_GRTC_DEFER_LFXO_SWITCH && (defined(CONFIG_CLOCK_CONTROL_NRF) ||                           \
+	(defined(CONFIG_CLOCK_CONTROL_NRF_COMMON) &&                                               \
+	 !defined(CONFIG_HAS_NORDIC_MULTI_OPTION_CLOCKS)))
+static void clkstarted_cb(void)
+{
+	nrf_grtc_sys_counter_set(NRF_GRTC, false);
+	nrf_grtc_task_trigger(NRF_GRTC, NRF_GRTC_TASK_STOP);
+	/* Wait 3 LFCLK cycles to ensure that GRTC is stopped. */
+	k_busy_wait(93);
+	nrfx_grtc_clock_source_set(NRF_GRTC_CLKSEL_LFXO);
+	nrf_grtc_task_trigger(NRF_GRTC, NRF_GRTC_TASK_START);
+	nrf_grtc_sys_counter_set(NRF_GRTC, true);
+}
+#endif
 
 static int sys_clock_driver_init(void)
 {
@@ -480,8 +579,26 @@ static int sys_clock_driver_init(void)
 	/* Switch to LFPRC as the low-frequency clock source. */
 	nrfx_grtc_clock_source_set(NRF_GRTC_CLKSEL_LFLPRC);
 #elif defined(CONFIG_NRF_GRTC_TIMER_SOURCE_LFXO)
-	/* Switch to LFXO as the low-frequency clock source. */
-	nrfx_grtc_clock_source_set(NRF_GRTC_CLKSEL_LFXO);
+	nrf_grtc_clksel_t  clk_src = NRF_GRTC_CLKSEL_LFXO;
+
+#ifdef NRF_GRTC_DEFER_LFXO_SWITCH
+	nrf_clock_lfclk_t type;
+
+	/* If LFXO is running, use it directly (no runtime switch). Since GRTC is always
+	 * on, LFXO is running after non-cold boot. In that case we don't do the runtime
+	 * switch from RC to XO.
+	 */
+	if (!(nrfx_clock_lfclk_running_check((void *)&type) &&
+	      (type == NRF_CLOCK_LFCLK_XTAL))) {
+		clk_src = NRF_GRTC_CLKSEL_LFLPRC;
+		lfxo_switch = true;
+	}
+#endif
+
+	/* Non-secure: LFXO is started by TF-M; use it directly (no runtime switch).
+	 * If runtime switch is enabled, use LFPRC instead.
+	 */
+	nrfx_grtc_clock_source_set(clk_src);
 #else
 	/* Use LFCLK as the low-frequency clock source. */
 	nrfx_grtc_clock_source_set(NRF_GRTC_CLKSEL_LFCLK);
@@ -512,24 +629,32 @@ static int sys_clock_driver_init(void)
 				       sys_clock_timeout_handler, NULL);
 
 	int_mask = NRFX_GRTC_CONFIG_ALLOWED_CC_CHANNELS_MASK;
-	if (!IS_ENABLED(CONFIG_TICKLESS_KERNEL)) {
-		system_timeout_set_relative(CYC_PER_TICK);
-	}
+	/*
+	 * Always arm a first compare. Tickless used to skip this and wait for
+	 * sys_clock_set_timeout(), but the kernel only calls that when insert
+	 * reports a new soon-list head. An empty soon side never does, so
+	 * announce never started (SysTick enables TICKINT at init instead).
+	 */
+	system_timeout_set_relative(CYC_PER_TICK);
 
 	return 0;
 }
 
+/* It cannot be done in EARLY because then k_cpu_atomic_idle() will not work as arch specific
+ * init is not yet done. We do it immediately after clock control init.
+ */
 static int grtc_post_init(void)
 {
-#if defined(CONFIG_CLOCK_CONTROL_NRF)
+#if defined(CONFIG_CLOCK_CONTROL_NRF) || (defined(CONFIG_CLOCK_CONTROL_NRF_COMMON) &&              \
+					  !defined(CONFIG_HAS_NORDIC_MULTI_OPTION_CLOCKS))
 	static const enum nrf_lfclk_start_mode mode =
-		IS_ENABLED(CONFIG_SYSTEM_CLOCK_NO_WAIT)
-			? CLOCK_CONTROL_NRF_LF_START_NOWAIT
-			: (IS_ENABLED(CONFIG_SYSTEM_CLOCK_WAIT_FOR_AVAILABILITY)
-				   ? CLOCK_CONTROL_NRF_LF_START_AVAILABLE
-				   : CLOCK_CONTROL_NRF_LF_START_STABLE);
+		IS_ENABLED(CONFIG_SYSTEM_CLOCK_NO_WAIT) ? CLOCK_CONTROL_NRF_LF_START_NOWAIT :
+		(IS_ENABLED(CONFIG_SYSTEM_CLOCK_WAIT_FOR_AVAILABILITY) ?
+		 CLOCK_CONTROL_NRF_LF_START_AVAILABLE : CLOCK_CONTROL_NRF_LF_START_STABLE);
+	z_nrf_clock_control_lf_on_cb_t cb = COND_CODE_1(NRF_GRTC_DEFER_LFXO_SWITCH,
+		(lfxo_switch ? clkstarted_cb : NULL), (NULL));
 
-	z_nrf_clock_control_lf_on(mode);
+	z_nrf_clock_control_lf_on(mode, cb);
 #endif
 
 #if defined(CONFIG_NRF_GRTC_ALWAYS_ON)
@@ -566,7 +691,7 @@ static int grtc_post_init(void)
 #endif
 }
 
-void sys_clock_set_timeout(int32_t ticks, bool idle)
+void sys_clock_set_timeout(uint32_t ticks, bool idle)
 {
 	ARG_UNUSED(idle);
 
@@ -606,7 +731,7 @@ void sys_clock_set_timeout(int32_t ticks, bool idle)
 	uint64_t prev_cc_val = cc_value;
 	uint64_t now = last_count + last_elapsed;
 
-	cc_value = now + cyc;
+	cc_value = last_count + ((last_elapsed / CYC_PER_TICK) * CYC_PER_TICK) + cyc;
 
 	/* In case of timeout abort it may happen that CC is being set to a value
 	 * that later than previous CC. If previous CC value is not far in the
@@ -631,6 +756,7 @@ int nrf_grtc_timer_clock_driver_init(void)
 	return sys_clock_driver_init();
 }
 #else
-SYS_INIT(sys_clock_driver_init, EARLY, CONFIG_SYSTEM_CLOCK_INIT_PRIORITY);
+/* Init must follow soc init and precede LOG_CORE_INIT() */
+SYS_INIT(sys_clock_driver_init, EARLY, 1);
 SYS_INIT(grtc_post_init, PRE_KERNEL_2, CONFIG_SYSTEM_CLOCK_INIT_PRIORITY);
 #endif

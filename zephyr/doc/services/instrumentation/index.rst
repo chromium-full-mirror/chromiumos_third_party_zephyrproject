@@ -28,8 +28,9 @@ exit events without requiring manual tracing calls in the code.
 The instrumentation subsystem relies on compiler support for automatic function instrumentation.
 When enabled, the compiler automatically inserts calls to special instrumentation handler functions
 at the entry and exit of every function in your application (excluding those explicitly marked with
-``__no_instrumentation__``). Currently, only GCC is supported with the ``-finstrument-functions``
-compiler flag.
+``__no_instrumentation__``). GCC and Clang/LLVM are supported via the ``-finstrument-functions``
+compiler flag (GNU instrumentation ABI: ``__cyg_profile_func_enter`` /
+``__cyg_profile_func_exit``).
 
 The subsystem initializes automatically after RAM initialization and uses trigger/stopper functions
 to control when recording is active. The default trigger and stopper functions are both set to
@@ -124,8 +125,8 @@ bottlenecks. The subsystem tracks up to
    9.45% 0000061d main
    6.00% 0000049d k_msleep
    5.98% 00000469 k_sleep
-   5.95% 0000aea1 z_impl_k_sleep
-   5.93% 0000ad6d z_tick_sleep
+   5.95% 0000aea1 k_sleep_ticks
+   5.93% 0000ad6d z_impl_k_sleep_ticks
    5.66% 00000431 k_sem_take
    5.65% 00007e65 z_impl_k_sem_take
    5.51% 0000ac29 z_pend_curr
@@ -143,8 +144,13 @@ Enable instrumentation with:
    CONFIG_INSTRUMENTATION_MODE_CALLGRAPH=y    # For tracing
    CONFIG_INSTRUMENTATION_MODE_STATISTICAL=y  # For profiling
 
-The instrumentation subsystem uses :ref:`retained memory <retention_api>` to persist trigger/stopper
-function addresses across reboots. This must be configured in the devicetree:
+The instrumentation subsystem communicates with the target device via a UART console. Ensure that
+the ``zephyr_console`` chosen node points to the desired UART controller.
+
+:ref:`Retained memory <retention_api>` allows trigger/stopper function addresses to persist across
+reboots. This feature is optional and enabled with the
+:kconfig:option:`CONFIG_INSTRUMENTATION_DYNAMIC_TRIGGER` Kconfig option. Once enabled, devicetree
+must specify a retained memory region:
 
 .. code-block:: devicetree
 
@@ -186,8 +192,12 @@ provides an interface for controlling instrumentation and extracting data from t
 
 The tool offers several commands:
 
-- ``status``: Check if the target device supports callgraph (tracing) and statistical (profiling)
-  modes.
+- ``status``: Check if the target device supports
+
+  - callgraph (tracing) mode
+  - statistical (profiling) mode
+  - dynamic trigger/stopper functions configuration
+
 - ``trace``: Capture and display function call traces.
 - ``profile``: Capture and display function profiling data.
 - ``reboot``: Reboot the target device.
@@ -211,8 +221,11 @@ Limitations and Considerations
 ******************************
 
 Compiler support
-  The instrumentation subsystem requires GCC with ``-finstrument-functions`` support. Other
-  compilers are not supported.
+  The instrumentation subsystem requires GCC or Clang/LLVM with ``-finstrument-functions``
+  support. Function/file exclude lists
+  (:kconfig:option:`CONFIG_INSTRUMENTATION_EXCLUDE_FUNCTION_LIST` /
+  :kconfig:option:`CONFIG_INSTRUMENTATION_EXCLUDE_FILE_LIST`) are GCC-only and are unavailable
+  with the LLVM compiler variant.
 
 Stack size requirements
   Instrumentation adds overhead to every function call, which increases stack usage. You will likely

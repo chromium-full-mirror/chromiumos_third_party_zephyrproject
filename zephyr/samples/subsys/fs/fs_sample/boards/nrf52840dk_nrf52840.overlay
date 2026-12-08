@@ -17,32 +17,31 @@
 
 &flash0 {
 	partitions {
-		compatible = "fixed-partitions";
-		#address-cells = <1>;
-		#size-cells = <1>;
-
 		slot0_partition: partition@c000 {
-			reg = <0x0000C000 0x00066000>;
+			compatible = "zephyr,mapped-partition";
+			reg = <0x0000c000 0x00066000>;
 		};
 
 		slot1_partition: partition@72000 {
+			compatible = "zephyr,mapped-partition";
 			reg = <0x00072000 0x00066000>;
 		};
 
 		storage_partition: partition@d8000 {
-			label = "storage";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x000d8000 0x00028000>;
+			label = "storage";
 		};
 	};
 };
 
 / {
 	msc_disk0 {
-		status = "okay";
 		compatible = "zephyr,flash-disk";
 		partition = <&storage_partition>;
 		disk-name = "SD";
 		/* cache-size == page erase size */
 		cache-size = <4096>;
+		status = "okay";
 	};
 };

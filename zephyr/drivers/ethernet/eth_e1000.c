@@ -74,14 +74,11 @@ static struct net_if *get_iface(struct e1000_dev *ctx)
 	return ctx->iface;
 }
 
-static enum ethernet_hw_caps e1000_caps(const struct device *dev)
+static enum ethernet_hw_caps e1000_caps(const struct device *dev, struct net_if *iface __unused)
 {
 	return
 #if defined(CONFIG_NET_VLAN)
 		ETHERNET_HW_VLAN |
-#endif
-#if defined(CONFIG_ETH_E1000_PTP_CLOCK)
-		ETHERNET_PTP |
 #endif
 		ETHERNET_LINK_10BASE | ETHERNET_LINK_100BASE |
 		ETHERNET_LINK_1000BASE |
@@ -92,8 +89,11 @@ static enum ethernet_hw_caps e1000_caps(const struct device *dev)
 }
 
 #if defined(CONFIG_ETH_E1000_PTP_CLOCK)
-static const struct device *e1000_get_ptp_clock(const struct device *dev)
+static const struct device *e1000_get_ptp_clock(const struct device *dev,
+						struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct e1000_dev *ctx = dev->data;
 
 	return ctx->ptp_clock;
@@ -125,8 +125,14 @@ static int e1000_tx(struct e1000_dev *dev, void *buf, size_t len)
 
 static int e1000_send(const struct device *ddev, struct net_pkt *pkt)
 {
+	DEVICE_DT_INST_ASSUME_ANY(ddev);
+
 	struct e1000_dev *dev = ddev->data;
 	size_t len = net_pkt_get_len(pkt);
+
+	if (len > sizeof(dev->txb[dev->next_tx_desc])) {
+		return -EMSGSIZE;
+	}
 
 	if (net_pkt_read(pkt, dev->txb[dev->next_tx_desc], len)) {
 		return -EIO;
@@ -184,6 +190,8 @@ out:
 
 static void e1000_isr(const struct device *ddev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(ddev);
+
 	struct e1000_dev *dev = ddev->data;
 	uint32_t icr = ior32(dev, ICR); /* Cleared upon read */
 
@@ -207,6 +215,8 @@ static void e1000_isr(const struct device *ddev)
 
 int e1000_probe(const struct device *ddev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(ddev);
+
 	/* PCI ID is decoded into REG_SIZE */
 	struct e1000_dev *dev = ddev->data;
 	uint32_t ral, rah;
@@ -266,15 +276,17 @@ BUILD_ASSERT(DT_INST_IRQN(0) != PCIE_IRQ_DETECT,
 
 static void e1000_iface_init(struct net_if *iface)
 {
-	struct e1000_dev *dev = net_if_get_device(iface)->data;
-	const struct e1000_config *config = net_if_get_device(iface)->config;
+	const struct device *ddev = net_if_get_device(iface);
 
-	if (dev->iface == NULL) {
-		dev->iface = iface;
+	DEVICE_DT_INST_ASSUME_ANY(ddev);
 
-		/* Do the phy link up only once */
-		config->config_func(dev);
-	}
+	struct e1000_dev *dev = ddev->data;
+	const struct e1000_config *config = ddev->config;
+
+	dev->iface = iface;
+
+	/* Do the phy link up only once */
+	config->config_func(dev);
 
 	ethernet_init(iface);
 
@@ -285,15 +297,17 @@ static void e1000_iface_init(struct net_if *iface)
 }
 
 #if defined(CONFIG_NET_STATISTICS_ETHERNET)
-static struct net_stats_eth *get_stats(const struct device *dev)
+static struct net_stats_eth *get_stats(const struct device *dev, struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct e1000_dev *ctx = dev->data;
 
 	return &ctx->stats;
 }
 #endif
 
-static const struct ethernet_api e1000_api = {
+static DEVICE_API(ethernet, e1000_api) = {
 	.iface_api.init		= e1000_iface_init,
 #if defined(CONFIG_ETH_E1000_PTP_CLOCK)
 	.get_ptp_clock		= e1000_get_ptp_clock,
@@ -306,8 +320,8 @@ static const struct ethernet_api e1000_api = {
 };
 
 #define E1000_DT_INST_IRQ_FLAGS(inst)					\
-	COND_CODE_1(DT_INST_IRQ_HAS_CELL(inst, sense),			\
-		    (DT_INST_IRQ(inst, sense)),				\
+	COND_CODE_1(DT_INST_IRQ_HAS_CELL(inst, flags),			\
+		    (DT_INST_IRQ(inst, flags)),				\
 		    (DT_INST_IRQ(inst, flags)))
 
 #define E1000_PCI_INIT(inst)						\
@@ -326,7 +340,8 @@ static const struct ethernet_api e1000_api = {
 									\
 		irq_enable(DT_INST_IRQN(inst));				\
 		iow32(dev, CTRL, CTRL_SLU); /* Set link up */		\
-		iow32(dev, RCTL, RCTL_EN | RCTL_MPE | DT_INST_PROP(inst, rdmts) << RDMTS_OFFSET); \
+		iow32(dev, RCTL, RCTL_EN | RCTL_MPE | RCTL_BAM |		\
+		      DT_INST_PROP(inst, rdmts) << RDMTS_OFFSET);	\
 		iow32(dev, ITR, DT_INST_PROP(inst, itr) & (uint32_t)GENMASK(15, 0)); \
 	}								\
 									\
@@ -388,27 +403,37 @@ static int ptp_clock_e1000_adjust(const struct device *dev, int increment)
 	return 0;
 }
 
-static int ptp_clock_e1000_rate_adjust(const struct device *dev, double ratio)
+/* A rate offset of 100 % in scaled ppm */
+#define E1000_PTP_SCALED_PPM_FULL (1000000 * PTP_CLOCK_SCALED_PPM_ONE)
+
+static int ptp_clock_e1000_adjust_rate(const struct device *dev, int64_t scaled_ppm)
 {
 	const int hw_inc = NSEC_PER_SEC / CONFIG_ETH_E1000_PTP_CLOCK_SRC_HZ;
+	const int64_t max_ppm = E1000_PTP_SCALED_PPM_FULL / (2 * hw_inc);
 	struct ptp_context *ptp_context = dev->data;
 	struct e1000_dev *context = ptp_context->eth_context;
 	int corr;
 	int32_t mul;
-	float val;
+	uint64_t val;
+	uint64_t abs_ppm;
 
-	/* Limit possible ratio. */
-	if ((ratio > 1.0 + 1.0/(2.0 * hw_inc)) ||
-			(ratio < 1.0 - 1.0/(2.0 * hw_inc))) {
+	/* Limit possible rate offset to 1 / (2 * hw_inc). */
+	if ((scaled_ppm > max_ppm) || (scaled_ppm < -max_ppm)) {
 		return -EINVAL;
 	}
 
-	if (ratio < 1.0) {
+	/*
+	 * The increment is corrected by 1 ns every val timer clocks, which
+	 * makes up for the rate offset if val = 1 / (hw_inc * rate offset).
+	 */
+	if (scaled_ppm < 0) {
+		abs_ppm = (uint64_t)(-scaled_ppm);
 		corr = hw_inc - 1;
-		val = 1.0 / (hw_inc * (1.0 - ratio));
-	} else if (ratio > 1.0) {
+		val = E1000_PTP_SCALED_PPM_FULL / (hw_inc * abs_ppm);
+	} else if (scaled_ppm > 0) {
+		abs_ppm = (uint64_t)scaled_ppm;
 		corr = hw_inc + 1;
-		val = 1.0 / (hw_inc * (ratio - 1.0));
+		val = E1000_PTP_SCALED_PPM_FULL / (hw_inc * abs_ppm);
 	} else {
 		val = 0;
 		corr = hw_inc;
@@ -432,7 +457,7 @@ static DEVICE_API(ptp_clock, api) = {
 	.set = ptp_clock_e1000_set,
 	.get = ptp_clock_e1000_get,
 	.adjust = ptp_clock_e1000_adjust,
-	.rate_adjust = ptp_clock_e1000_rate_adjust,
+	.adjust_rate = ptp_clock_e1000_adjust_rate,
 };
 
 static int ptp_e1000_init(const struct device *port)

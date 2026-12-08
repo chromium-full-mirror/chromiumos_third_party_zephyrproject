@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024 Silicon Laboratories Inc.
+ * Copyright (c) 2024-2026 Silicon Laboratories Inc.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -8,10 +8,12 @@
 
 #include "sl_si91x_driver_gpio.h"
 #include "sl_status.h"
+#include "rsi_retention.h"
 
 #include <errno.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/irq.h>
+#include <zephyr/drivers/wuc.h>
 
 /* Zephyr GPIO header must be included after driver, due to symbol conflicts
  * for GPIO_INPUT and GPIO_OUTPUT between preprocessor macros in the Zephyr
@@ -20,13 +22,14 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/gpio/gpio_utils.h>
 
-#define UULP_GPIO_COUNT           5
+#define UULP_GPIO_COUNT           4
 #define UULP_REG_INTERRUPT_CONFIG 0x10
 
 /* Types */
 struct gpio_siwx91x_uulp_config {
 	/* gpio_driver_config needs to be first */
 	struct gpio_driver_config common;
+	struct wuc_dt_spec wuc;
 };
 
 struct gpio_siwx91x_uulp_data {
@@ -36,7 +39,64 @@ struct gpio_siwx91x_uulp_data {
 	sys_slist_t callbacks;
 };
 
+static bool gpio_siwx91x_uulp_is_wakeup_source(const struct device *port)
+{
+	const struct gpio_siwx91x_uulp_config *config = port->config;
+
+	return config->wuc.dev != NULL;
+}
+
 /* Functions */
+static int gpio_siwx91x_uulp_pin_set_wakeup_config(const struct device *port, gpio_pin_t pin,
+						   enum gpio_int_trig trig)
+{
+	const struct gpio_siwx91x_uulp_config *config = port->config;
+	int ret;
+
+	if (!IS_ENABLED(CONFIG_WUC) || !gpio_siwx91x_uulp_is_wakeup_source(port)) {
+		return -ENOTSUP;
+	}
+
+	if (trig == GPIO_INT_TRIG_WAKE_LOW) {
+		sl_si91x_gpio_select_uulp_npss_polarity(pin, GPIO_POLARITY_0);
+	} else {
+		sl_si91x_gpio_select_uulp_npss_polarity(pin, GPIO_POLARITY_1);
+	}
+
+	sl_si91x_gpio_set_uulp_npss_wakeup_interrupt(pin);
+	ret = wuc_enable_wakeup_source_dt(&config->wuc);
+	if (ret != 0) {
+		sl_si91x_gpio_clear_uulp_npss_wakeup_interrupt(pin);
+		return ret;
+	}
+	return 0;
+}
+
+static int gpio_siwx91x_uulp_pin_clear_wakeup_config(const struct device *port, gpio_pin_t pin,
+						     enum gpio_int_trig trig)
+{
+	const struct gpio_siwx91x_uulp_config *config = port->config;
+	int ret;
+
+	if (!IS_ENABLED(CONFIG_WUC) || !gpio_siwx91x_uulp_is_wakeup_source(port)) {
+		return 0;
+	}
+
+	sl_si91x_gpio_clear_uulp_npss_wakeup_interrupt(pin);
+
+	/* TODO: Define MCU_FSM properly in dts
+	 * If none of the GPIO pins are configured as wakeup source,
+	 * then GPIO based wakeup can be cleared to avoid false wakeups.
+	 */
+	if ((MCU_FSM->GPIO_WAKEUP_REGISTER & 0xF) == 0) {
+		ret = wuc_disable_wakeup_source_dt(&config->wuc);
+		if (ret != 0) {
+			return ret;
+		}
+	}
+	return 0;
+}
+
 static int gpio_siwx91x_uulp_pin_configure(const struct device *dev, gpio_pin_t pin,
 					   gpio_flags_t flags)
 {
@@ -44,20 +104,23 @@ static int gpio_siwx91x_uulp_pin_configure(const struct device *dev, gpio_pin_t 
 		return -ENOTSUP;
 	}
 
-	/* Enable input */
+	/* Enable receiver if needed */
 	sl_si91x_gpio_select_uulp_npss_receiver(pin, (flags & GPIO_INPUT) ? 1 : 0);
 
-	/* Select GPIO mode */
-	sl_si91x_gpio_set_uulp_npss_pin_mux(pin, 0);
+	if (flags & GPIO_INT_WAKEUP) {
+		sl_si91x_gpio_set_uulp_npss_pin_mux(pin, 2);
+	} else {
+		sl_si91x_gpio_set_uulp_npss_pin_mux(pin, 0);
 
-	if (flags & GPIO_OUTPUT_INIT_HIGH) {
-		sl_si91x_gpio_set_uulp_npss_pin_value(pin, 1);
-	} else if (flags & GPIO_OUTPUT_INIT_LOW) {
-		sl_si91x_gpio_set_uulp_npss_pin_value(pin, 0);
+		if (flags & GPIO_OUTPUT_INIT_HIGH) {
+			sl_si91x_gpio_set_uulp_npss_pin_value(pin, 1);
+		} else if (flags & GPIO_OUTPUT_INIT_LOW) {
+			sl_si91x_gpio_set_uulp_npss_pin_value(pin, 0);
+		}
+
+		/* Enable input/output */
+		sl_si91x_gpio_set_uulp_npss_direction(pin, (flags & GPIO_OUTPUT) ? 0 : 1);
 	}
-
-	/* Enable output */
-	sl_si91x_gpio_set_uulp_npss_direction(pin, (flags & GPIO_OUTPUT) ? 0 : 1);
 
 	return 0;
 }
@@ -128,23 +191,44 @@ static int gpio_siwx91x_uulp_interrupt_configure(const struct device *port, gpio
 						 enum gpio_int_mode mode, enum gpio_int_trig trig)
 {
 	uint32_t flags = 0;
+	int ret;
 
 	if (mode == GPIO_INT_MODE_DISABLED) {
 		sl_si91x_gpio_configure_uulp_interrupt(flags, pin);
-		sl_si91x_gpio_clear_uulp_interrupt(BIT(pin));
-		sl_si91x_gpio_mask_uulp_npss_interrupt(BIT(pin));
+		sl_si91x_gpio_clear_uulp_npss_interrupt(pin);
+		sl_si91x_gpio_mask_set_uulp_npss_interrupt(pin);
+		if (trig & GPIO_INT_WAKEUP) {
+			ret = gpio_siwx91x_uulp_pin_clear_wakeup_config(port, pin, trig);
+			if (ret != 0) {
+				return ret;
+			}
+		}
 	} else {
-		if (trig == GPIO_INT_TRIG_LOW) {
-			flags = (mode == GPIO_INT_MODE_EDGE) ? SL_GPIO_INTERRUPT_FALL_EDGE
-							     : SL_GPIO_INTERRUPT_LEVEL_LOW;
-		} else if (trig == GPIO_INT_TRIG_HIGH) {
-			flags = (mode == GPIO_INT_MODE_EDGE) ? SL_GPIO_INTERRUPT_RISE_EDGE
-							     : SL_GPIO_INTERRUPT_LEVEL_HIGH;
-		} else if (trig == GPIO_INT_TRIG_BOTH) {
-			/* SL_GPIO_INTERRUPT_RISE_FALL_EDGE would make more sense, but HAL
-			 * implementation is buggy.
+		if (trig & GPIO_INT_TRIG_LOW) {
+			flags |= (mode == GPIO_INT_MODE_EDGE) ? SL_GPIO_INTERRUPT_FALL_EDGE
+							      : SL_GPIO_INTERRUPT_LEVEL_LOW;
+		}
+		if (trig & GPIO_INT_TRIG_HIGH) {
+			flags |= (mode == GPIO_INT_MODE_EDGE) ? SL_GPIO_INTERRUPT_RISE_EDGE
+							      : SL_GPIO_INTERRUPT_LEVEL_HIGH;
+		}
+		if (trig == GPIO_INT_TRIG_WAKE_BOTH) {
+			/* GPIO_INT_TRIG_WAKE_BOTH is not supported since wakeup config only
+			 * supports level mode
 			 */
-			flags = SL_GPIO_INTERRUPT_RISE_EDGE | SL_GPIO_INTERRUPT_FALL_EDGE;
+			return -ENOTSUP;
+		}
+
+		if (trig & GPIO_INT_WAKEUP && !(mode & GPIO_INT_MODE_LEVEL)) {
+			/* When configured as wakeup source, only level mode is supported */
+			return -ENOTSUP;
+		}
+
+		if (trig & GPIO_INT_WAKEUP) {
+			ret = gpio_siwx91x_uulp_pin_set_wakeup_config(port, pin, trig);
+			if (ret != 0) {
+				return ret;
+			}
 		}
 
 		sl_si91x_gpio_configure_uulp_interrupt(flags, pin);
@@ -180,15 +264,25 @@ static DEVICE_API(gpio, gpio_siwx91x_uulp_api) = {
 #endif
 };
 
+/*
+ * Changing NPSS GPIO 0 mode to 0 (NPSS_GPIO is UULP GPIO) in the init.
+ * By default the mode for uulpgpio 0 is 1
+ * (see rm p.290 section "Pad Configuration and GPIO Mode Reset Values").
+ * The original comment said that is allow to: "disable buck-boost enable mode"
+ * but never manage to prove that because of lack of documentation about this mode
+ * (see rm p.307 section "UULP VBAT GPIO Pin Multiplexing").
+ */
 #define GPIO_PORT_INIT(idx)                                                                        \
 	static const struct gpio_siwx91x_uulp_config gpio_siwx91x_port_config##idx = {             \
-		.common.port_pin_mask = GPIO_PORT_PIN_MASK_FROM_DT_INST(idx),                      \
+		.common = GPIO_COMMON_CONFIG_FROM_DT_INST(idx),                                    \
+		IF_ENABLED(CONFIG_WUC, (.wuc = WUC_DT_SPEC_INST_GET_OR(idx, {0}),))                \
 	};                                                                                         \
 	static struct gpio_siwx91x_uulp_data gpio_siwx91x_port_data##idx;                          \
                                                                                                    \
 	static int gpio_siwx91x_init_uulp_##idx(const struct device *dev)                          \
 	{                                                                                          \
 		sys_write32(0, DT_INST_REG_ADDR_BY_NAME(idx, int) + UULP_REG_INTERRUPT_CONFIG);    \
+		sl_si91x_gpio_set_uulp_npss_pin_mux(0, 0);                                         \
 		IRQ_CONNECT(DT_INST_IRQ(idx, irq), DT_INST_IRQ(idx, priority),                     \
 			    gpio_siwx91x_uulp_isr, DEVICE_DT_GET(DT_DRV_INST(idx)), 0);            \
 		irq_enable(DT_INST_IRQ(idx, irq));                                                 \

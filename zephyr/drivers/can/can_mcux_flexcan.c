@@ -1,6 +1,6 @@
 /*
- * Copyright (c) 2019 Vestas Wind Systems A/S
- * Copyright 2025 NXP
+ * Copyright (c) 2019-2026 Vestas Wind Systems A/S
+ * Copyright 2025-2026 NXP
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -22,6 +22,8 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/irq.h>
 #include <zephyr/drivers/pinctrl.h>
+
+#include "can_mcux_flexcan.h"
 
 LOG_MODULE_REGISTER(can_mcux_flexcan, CONFIG_CAN_LOG_LEVEL);
 
@@ -64,10 +66,12 @@ struct mcux_flexcan_config {
 
 	const struct device *clock_dev;
 	clock_control_subsys_t clock_subsys;
-	int clk_source;
+	uint32_t clk_source;
 	uint32_t number_of_mb;
 	uint32_t rx_mb;
 	uint32_t tx_mb;
+	uint8_t max_filters;
+	uint8_t timing_registers;
 #ifdef CONFIG_CAN_MCUX_FLEXCAN_FD
 	bool flexcan_fd;
 #endif /* CONFIG_CAN_MCUX_FLEXCAN_FD */
@@ -124,6 +128,124 @@ static inline CAN_Type *get_base(const struct device *dev)
 	return (CAN_Type *)DEVICE_MMIO_NAMED_GET(dev, flexcan_mmio);
 }
 
+static void mcux_flexcan_set_bit_timing_registers(const struct device *dev,
+						  const struct can_timing *timing,
+						  const struct can_timing *timing_data)
+{
+	const struct mcux_flexcan_config *config = dev->config;
+#ifdef CONFIG_CAN_MCUX_FLEXCAN_FD
+	struct mcux_flexcan_data *data = dev->data;
+#endif /* CONFIG_CAN_MCUX_FLEXCAN_FD */
+	CAN_Type *base = get_base(dev);
+	uint32_t reg;
+
+	switch (config->timing_registers) {
+	case CAN_FLEXCAN_TIMING_REGISTERS_CTRL1:
+		/* CTRL1 register configuration (CAN classic) */
+		reg = base->CTRL1;
+		reg &= ~(CAN_CTRL1_PRESDIV_MASK | CAN_CTRL1_RJW_MASK |
+			 CAN_CTRL1_PSEG1_MASK | CAN_CTRL1_PSEG2_MASK |
+			 CAN_CTRL1_PROPSEG_MASK);
+		reg |= FIELD_PREP(CAN_CTRL1_PRESDIV_MASK, timing->prescaler - 1U) |
+		       FIELD_PREP(CAN_CTRL1_RJW_MASK, timing->sjw - 1U) |
+		       FIELD_PREP(CAN_CTRL1_PSEG1_MASK, timing->phase_seg1 - 1U) |
+		       FIELD_PREP(CAN_CTRL1_PSEG2_MASK, timing->phase_seg2 - 1U) |
+		       FIELD_PREP(CAN_CTRL1_PROPSEG_MASK, timing->prop_seg - 1U);
+		base->CTRL1 = reg;
+		break;
+
+#ifdef CAN_CBT_EPSEG1_MASK
+	case CAN_FLEXCAN_TIMING_REGISTERS_CBT:
+		/* Enable extended bit timing */
+		base->CBT |= CAN_CBT_BTF_MASK;
+
+		/* CBT register configuration (arbitration phase) */
+		reg = base->CBT;
+		reg &= ~(CAN_CBT_EPRESDIV_MASK | CAN_CBT_ERJW_MASK |
+			 CAN_CBT_EPSEG1_MASK | CAN_CBT_EPSEG2_MASK |
+			 CAN_CBT_EPROPSEG_MASK);
+		reg |= FIELD_PREP(CAN_CBT_EPRESDIV_MASK, timing->prescaler - 1U) |
+		       FIELD_PREP(CAN_CBT_ERJW_MASK, timing->sjw - 1U) |
+		       FIELD_PREP(CAN_CBT_EPSEG1_MASK, timing->phase_seg1 - 1U) |
+		       FIELD_PREP(CAN_CBT_EPSEG2_MASK, timing->phase_seg2 - 1U) |
+		       FIELD_PREP(CAN_CBT_EPROPSEG_MASK, timing->prop_seg - 1U);
+		base->CBT = reg;
+
+#ifdef CONFIG_CAN_MCUX_FLEXCAN_FD
+		if (timing_data != NULL) {
+			/* FDCBT register configuration (data phase) */
+			reg = FIELD_PREP(CAN_FDCBT_FPRESDIV_MASK, timing_data->prescaler - 1U) |
+			      FIELD_PREP(CAN_FDCBT_FRJW_MASK, timing_data->sjw - 1U) |
+			      FIELD_PREP(CAN_FDCBT_FPSEG1_MASK, timing_data->phase_seg1 - 1U) |
+			      FIELD_PREP(CAN_FDCBT_FPSEG2_MASK, timing_data->phase_seg2 - 1U) |
+			      FIELD_PREP(CAN_FDCBT_FPROPSEG_MASK, timing_data->prop_seg);
+			base->FDCBT = reg;
+
+			/* Configure TDC (Transmitter Delay Compensation) for CAN FD */
+			reg = base->FDCTRL;
+			reg &= ~(CAN_FDCTRL_TDCOFF_MASK);
+			reg |= FIELD_PREP(CAN_FDCTRL_TDCOFF_MASK,
+					  CAN_CALC_TDCO((&data->timing_data), 1U, 31U));
+			base->FDCTRL = reg;
+		}
+#endif /* CONFIG_CAN_MCUX_FLEXCAN_FD */
+		break;
+#endif /* CAN_CBT_EPSEG1_MASK */
+
+#ifdef CAN_ENCBT_NTSEG1_MASK
+	case CAN_FLEXCAN_TIMING_REGISTERS_ENCBT:
+		/* Enable extended bit timing registers */
+		base->CTRL2 |= CAN_CTRL2_BTE_MASK;
+
+		/* EPRS register configuration (prescaler for enhanced arbitration phase) */
+		reg = base->EPRS;
+		reg &= ~(CAN_EPRS_ENPRESDIV_MASK);
+		reg |= FIELD_PREP(CAN_EPRS_ENPRESDIV_MASK, timing->prescaler - 1U);
+		base->EPRS = reg;
+
+		/*
+		 * ENCBT register configuration (enhanced arbitration phase)
+		 * Note: ENCBT does not have PROPSEG, prop_seg should be 0
+		 */
+		reg = FIELD_PREP(CAN_ENCBT_NRJW_MASK, timing->sjw - 1U) |
+		      FIELD_PREP(CAN_ENCBT_NTSEG1_MASK, timing->phase_seg1 - 1U) |
+		      FIELD_PREP(CAN_ENCBT_NTSEG2_MASK, timing->phase_seg2 - 1U);
+		base->ENCBT = reg;
+
+#ifdef CONFIG_CAN_MCUX_FLEXCAN_FD
+		if (timing_data != NULL) {
+			/* EPRS register configuration (prescaler for enhanced data phase) */
+			reg = base->EPRS;
+			reg &= ~(CAN_EPRS_EDPRESDIV_MASK);
+			reg |= FIELD_PREP(CAN_EPRS_EDPRESDIV_MASK, timing_data->prescaler - 1U);
+			base->EPRS = reg;
+
+			/*
+			 * EDCBT register configuration (enhanced data phase)
+			 * Note: EDCBT does not have PROPSEG, prop_seg should be 0
+			 */
+			reg = FIELD_PREP(CAN_EDCBT_DRJW_MASK, timing_data->sjw - 1U) |
+			      FIELD_PREP(CAN_EDCBT_DTSEG1_MASK, timing_data->phase_seg1 - 1U) |
+			      FIELD_PREP(CAN_EDCBT_DTSEG2_MASK, timing_data->phase_seg2 - 1U);
+			base->EDCBT = reg;
+
+			/* Configure TDC (Transmitter Delay Compensation) for CAN FD */
+			reg = base->ETDC;
+			reg &= ~(CAN_ETDC_ETDCOFF_MASK | CAN_ETDC_TDMDIS_MASK);
+			reg |= FIELD_PREP(CAN_ETDC_ETDCOFF_MASK,
+					  CAN_CALC_TDCO((&data->timing_data), 1U, 127U));
+			base->ETDC = reg;
+		}
+#endif /* CONFIG_CAN_MCUX_FLEXCAN_FD */
+		break;
+#endif /* CAN_ENCBT_NTSEG1_MASK */
+
+	default:
+		LOG_ERR("Unknown timing-registers value: %d", config->timing_registers);
+		break;
+	}
+}
+
 static int mcux_flexcan_get_core_clock(const struct device *dev, uint32_t *rate)
 {
 	const struct mcux_flexcan_config *config = dev->config;
@@ -133,9 +255,11 @@ static int mcux_flexcan_get_core_clock(const struct device *dev, uint32_t *rate)
 
 static int mcux_flexcan_get_max_filters(const struct device *dev, bool ide)
 {
+	const struct mcux_flexcan_config *config = dev->config;
+
 	ARG_UNUSED(ide);
 
-	return CONFIG_CAN_MCUX_FLEXCAN_MAX_FILTERS;
+	return config->max_filters;
 }
 
 static int mcux_flexcan_set_timing(const struct device *dev,
@@ -254,7 +378,6 @@ static int mcux_flexcan_start(const struct device *dev)
 	const struct mcux_flexcan_config *config = dev->config;
 	struct mcux_flexcan_data *data = dev->data;
 	CAN_Type *base = get_base(dev);
-	flexcan_timing_config_t timing;
 	int err;
 
 	if (data->common.started) {
@@ -297,41 +420,22 @@ static int mcux_flexcan_start(const struct device *dev)
 	}
 #endif /* CONFIG_CAN_MCUX_FLEXCAN_FD */
 
-	/* Delay this until start since setting the timing automatically exits freeze mode */
-	timing.preDivider = data->timing.prescaler - 1U;
-	timing.rJumpwidth = data->timing.sjw - 1U;
-	timing.phaseSeg1 = data->timing.phase_seg1 - 1U;
-	timing.phaseSeg2 = data->timing.phase_seg2 - 1U;
-#if (defined(FSL_FEATURE_FLEXCAN_HAS_ENHANCED_BIT_TIMING_REG) && \
-	     FSL_FEATURE_FLEXCAN_HAS_ENHANCED_BIT_TIMING_REG)
-	if (UTIL_AND(IS_ENABLED(CONFIG_CAN_MCUX_FLEXCAN_FD), config->flexcan_fd)) {
-		/* No propagation segment configuration, so prop_seg must be 0 */
-		timing.propSeg = data->timing.prop_seg;
-	} else {
-		/* Use standard configuration for classic CAN mode */
-		timing.propSeg = data->timing.prop_seg - 1U;
-	}
-#else
-	timing.propSeg = data->timing.prop_seg - 1U;
-#endif
-	FLEXCAN_SetTimingConfig(base, &timing);
+	/* Enter freeze mode to configure bit timing registers */
+	FLEXCAN_EnterFreezeMode(base);
 
+	/* Configure bit timing registers */
 #ifdef CONFIG_CAN_MCUX_FLEXCAN_FD
 	if (config->flexcan_fd) {
-		timing.fpreDivider = data->timing_data.prescaler - 1U;
-		timing.frJumpwidth = data->timing_data.sjw - 1U;
-		timing.fphaseSeg1 = data->timing_data.phase_seg1 - 1U;
-		timing.fphaseSeg2 = data->timing_data.phase_seg2 - 1U;
-		timing.fpropSeg = data->timing_data.prop_seg;
-		FLEXCAN_SetFDTimingConfig(base, &timing);
-
-		FLEXCAN_EnterFreezeMode(base);
-		base->FDCTRL &= ~(CAN_FDCTRL_TDCOFF_MASK);
-		base->FDCTRL |= FIELD_PREP(CAN_FDCTRL_TDCOFF_MASK,
-						   CAN_CALC_TDCO((&data->timing_data), 1U, 31U));
-		FLEXCAN_ExitFreezeMode(base);
+		mcux_flexcan_set_bit_timing_registers(dev, &data->timing, &data->timing_data);
+	} else {
+		mcux_flexcan_set_bit_timing_registers(dev, &data->timing, NULL);
 	}
+#else
+	mcux_flexcan_set_bit_timing_registers(dev, &data->timing, NULL);
 #endif /* CONFIG_CAN_MCUX_FLEXCAN_FD */
+
+	/* Exit freeze mode to start operation */
+	FLEXCAN_ExitFreezeMode(base);
 
 	data->common.started = true;
 
@@ -406,6 +510,33 @@ static int mcux_flexcan_stop(const struct device *dev)
 	return 0;
 }
 
+#ifdef CONFIG_CAN_MCUX_FLEXCAN_FD
+static void mcux_flexcan_set_tdc(const struct device *dev, can_mode_t mode)
+{
+	const struct mcux_flexcan_config *config = dev->config;
+	CAN_Type *base = get_base(dev);
+
+	/* Transceiver Delay Compensation must be disabled in loopback mode */
+	if (config->timing_registers == CAN_FLEXCAN_TIMING_REGISTERS_ENCBT) {
+#ifdef CAN_ETDC_ETDCEN_MASK
+		if ((mode & CAN_MODE_LOOPBACK) != 0) {
+			base->ETDC &= ~(CAN_ETDC_ETDCEN_MASK);
+		} else {
+			base->ETDC |= CAN_ETDC_ETDCEN_MASK;
+		}
+#endif /* CAN_ETDC_ETDCEN_MASK */
+	} else {
+#ifdef CAN_FDCTRL_TDCEN_MASK
+		if ((mode & CAN_MODE_LOOPBACK) != 0) {
+			base->FDCTRL &= ~(CAN_FDCTRL_TDCEN_MASK);
+		} else {
+			base->FDCTRL |= CAN_FDCTRL_TDCEN_MASK;
+		}
+#endif /* CAN_FDCTRL_TDCEN_MASK */
+	}
+}
+#endif /* CONFIG_CAN_MCUX_FLEXCAN_FD */
+
 static int mcux_flexcan_set_mode(const struct device *dev, can_mode_t mode)
 {
 	can_mode_t supported = CAN_MODE_LOOPBACK | CAN_MODE_LISTENONLY | CAN_MODE_3_SAMPLES;
@@ -435,7 +566,7 @@ static int mcux_flexcan_set_mode(const struct device *dev, can_mode_t mode)
 	}
 
 	if ((mode & CAN_MODE_FD) != 0 && (mode & CAN_MODE_3_SAMPLES) != 0) {
-		LOG_ERR("triple samling is not supported in CAN FD mode");
+		LOG_ERR("triple sampling is not supported in CAN FD mode");
 		return -ENOTSUP;
 	}
 
@@ -484,22 +615,7 @@ static int mcux_flexcan_set_mode(const struct device *dev, can_mode_t mode)
 			/* Enable CAN FD mode */
 			mcr |= CAN_MCR_FDEN_MASK;
 
-			/* Transceiver Delay Compensation must be disabled in loopback mode */
-			if ((mode & CAN_MODE_LOOPBACK) != 0) {
-#if (defined(FSL_FEATURE_FLEXCAN_HAS_ENHANCED_BIT_TIMING_REG) && \
-	 FSL_FEATURE_FLEXCAN_HAS_ENHANCED_BIT_TIMING_REG)
-				base->ETDC &= ~(CAN_ETDC_ETDCEN_MASK);
-#else
-				base->FDCTRL &= ~(CAN_FDCTRL_TDCEN_MASK);
-#endif
-			} else {
-#if (defined(FSL_FEATURE_FLEXCAN_HAS_ENHANCED_BIT_TIMING_REG) && \
-	 FSL_FEATURE_FLEXCAN_HAS_ENHANCED_BIT_TIMING_REG)
-				base->ETDC |= CAN_ETDC_ETDCEN_MASK;
-#else
-				base->FDCTRL |= CAN_FDCTRL_TDCEN_MASK;
-#endif
-			}
+			mcux_flexcan_set_tdc(dev, mode);
 		} else {
 			/* Disable CAN FD mode */
 			mcr &= ~(CAN_MCR_FDEN_MASK);
@@ -864,16 +980,6 @@ unlock:
 	return alloc;
 }
 
-static void mcux_flexcan_set_state_change_callback(const struct device *dev,
-						   can_state_change_callback_t callback,
-						   void *user_data)
-{
-	struct mcux_flexcan_data *data = dev->data;
-
-	data->common.state_change_cb = callback;
-	data->common.state_change_cb_user_data = user_data;
-}
-
 #ifdef CONFIG_CAN_MANUAL_RECOVERY_MODE
 static int mcux_flexcan_recover(const struct device *dev, k_timeout_t timeout)
 {
@@ -955,8 +1061,6 @@ static inline void mcux_flexcan_transfer_error_status(const struct device *dev,
 	const struct mcux_flexcan_config *config = dev->config;
 	struct mcux_flexcan_data *data = dev->data;
 	CAN_Type *base = get_base(dev);
-	const can_state_change_callback_t cb = data->common.state_change_cb;
-	void *cb_data = data->common.state_change_cb_user_data;
 	can_tx_callback_t function;
 	void *arg;
 	int alloc;
@@ -990,10 +1094,7 @@ static inline void mcux_flexcan_transfer_error_status(const struct device *dev,
 	(void)mcux_flexcan_get_state(dev, &state, &err_cnt);
 	if (data->state != state) {
 		data->state = state;
-
-		if (cb != NULL) {
-			cb(dev, state, err_cnt, cb_data);
-		}
+		can_fire_state_change_callbacks(dev, state, err_cnt);
 	}
 
 	if (state == CAN_STATE_BUS_OFF) {
@@ -1112,9 +1213,6 @@ static FLEXCAN_CALLBACK(mcux_flexcan_transfer_callback)
 	ARG_UNUSED(base);
 
 	switch (status) {
-	case kStatus_FLEXCAN_UnHandled:
-		/* Not all fault confinement state changes are handled by the HAL */
-		__fallthrough;
 	case kStatus_FLEXCAN_ErrorStatus:
 		mcux_flexcan_transfer_error_status(data->dev, status_flags);
 		break;
@@ -1141,6 +1239,12 @@ static FLEXCAN_CALLBACK(mcux_flexcan_transfer_callback)
 	case kStatus_FLEXCAN_RxIdle:
 		mcux_flexcan_transfer_rx_idle(data->dev, mb);
 		break;
+	case kStatus_FLEXCAN_UnHandled:
+		/*
+		 * Unhandled status during Message Buffer processing.
+		 * If result field is 0xFF, it means no message buffer interrupt occurred.
+		 */
+		break;
 	default:
 		LOG_WRN("Unhandled status 0x%08x (result = 0x%016llx)",
 			status, status_flags);
@@ -1149,10 +1253,12 @@ static FLEXCAN_CALLBACK(mcux_flexcan_transfer_callback)
 
 static void mcux_flexcan_isr(const struct device *dev)
 {
+	const struct mcux_flexcan_config *config = dev->config;
 	struct mcux_flexcan_data *data = dev->data;
 	CAN_Type *base = get_base(dev);
 
-	FLEXCAN_TransferHandleIRQ(base, &data->handle);
+	FLEXCAN_BusoffErrorHandleIRQ(base, &data->handle);
+	FLEXCAN_MbHandleIRQ(base, &data->handle, 0U, config->number_of_mb - 1U);
 }
 
 static int mcux_flexcan_init(const struct device *dev)
@@ -1166,21 +1272,40 @@ static int mcux_flexcan_init(const struct device *dev)
 
 	if (config->common.phy != NULL) {
 		if (!device_is_ready(config->common.phy)) {
-			LOG_ERR("CAN transceiver not ready");
+			LOG_ERR_DEVICE_NOT_READY(config->common.phy);
 			return -ENODEV;
 		}
 	}
 
 	if (!device_is_ready(config->clock_dev)) {
-		LOG_ERR("clock device not ready");
+		LOG_ERR_DEVICE_NOT_READY(config->clock_dev);
 		return -ENODEV;
 	}
+
+	err = clock_control_configure(config->clock_dev, config->clock_subsys, NULL);
+	if (err) {
+		/* Check if error is due to lack of support */
+		if (err != -ENOSYS) {
+			/* Real error occurred */
+			LOG_ERR("Failed to configure clock: %d", err);
+			return err;
+		}
+	}
+
+#if FSL_SDK_DISABLE_DRIVER_CLOCK_CONTROL
+	err = clock_control_on(config->clock_dev, config->clock_subsys);
+	if (err) {
+		LOG_ERR("Failed to enable clock: %d", err);
+		return err;
+	}
+#endif /* FSL_SDK_DISABLE_DRIVER_CLOCK_CONTROL */
 
 	DEVICE_MMIO_NAMED_MAP(dev, flexcan_mmio, K_MEM_CACHE_NONE | K_MEM_DIRECT_MAP);
 
 	LOG_DBG("Message Buffers: %d, RX MB: %d, TX MB: %d",
 		 config->number_of_mb, config->rx_mb, config->tx_mb);
 
+	sys_slist_init(&data->common.state_change_callbacks);
 	k_mutex_init(&data->rx_mutex);
 	k_mutex_init(&data->tx_mutex);
 	k_sem_init(&data->tx_allocs_sem, config->tx_mb, config->tx_mb);
@@ -1268,15 +1393,11 @@ static int mcux_flexcan_init(const struct device *dev)
 
 #ifdef CONFIG_CAN_MCUX_FLEXCAN_FD
 	if (config->flexcan_fd) {
-#if (defined(FSL_FEATURE_FLEXCAN_HAS_ENHANCED_BIT_TIMING_REG) && \
-	     FSL_FEATURE_FLEXCAN_HAS_ENHANCED_BIT_TIMING_REG)
-		/* No propagation segment configuration, so prop_seg must be 0 */
-		flexcan_config.timingConfig.propSeg = data->timing.prop_seg;
-#endif
 		flexcan_config.timingConfig.frJumpwidth = data->timing_data.sjw - 1U;
 		flexcan_config.timingConfig.fpropSeg = data->timing_data.prop_seg;
 		flexcan_config.timingConfig.fphaseSeg1 = data->timing_data.phase_seg1 - 1U;
 		flexcan_config.timingConfig.fphaseSeg2 = data->timing_data.phase_seg2 - 1U;
+		flexcan_config.timingConfig.fpreDivider = data->timing_data.prescaler - 1U;
 
 		FLEXCAN_FDInit(base, &flexcan_config, clock_freq, kFLEXCAN_64BperMB, true);
 	} else {
@@ -1291,6 +1412,19 @@ static int mcux_flexcan_init(const struct device *dev)
 
 	/* Manually enter freeze mode, set normal mode, and clear error counters */
 	FLEXCAN_EnterFreezeMode(base);
+
+	/* Reset Bit Timing Expansion configuration */
+#ifdef CAN_CBT_BTF_MASK
+	if (1 == FSL_FEATURE_FLEXCAN_INSTANCE_HAS_EXTENDED_TIMING_REGISTERn(base)) {
+		base->CBT &= ~(CAN_CBT_BTF_MASK);
+	}
+#endif /* CAN_CBT_BTF_MASK */
+
+#ifdef CAN_CTRL2_BTE_MASK
+	base->CTRL2 &= ~(CAN_CTRL2_BTE_MASK);
+#endif /* CAN_CTRL2_BTE_MASK */
+
+	/* Set normal mode and clear error counters (already in freeze mode) */
 	(void)mcux_flexcan_set_mode(dev, CAN_MODE_NORMAL);
 	base->ECR &= ~(CAN_ECR_TXERRCNT_MASK | CAN_ECR_RXERRCNT_MASK);
 
@@ -1304,7 +1438,7 @@ static int mcux_flexcan_init(const struct device *dev)
 	return 0;
 }
 
-static DEVICE_API(can, mcux_flexcan_driver_api) __maybe_unused = {
+static DEVICE_API(can, mcux_flexcan_api_ctrl1) __maybe_unused = {
 	.get_capabilities = mcux_flexcan_get_capabilities,
 	.start = mcux_flexcan_start,
 	.stop = mcux_flexcan_stop,
@@ -1317,42 +1451,18 @@ static DEVICE_API(can, mcux_flexcan_driver_api) __maybe_unused = {
 #ifdef CONFIG_CAN_MANUAL_RECOVERY_MODE
 	.recover = mcux_flexcan_recover,
 #endif /* CONFIG_CAN_MANUAL_RECOVERY_MODE */
-	.set_state_change_callback = mcux_flexcan_set_state_change_callback,
 	.get_core_clock = mcux_flexcan_get_core_clock,
 	.get_max_filters = mcux_flexcan_get_max_filters,
-	/*
-	 * FlexCAN timing limits are specified in the "FLEXCANx_CTRL1 field
-	 * descriptions" table in the SoC reference manual.
-	 *
-	 * Note that the values here are the "physical" timing limits, whereas
-	 * the register field limits are physical values minus 1 (which is
-	 * handled by the flexcan_timing_config_t field assignments elsewhere
-	 * in this driver).
-	 */
-	.timing_min = {
-		.sjw = 0x01,
-		.prop_seg = 0x01,
-		.phase_seg1 = 0x01,
-		.phase_seg2 = 0x02,
-		.prescaler = 0x01
-	},
-	.timing_max = {
-		.sjw = 0x04,
-		.prop_seg = 0x08,
-		.phase_seg1 = 0x08,
-		.phase_seg2 = 0x08,
-		.prescaler = 0x100
-	}
+	.timing_min = CAN_FLEXCAN_CTRL1_TIMING_MIN_INITIALIZER,
+	.timing_max = CAN_FLEXCAN_CTRL1_TIMING_MAX_INITIALIZER,
 };
 
-#ifdef CONFIG_CAN_MCUX_FLEXCAN_FD
-static DEVICE_API(can, mcux_flexcan_fd_driver_api) = {
+static DEVICE_API(can, mcux_flexcan_api_cbt) __maybe_unused = {
 	.get_capabilities = mcux_flexcan_get_capabilities,
 	.start = mcux_flexcan_start,
 	.stop = mcux_flexcan_stop,
 	.set_mode = mcux_flexcan_set_mode,
 	.set_timing = mcux_flexcan_set_timing,
-	.set_timing_data = mcux_flexcan_set_timing_data,
 	.send = mcux_flexcan_send,
 	.add_rx_filter = mcux_flexcan_add_rx_filter,
 	.remove_rx_filter = mcux_flexcan_remove_rx_filter,
@@ -1360,84 +1470,40 @@ static DEVICE_API(can, mcux_flexcan_fd_driver_api) = {
 #ifdef CONFIG_CAN_MANUAL_RECOVERY_MODE
 	.recover = mcux_flexcan_recover,
 #endif /* CONFIG_CAN_MANUAL_RECOVERY_MODE */
-	.set_state_change_callback = mcux_flexcan_set_state_change_callback,
 	.get_core_clock = mcux_flexcan_get_core_clock,
 	.get_max_filters = mcux_flexcan_get_max_filters,
-	/*
-	 * FlexCAN FD timing limits are specified in the "CAN Bit Timing
-	 * Register (CBT)" and "CAN FD Bit Timing Register" field description
-	 * tables in the SoC reference manual.
-	 * Some devices have enhanced bit timing registers (EPRS ENCBT EDCBT)
-	 * with different limits and do not have propagation segment configuration.
-	 *
-	 * Note that the values here are the "physical" timing limits, whereas
-	 * the register field limits are physical values minus 1 (which is
-	 * handled by the flexcan_timing_config_t field assignments elsewhere
-	 * in this driver). The exception to this are the prop_seg values for
-	 * the data phase, which correspond to the allowed register values.
-	 */
-#if (defined(FSL_FEATURE_FLEXCAN_HAS_ENHANCED_BIT_TIMING_REG) && \
-	     FSL_FEATURE_FLEXCAN_HAS_ENHANCED_BIT_TIMING_REG)
-	.timing_min = {
-		.sjw = 0x01,
-		.prop_seg = 0,
-		.phase_seg1 = 0x02,
-		.phase_seg2 = 0x02,
-		.prescaler = 0x01
-	},
-	.timing_max = {
-		.sjw = 0x80,
-		.prop_seg = 0,
-		.phase_seg1 = 0x100,
-		.phase_seg2 = 0x80,
-		.prescaler = 0x400
-	},
-	.timing_data_min = {
-		.sjw = 0x01,
-		.prop_seg = 0,
-		.phase_seg1 = 0x02,
-		.phase_seg2 = 0x02,
-		.prescaler = 0x01
-	},
-	.timing_data_max = {
-		.sjw = 0x10,
-		.prop_seg = 0,
-		.phase_seg1 = 0x20,
-		.phase_seg2 = 0x10,
-		.prescaler = 0x400
-	},
-#else
-	.timing_min = {
-		.sjw = 0x01,
-		.prop_seg = 0x01,
-		.phase_seg1 = 0x01,
-		.phase_seg2 = 0x02,
-		.prescaler = 0x01
-	},
-	.timing_max = {
-		.sjw = 0x20,
-		.prop_seg = 0x40,
-		.phase_seg1 = 0x20,
-		.phase_seg2 = 0x20,
-		.prescaler = 0x400
-	},
-	.timing_data_min = {
-		.sjw = 0x01,
-		.prop_seg = 0x01,
-		.phase_seg1 = 0x01,
-		.phase_seg2 = 0x02,
-		.prescaler = 0x01
-	},
-	.timing_data_max = {
-		.sjw = 0x08,
-		.prop_seg = 0x1f,
-		.phase_seg1 = 0x08,
-		.phase_seg2 = 0x08,
-		.prescaler = 0x400
-	},
-#endif /* FSL_FEATURE_FLEXCAN_HAS_ENHANCED_BIT_TIMING_REG */
-};
+	.timing_min = CAN_FLEXCAN_CBT_TIMING_MIN_INITIALIZER,
+	.timing_max = CAN_FLEXCAN_CBT_TIMING_MAX_INITIALIZER,
+#ifdef CONFIG_CAN_MCUX_FLEXCAN_FD
+	.set_timing_data = mcux_flexcan_set_timing_data,
+	.timing_data_min = CAN_FLEXCAN_FDCBT_TIMING_DATA_MIN_INITIALIZER,
+	.timing_data_max = CAN_FLEXCAN_FDCBT_TIMING_DATA_MAX_INITIALIZER,
 #endif /* CONFIG_CAN_MCUX_FLEXCAN_FD */
+};
+
+static DEVICE_API(can, mcux_flexcan_api_encbt) __maybe_unused = {
+	.get_capabilities = mcux_flexcan_get_capabilities,
+	.start = mcux_flexcan_start,
+	.stop = mcux_flexcan_stop,
+	.set_mode = mcux_flexcan_set_mode,
+	.set_timing = mcux_flexcan_set_timing,
+	.send = mcux_flexcan_send,
+	.add_rx_filter = mcux_flexcan_add_rx_filter,
+	.remove_rx_filter = mcux_flexcan_remove_rx_filter,
+	.get_state = mcux_flexcan_get_state,
+#ifdef CONFIG_CAN_MANUAL_RECOVERY_MODE
+	.recover = mcux_flexcan_recover,
+#endif /* CONFIG_CAN_MANUAL_RECOVERY_MODE */
+	.get_core_clock = mcux_flexcan_get_core_clock,
+	.get_max_filters = mcux_flexcan_get_max_filters,
+	.timing_min = CAN_FLEXCAN_ENCBT_TIMING_MIN_INITIALIZER,
+	.timing_max = CAN_FLEXCAN_ENCBT_TIMING_MAX_INITIALIZER,
+#ifdef CONFIG_CAN_MCUX_FLEXCAN_FD
+	.set_timing_data = mcux_flexcan_set_timing_data,
+	.timing_data_min = CAN_FLEXCAN_EDCBT_TIMING_DATA_MIN_INITIALIZER,
+	.timing_data_max = CAN_FLEXCAN_EDCBT_TIMING_DATA_MAX_INITIALIZER,
+#endif /* CONFIG_CAN_MCUX_FLEXCAN_FD */
+};
 
 #define FLEXCAN_IRQ_BY_IDX(node_id, prop, idx, cell) \
 	DT_IRQ_BY_NAME(node_id, \
@@ -1466,31 +1532,55 @@ static DEVICE_API(can, mcux_flexcan_fd_driver_api) = {
 #define FLEXCAN_MAX_BITRATE(id) 1000000
 #endif /* !CONFIG_CAN_MCUX_FLEXCAN_FD */
 
-#ifdef CONFIG_CAN_MCUX_FLEXCAN_FD
-#define FLEXCAN_DRIVER_API(id)							\
-	COND_CODE_1(DT_INST_NODE_HAS_COMPAT(id, FLEXCAN_FD_DRV_COMPAT),		\
-		    (mcux_flexcan_fd_driver_api),				\
-		    (mcux_flexcan_driver_api))
-#else /* CONFIG_CAN_MCUX_FLEXCAN_FD */
-#define FLEXCAN_DRIVER_API(id) mcux_flexcan_driver_api
-#endif /* !CONFIG_CAN_MCUX_FLEXCAN_FD */
+/* Helper: map timing-registers string token to the corresponding driver API struct */
+#define FLEXCAN_API_CTRL1  mcux_flexcan_api_ctrl1
+#define FLEXCAN_API_CBT    mcux_flexcan_api_cbt
+#define FLEXCAN_API_ENCBT  mcux_flexcan_api_encbt
 
+#define FLEXCAN_DRIVER_API(id)							\
+	UTIL_CAT(FLEXCAN_API_, DT_INST_STRING_UPPER_TOKEN(id, timing_registers))
+
+/* Each 512-byte RAM region can contain up to 32 x 8-byte MBs or 7 x 64-byte MBs (CAN FD). */
 #define FLEXCAN_INST_NUMBER_OF_MB(id)						\
 	COND_CODE_1(UTIL_AND(IS_ENABLED(CONFIG_CAN_MCUX_FLEXCAN_FD),		\
 			DT_INST_NODE_HAS_COMPAT(id, FLEXCAN_FD_DRV_COMPAT)),	\
-		(DT_INST_PROP(id, number_of_mb_fd)),				\
+		((DT_INST_PROP(id, number_of_mb) * 7U) / 32U),			\
 		(DT_INST_PROP(id, number_of_mb)))
 
 /*
  * RX message buffers (filters) will take up the first N message
  * buffers. The rest are available for TX use.
  */
-#define FLEXCAN_INST_RX_MB(id) (CONFIG_CAN_MCUX_FLEXCAN_MAX_FILTERS + RX_START_IDX)
+#define FLEXCAN_INST_MAX_FILTERS(id) \
+	DT_INST_PROP_OR(id, max_filters, CONFIG_CAN_MCUX_FLEXCAN_MAX_FILTERS)
+#define FLEXCAN_INST_RX_MB(id) (FLEXCAN_INST_MAX_FILTERS(id) + RX_START_IDX)
 #define FLEXCAN_INST_TX_MB(id) (FLEXCAN_INST_NUMBER_OF_MB(id) - FLEXCAN_INST_RX_MB(id))
 
+#define FLEXCAN_CLK_SOURCE(id) DT_INST_PROP(id, clk_source)
+#define FLEXCAN_CLK_SOURCE_NAME(id) CONCAT(clksrc, FLEXCAN_CLK_SOURCE(id))
+
+#define FLEXCAN_INST_CLOCKS_FROM_CLK_SOURCE(id)							  \
+	.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR_BY_NAME(id, FLEXCAN_CLK_SOURCE_NAME(id))), \
+	.clock_subsys = (clock_control_subsys_t)						  \
+		DT_INST_CLOCKS_CELL_BY_NAME(id, FLEXCAN_CLK_SOURCE_NAME(id), name),		  \
+	.clk_source = FLEXCAN_CLK_SOURCE(id)
+
+#define FLEXCAN_INST_CLOCKS_NO_CLK_SOURCE(id)					\
+	.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(id)),			\
+	.clock_subsys = (clock_control_subsys_t)DT_INST_CLOCKS_CELL(id, name),	\
+	.clk_source = 0U
+
+#define FLEXCAN_INST_CLOCKS(id)							\
+	COND_CODE_1(DT_INST_NODE_HAS_PROP(id, clk_source),			\
+		(FLEXCAN_INST_CLOCKS_FROM_CLK_SOURCE(id)),			\
+		(FLEXCAN_INST_CLOCKS_NO_CLK_SOURCE(id)))
+
+#define FLEXCAN_CHECK_CLK_SOURCE(id)								\
+	IF_ENABLED(DT_INST_NODE_HAS_PROP(id, clk_source),					\
+		(BUILD_ASSERT(DT_INST_CLOCKS_HAS_NAME(id, FLEXCAN_CLK_SOURCE_NAME(id)),		\
+			"FlexCAN instance " STRINGIFY(id) " clk-source without named clock")))
+
 #define FLEXCAN_CHECK_MAX_FILTER(id)						\
-	BUILD_ASSERT(CONFIG_CAN_MCUX_FLEXCAN_MAX_FILTERS > 0,			\
-		"Maximum number of RX filters should greater than 0");		\
 	BUILD_ASSERT(FLEXCAN_INST_NUMBER_OF_MB(id) > FLEXCAN_INST_RX_MB(id),	\
 		     "FlexCAN instance " STRINGIFY(id) " number-of-mb ("	\
 		     STRINGIFY(FLEXCAN_INST_NUMBER_OF_MB(id))			\
@@ -1499,6 +1589,7 @@ static DEVICE_API(can, mcux_flexcan_fd_driver_api) = {
 
 #define FLEXCAN_DEVICE_INIT_MCUX(id)					\
 	PINCTRL_DT_INST_DEFINE(id);					\
+	FLEXCAN_CHECK_CLK_SOURCE(id);					\
 	FLEXCAN_CHECK_MAX_FILTER(id);					\
 									\
 	static void mcux_flexcan_irq_config_##id(const struct device *dev); \
@@ -1506,10 +1597,10 @@ static DEVICE_API(can, mcux_flexcan_fd_driver_api) = {
 	static void mcux_flexcan_irq_disable_##id(void); \
 									\
 	static struct mcux_flexcan_rx_callback flexcan_rx_cbs_##id	\
-			[FLEXCAN_INST_RX_MB(id)] = {0};			\
+			[FLEXCAN_INST_RX_MB(id)];			\
 									\
 	static struct mcux_flexcan_tx_callback flexcan_tx_cbs_##id	\
-			[FLEXCAN_INST_TX_MB(id)] = {0};			\
+			[FLEXCAN_INST_TX_MB(id)];			\
 									\
 	static ATOMIC_DEFINE(flexcan_rx_allocs_##id, FLEXCAN_INST_RX_MB(id));	\
 									\
@@ -1518,13 +1609,12 @@ static DEVICE_API(can, mcux_flexcan_fd_driver_api) = {
 	static const struct mcux_flexcan_config mcux_flexcan_config_##id = { \
 		DEVICE_MMIO_NAMED_ROM_INIT(flexcan_mmio, DT_DRV_INST(id)),	\
 		.common = CAN_DT_DRIVER_CONFIG_INST_GET(id, 0, FLEXCAN_MAX_BITRATE(id)), \
-		.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(id)),	\
-		.clock_subsys = (clock_control_subsys_t)		\
-			DT_INST_CLOCKS_CELL(id, name),			\
-		.clk_source = DT_INST_PROP(id, clk_source),		\
+		FLEXCAN_INST_CLOCKS(id),				\
 		.number_of_mb = FLEXCAN_INST_NUMBER_OF_MB(id),		\
 		.rx_mb = FLEXCAN_INST_RX_MB(id),			\
 		.tx_mb = FLEXCAN_INST_TX_MB(id),			\
+		.max_filters = FLEXCAN_INST_MAX_FILTERS(id),		\
+		.timing_registers = DT_INST_ENUM_IDX(id, timing_registers),	\
 		IF_ENABLED(CONFIG_CAN_MCUX_FLEXCAN_FD, (		\
 			.flexcan_fd = DT_INST_NODE_HAS_COMPAT(id, FLEXCAN_FD_DRV_COMPAT), \
 		))							\

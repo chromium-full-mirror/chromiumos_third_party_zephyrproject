@@ -26,6 +26,7 @@ LOG_MODULE_REGISTER(net_core, CONFIG_NET_CORE_LOG_LEVEL);
 #include <zephyr/net/conn_mgr_connectivity.h>
 #include <zephyr/net/ipv4_autoconf.h>
 #include <zephyr/net/net_if.h>
+#include <zephyr/net/net_log.h>
 #include <zephyr/net/net_mgmt.h>
 #include <zephyr/net/net_pkt.h>
 #include <zephyr/net/net_core.h>
@@ -33,7 +34,7 @@ LOG_MODULE_REGISTER(net_core, CONFIG_NET_CORE_LOG_LEVEL);
 #include <zephyr/net/gptp.h>
 #include <zephyr/net/websocket.h>
 #include <zephyr/net/ethernet.h>
-#if defined(CONFIG_NET_DSA) && !defined(CONFIG_NET_DSA_DEPRECATED)
+#if defined(CONFIG_NET_DSA)
 #include <zephyr/net/dsa_core.h>
 #endif
 #include <zephyr/net/capture.h>
@@ -45,6 +46,7 @@ LOG_MODULE_REGISTER(net_core, CONFIG_NET_CORE_LOG_LEVEL);
 #include "net_private.h"
 #include "shell/net_shell.h"
 
+#include "dplpmtud_internal.h"
 #include "pmtu.h"
 
 #include "icmpv6.h"
@@ -56,7 +58,8 @@ LOG_MODULE_REGISTER(net_core, CONFIG_NET_CORE_LOG_LEVEL);
 #include "dhcpv4/dhcpv4_internal.h"
 #include "dhcpv6/dhcpv6_internal.h"
 
-#include "route.h"
+#include "route_ipv4.h"
+#include "route_ipv6.h"
 
 #include "packet_socket.h"
 #include "canbus_socket.h"
@@ -67,11 +70,13 @@ LOG_MODULE_REGISTER(net_core, CONFIG_NET_CORE_LOG_LEVEL);
 
 #include "net_stats.h"
 
+#include "../l2/ethernet/arp.h"
+
+K_DEDICATED_WORK_QUEUE_DEFINE(net, NET);
+
 #if defined(CONFIG_NET_NATIVE)
 static inline enum net_verdict process_data(struct net_pkt *pkt)
 {
-	int ret;
-
 	net_packet_socket_input(pkt, ETH_P_ALL, NET_SOCK_RAW);
 
 	/* If there is no data, then drop the packet. */
@@ -83,15 +88,17 @@ static inline enum net_verdict process_data(struct net_pkt *pkt)
 	}
 
 	if (!net_pkt_is_l2_processed(pkt)) {
-		ret = net_if_recv_data(net_pkt_iface(pkt), pkt);
-		if (ret != NET_CONTINUE) {
-			if (ret == NET_DROP) {
+		enum net_verdict verdict;
+
+		verdict = net_if_recv_data(net_pkt_iface(pkt), pkt);
+		if (verdict != NET_CONTINUE) {
+			if (verdict == NET_DROP) {
 				NET_DBG("Packet %p discarded by L2", pkt);
 				net_stats_update_processing_error(
 							net_pkt_iface(pkt));
 			}
 
-			return ret;
+			return verdict;
 		}
 	}
 
@@ -160,8 +167,8 @@ again:
 /* Things to setup after we are able to RX and TX */
 static void net_post_init(void)
 {
-#if defined(CONFIG_NET_LLDP)
-	net_lldp_init();
+#if defined(CONFIG_NET_ARP)
+	net_arp_init();
 #endif
 #if defined(CONFIG_NET_GPTP)
 	net_gptp_init();
@@ -170,10 +177,48 @@ static void net_post_init(void)
 
 static inline void copy_ll_addr(struct net_pkt *pkt)
 {
-	memcpy(net_pkt_lladdr_src(pkt), net_pkt_lladdr_if(pkt),
-	       sizeof(struct net_linkaddr));
-	memcpy(net_pkt_lladdr_dst(pkt), net_pkt_lladdr_if(pkt),
-	       sizeof(struct net_linkaddr));
+	struct net_linkaddr *lladdr_if = net_pkt_lladdr_if(pkt);
+
+	NET_ASSERT(lladdr_if != NULL);
+
+	memcpy(net_pkt_lladdr_src(pkt), lladdr_if, sizeof(struct net_linkaddr));
+	memcpy(net_pkt_lladdr_dst(pkt), lladdr_if, sizeof(struct net_linkaddr));
+}
+
+/* Fail the send here rather than have the packet dropped later in L2, which
+ * the sender would never hear about. A packet with its link address or next
+ * hop already given needs no next hop looked up.
+ */
+static bool ipv4_pkt_has_next_hop(struct net_pkt *pkt)
+{
+	struct net_if *iface = net_pkt_iface(pkt);
+	struct net_in_addr src;
+	struct net_in_addr dst;
+
+	if (net_pkt_lladdr_dst(pkt)->len != 0U ||
+	    net_pkt_ipv4_ll_resolve_addr(pkt) != NULL) {
+		return true;
+	}
+
+	/* A VLAN interface passes its packets on to the Ethernet interface
+	 * it is attached to, through here again and with the VLAN tag set.
+	 * ARP resolves them on the VLAN interface, so look there.
+	 */
+	if (IS_ENABLED(CONFIG_NET_VLAN) &&
+	    net_pkt_vlan_tag(pkt) != NET_VLAN_TAG_UNSPEC &&
+	    net_if_l2(iface) == &NET_L2_GET_NAME(ETHERNET)) {
+		iface = net_eth_get_vlan_iface(iface, net_pkt_vlan_tag(pkt));
+	}
+
+	net_ipv4_addr_copy_raw(src.s4_addr, NET_IPV4_HDR(pkt)->src);
+	net_ipv4_addr_copy_raw(dst.s4_addr, NET_IPV4_HDR(pkt)->dst);
+
+	if (!net_ipv4_has_next_hop(iface, &src, &dst)) {
+		NET_DBG("DROP: no next hop for %s", net_sprint_ipv4_addr(&dst));
+		return false;
+	}
+
+	return true;
 }
 
 /* Check if the IPv{4|6} addresses are proper. As this can be expensive,
@@ -272,6 +317,11 @@ static inline int check_ip(struct net_pkt *pkt)
 		}
 
 		if (!IS_ENABLED(CONFIG_NET_IP_ADDR_CHECK)) {
+			if (!ipv4_pkt_has_next_hop(pkt)) {
+				ret = -ENETUNREACH;
+				goto drop;
+			}
+
 			return 0;
 		}
 
@@ -322,6 +372,11 @@ static inline int check_ip(struct net_pkt *pkt)
 			ret = -EADDRNOTAVAIL;
 			goto drop;
 		}
+
+		if (!ipv4_pkt_has_next_hop(pkt)) {
+			ret = -ENETUNREACH;
+			goto drop;
+		}
 	}
 
 	return ret;
@@ -350,9 +405,8 @@ static inline bool process_multicast(struct net_pkt *pkt)
 
 #if defined(CONFIG_NET_IPV4)
 	if (family == NET_AF_INET) {
-		const struct net_in_addr *dst = (const struct net_in_addr *)&NET_IPV4_HDR(pkt)->dst;
-
-		return net_ipv4_is_addr_mcast(dst) && net_context_get_ipv4_mcast_loop(ctx);
+		return net_ipv4_is_addr_mcast_raw(NET_IPV4_HDR(pkt)->dst) &&
+		       net_context_get_ipv4_mcast_loop(ctx);
 	}
 #endif
 #if defined(CONFIG_NET_IPV6)
@@ -365,9 +419,55 @@ static inline bool process_multicast(struct net_pkt *pkt)
 }
 #endif
 
+static void net_queue_rx(struct net_if *iface, struct net_pkt *pkt);
+
+static void gso_queue_rx(struct net_pkt *seg, void *user_data)
+{
+	ARG_UNUSED(user_data);
+
+	net_queue_rx(net_pkt_iface(seg), seg);
+}
+
+#if defined(CONFIG_NET_IPV4) || defined(CONFIG_NET_IPV6)
+/* Deliver a local copy of a multicast packet to our own listeners */
+static void mcast_loop_deliver(struct net_pkt *clone, void *user_data)
+{
+	struct net_pkt *pkt = user_data;
+
+	net_pkt_set_iface(clone, net_pkt_iface(pkt));
+	/* The clone has no L2 header yet, so mark it as already
+	 * processed. Otherwise the receive path passes it to the
+	 * L2, which reads the network header as a link layer one
+	 * and drops the packet.
+	 */
+	net_pkt_set_loopback(clone, true);
+	net_pkt_set_l2_processed(clone, true);
+	if (net_recv_data(net_pkt_iface(clone), clone) < 0) {
+		if (IS_ENABLED(CONFIG_NET_STATISTICS)) {
+			switch (net_pkt_family(pkt)) {
+#if defined(CONFIG_NET_IPV4)
+			case NET_AF_INET:
+				net_stats_update_ipv4_sent(net_pkt_iface(pkt));
+				break;
+#endif
+#if defined(CONFIG_NET_IPV6)
+			case NET_AF_INET6:
+				net_stats_update_ipv6_sent(net_pkt_iface(pkt));
+				break;
+#endif
+			}
+		}
+		net_pkt_unref(clone);
+	}
+}
+#endif
+
 int net_try_send_data(struct net_pkt *pkt, k_timeout_t timeout)
 {
+	enum net_verdict verdict;
 	struct net_if *iface;
+	bool is_block = false;
+	bool block_looped = false;
 	int family;
 	int status;
 	int ret;
@@ -413,36 +513,34 @@ int net_try_send_data(struct net_pkt *pkt, k_timeout_t timeout)
 		NET_DBG("Loopback pkt %p back to us", pkt);
 		net_pkt_set_loopback(pkt, true);
 		net_pkt_set_l2_processed(pkt, true);
-		processing_data(pkt);
-		ret = 0;
+
+		/* A receiver never sees a block */
+		if (net_pkt_gso_type(pkt) != NET_GSO_NONE) {
+			ret = net_gso_segment(pkt, false, timeout, gso_queue_rx, NULL);
+		} else {
+			net_queue_rx(net_pkt_iface(pkt), pkt);
+			ret = 0;
+		}
+
 		goto err;
 	}
 
 #if defined(CONFIG_NET_IPV4) || defined(CONFIG_NET_IPV6)
 	if (process_multicast(pkt)) {
-		struct net_pkt *clone = net_pkt_clone(pkt, K_NO_WAIT);
+		if (net_pkt_gso_type(pkt) != NET_GSO_NONE) {
+			block_looped = true;
 
-		if (clone != NULL) {
-			net_pkt_set_iface(clone, net_pkt_iface(pkt));
-			if (net_recv_data(net_pkt_iface(clone), clone) < 0) {
-				if (IS_ENABLED(CONFIG_NET_STATISTICS)) {
-					switch (net_pkt_family(pkt)) {
-#if defined(CONFIG_NET_IPV4)
-					case NET_AF_INET:
-						net_stats_update_ipv4_sent(net_pkt_iface(pkt));
-						break;
-#endif
-#if defined(CONFIG_NET_IPV6)
-					case NET_AF_INET6:
-						net_stats_update_ipv6_sent(net_pkt_iface(pkt));
-						break;
-#endif
-					}
-				}
-				net_pkt_unref(clone);
+			if (net_gso_segment(pkt, true, K_NO_WAIT, mcast_loop_deliver, pkt) < 0) {
+				NET_DBG("Failed to segment multicast packet");
 			}
 		} else {
-			NET_DBG("Failed to clone multicast packet");
+			struct net_pkt *clone = net_pkt_clone(pkt, K_NO_WAIT);
+
+			if (clone != NULL) {
+				mcast_loop_deliver(clone, pkt);
+			} else {
+				NET_DBG("Failed to clone multicast packet");
+			}
 		}
 	}
 #endif
@@ -454,14 +552,32 @@ int net_try_send_data(struct net_pkt *pkt, k_timeout_t timeout)
 	if (IS_ENABLED(CONFIG_NET_STATISTICS)) {
 		iface = net_pkt_iface(pkt);
 		family = net_pkt_family(pkt);
+
+		/* net_if_try_send_data() counts the datagrams of a block as
+		 * they are queued.
+		 */
+		is_block = net_pkt_gso_type(pkt) != NET_GSO_NONE;
 	}
 
-	if (net_if_try_send_data(net_pkt_iface(pkt), pkt, timeout) == NET_DROP) {
-		ret = -EIO;
+	ret = -EIO;
+	verdict = net_if_try_send_data_err(net_pkt_iface(pkt), pkt, timeout, &ret);
+	if (verdict == NET_DROP) {
+		/* -ENOBUFS makes the socket layer send the block again, and
+		 * our own listeners would get it twice.
+		 */
+		if (block_looped && ret == -ENOBUFS) {
+			ret = -ENOMEM;
+		}
+
 		goto err;
 	}
 
-	if (IS_ENABLED(CONFIG_NET_STATISTICS)) {
+	/* NET_CONTINUE means the packet was fragmented or is waiting for
+	 * neighbor discovery. Each fragment, or the packet itself once the
+	 * neighbor is known, comes back through this function and is counted
+	 * then.
+	 */
+	if (IS_ENABLED(CONFIG_NET_STATISTICS) && verdict == NET_OK && !is_block) {
 		switch (family) {
 		case NET_AF_INET:
 			net_stats_update_ipv4_sent(iface);
@@ -482,14 +598,17 @@ err:
 
 static void net_rx(struct net_if *iface, struct net_pkt *pkt)
 {
-	size_t pkt_len;
+	/* Only walk the fragment chain to get the packet length if
+	 * someone is going to use it.
+	 */
+	if (IS_ENABLED(CONFIG_NET_STATISTICS) ||
+	    CONFIG_NET_CORE_LOG_LEVEL >= LOG_LEVEL_DBG) {
+		size_t pkt_len = net_pkt_get_len(pkt);
 
-	pkt_len = net_pkt_get_len(pkt);
+		NET_DBG("Received pkt %p len %zu", pkt, pkt_len);
 
-	NET_DBG("Received pkt %p len %zu", pkt, pkt_len);
-
-	net_stats_update_bytes_recv(iface, pkt_len);
-	conn_mgr_if_used(iface);
+		net_stats_update_bytes_recv(iface, pkt_len);
+	}
 
 	if (IS_ENABLED(CONFIG_NET_LOOPBACK)) {
 #ifdef CONFIG_NET_L2_DUMMY
@@ -517,7 +636,7 @@ void net_process_rx_packet(struct net_pkt *pkt)
 
 static void net_queue_rx(struct net_if *iface, struct net_pkt *pkt)
 {
-	size_t len = net_pkt_get_len(pkt);
+	size_t len = IS_ENABLED(CONFIG_NET_STATISTICS) ? net_pkt_get_len(pkt) : 0;
 	uint8_t prio = net_pkt_priority(pkt);
 	uint8_t tc = net_rx_priority2tc(prio);
 
@@ -547,12 +666,16 @@ drop:
 int net_recv_data(struct net_if *iface, struct net_pkt *pkt)
 {
 	int ret;
-#if defined(CONFIG_NET_DSA) && !defined(CONFIG_NET_DSA_DEPRECATED)
-	struct ethernet_context *eth_ctx = net_if_l2_data(iface);
+#if defined(CONFIG_NET_DSA)
+	if (net_if_l2(iface) == &NET_L2_GET_NAME(ETHERNET)) {
+		struct ethernet_context *eth_ctx = net_if_l2_data(iface);
 
-	/* DSA driver handles first to untag and to redirect to user interface. */
-	if (eth_ctx != NULL && (eth_ctx->dsa_port == DSA_CONDUIT_PORT)) {
-		iface = dsa_recv(iface, pkt);
+		NET_ASSERT(eth_ctx != NULL);
+
+		/* DSA driver handles first to untag and to redirect to user interface. */
+		if (eth_ctx->dsa_port == DSA_CONDUIT_PORT) {
+			iface = dsa_recv(iface, pkt);
+		}
 	}
 #endif
 
@@ -579,7 +702,7 @@ int net_recv_data(struct net_if *iface, struct net_pkt *pkt)
 	NET_DBG("prio %d iface %p pkt %p len %zu", net_pkt_priority(pkt),
 		iface, pkt, net_pkt_get_len(pkt));
 
-	if (IS_ENABLED(CONFIG_NET_ROUTING)) {
+	if (IS_ENABLED(CONFIG_NET_PKT_ORIG_IFACE)) {
 		net_pkt_set_orig_iface(pkt, iface);
 	}
 
@@ -606,12 +729,11 @@ err:
 static inline void l3_init(void)
 {
 	net_pmtu_init();
+	net_dplpmtud_init();
 	net_icmpv4_init();
 	net_icmpv6_init();
 	net_ipv4_init();
 	net_ipv6_init();
-
-	net_ipv4_autoconf_init();
 
 	if (IS_ENABLED(CONFIG_NET_UDP) ||
 	    IS_ENABLED(CONFIG_NET_TCP) ||
@@ -622,7 +744,8 @@ static inline void l3_init(void)
 
 	net_tcp_init();
 
-	net_route_init();
+	net_route_ipv4_init();
+	net_route_ipv6_init();
 
 	NET_DBG("Network L3 init done");
 }
@@ -654,32 +777,28 @@ static void init_rx_queues(void)
 	 */
 	net_if_init();
 
-	/* This will take the interface up and start everything. */
-	net_if_post_init();
-
-	/* Things to init after network interface is working */
+	/* Things to init after network interface is initialized */
 	net_post_init();
 }
 
-static inline int services_init(void)
+static inline void services_init(void)
 {
 	int status;
 
 	socket_service_init();
 
 	status = net_dhcpv4_init();
-	if (status) {
-		return status;
+	if (status != 0) {
+		return;
 	}
 
 	status = net_dhcpv6_init();
 	if (status != 0) {
-		return status;
+		return;
 	}
 
 	net_dhcpv4_server_init();
 
-	dns_dispatcher_init();
 	dns_init_resolver();
 	mdns_init_responder();
 
@@ -687,9 +806,9 @@ static inline int services_init(void)
 
 	net_coap_init();
 
-	net_shell_init();
+	net_quic_init();
 
-	return status;
+	net_shell_init();
 }
 
 static int net_init(void)
@@ -700,15 +819,18 @@ static int net_init(void)
 
 	net_pkt_init();
 
-	net_context_init();
-
 	l3_init();
 
 	net_mgmt_event_init();
 
 	init_rx_queues();
 
-	return services_init();
+	services_init();
+
+	/* This will take all interfaces up, that have autostart enabled. */
+	net_if_post_init();
+
+	return 0;
 }
 
 SYS_INIT(net_init, POST_KERNEL, CONFIG_NET_INIT_PRIO);

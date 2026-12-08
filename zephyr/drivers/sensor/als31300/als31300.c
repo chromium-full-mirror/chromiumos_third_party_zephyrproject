@@ -73,18 +73,13 @@ void als31300_parse_registers(const uint8_t *buf, struct als31300_readings *read
  * @brief Convert raw magnetic field value to microgauss
  * This function converts the 12-bit signed raw magnetic field value to
  * microgauss units
- * Formula: microgauss = (raw_value * 500 * 1000000) / 4096
+ * Based on datasheet formula: gauss = raw_value / sensitivity
  * @param raw_value Signed 12-bit magnetic field value
  * @return Magnetic field in microgauss
  */
 int32_t als31300_convert_to_gauss(int16_t raw_value)
 {
-	/* Convert to microgauss
-	 * For 500G full scale: (raw_value * 500 * 1000000) / 4096
-	 * This gives us the fractional part in microgauss
-	 */
-	return ((int64_t)raw_value * ALS31300_FULL_SCALE_RANGE_GAUSS * 1000000) /
-	       ALS31300_12BIT_RESOLUTION;
+	return ((int64_t)raw_value * 1000000) / ALS31300_SENSITIVITY_LSB_PER_GAUSS;
 }
 
 /**
@@ -198,7 +193,8 @@ static DEVICE_API(sensor, als31300_api) = {
 static int als31300_configure_device(const struct device *dev)
 {
 	const struct als31300_config *cfg = dev->config;
-	uint32_t reg27_value = 0x00000000; /* All bits to 0 = Active Mode */
+	/* All bits to 0 = Active Mode */
+	uint8_t reg27_value[5] = {ALS31300_REG_VOLATILE_27, 0x00, 0x00, 0x00, 0x00};
 	int ret;
 
 	LOG_INF("Configuring ALS31300 to Active Mode...");
@@ -209,8 +205,7 @@ static int als31300_configure_device(const struct device *dev)
 	 * Bits [6:4] = 0 → Low-power count = 0.5ms (doesn't matter in Active Mode)
 	 * Bits [31:7] = 0 → Reserved (should be 0)
 	 */
-	ret = i2c_burst_write_dt(&cfg->i2c, ALS31300_REG_VOLATILE_27, (uint8_t *)&reg27_value,
-				 sizeof(reg27_value));
+	ret = i2c_write_dt(&cfg->i2c, reg27_value, sizeof(reg27_value));
 	if (ret < 0) {
 		LOG_ERR("Failed to write to register 0x27: %d", ret);
 		return ret;
@@ -228,7 +223,7 @@ static int als31300_init(const struct device *dev)
 	int ret;
 
 	if (!i2c_is_ready_dt(&cfg->i2c)) {
-		LOG_ERR("I2C device not ready");
+		LOG_ERR_DEVICE_NOT_READY(cfg->i2c.bus);
 		return -ENODEV;
 	}
 
@@ -258,18 +253,20 @@ static int als31300_init(const struct device *dev)
 }
 
 #define ALS31300_INIT(inst)                                                                        \
-	RTIO_DEFINE(als31300_rtio_ctx_##inst, 16, 16);                                             \
-	I2C_DT_IODEV_DEFINE(als31300_bus_##inst, DT_DRV_INST(inst));                               \
+	IF_ENABLED(CONFIG_SENSOR_ASYNC_API,                                                        \
+		   (RTIO_DEFINE(als31300_rtio_ctx_##inst, 16, 16);                                 \
+		    I2C_DT_IODEV_DEFINE(als31300_bus_##inst, DT_DRV_INST(inst));))                 \
                                                                                                    \
 	static struct als31300_data als31300_data_##inst;                                          \
                                                                                                    \
 	static const struct als31300_config als31300_config_##inst = {                             \
 		.i2c = I2C_DT_SPEC_INST_GET(inst),                                                 \
-		.bus =                                                                             \
-			{                                                                          \
-				.ctx = &als31300_rtio_ctx_##inst,                                  \
-				.iodev = &als31300_bus_##inst,                                     \
-			},                                                                         \
+		IF_ENABLED(CONFIG_SENSOR_ASYNC_API,                                                \
+			   (.bus =                                                                 \
+				    {                                                              \
+					    .ctx = &als31300_rtio_ctx_##inst,                      \
+					    .iodev = &als31300_bus_##inst,                         \
+				    },))                                                           \
 	};                                                                                         \
                                                                                                    \
 	SENSOR_DEVICE_DT_INST_DEFINE(inst, als31300_init, NULL, &als31300_data_##inst,             \

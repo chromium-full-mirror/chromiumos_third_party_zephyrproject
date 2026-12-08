@@ -7,7 +7,8 @@
 #include <zephyr/device.h>
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/pcie/pcie.h>
-#include <zephyr/drivers/ethernet/eth_intel_plat.h>
+
+#include "eth_intel_plat.h"
 
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(intel_eth_plat, CONFIG_ETHERNET_LOG_LEVEL);
@@ -34,6 +35,8 @@ struct intel_eth_plat_data {
 
 uint32_t eth_intel_get_pcie_bdf(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct intel_eth_plat_cfg *cfg = dev->config;
 
 	return cfg->pcie->bdf;
@@ -62,6 +65,8 @@ static int eth_intel_validate_sku(const struct device *dev)
 
 static int intel_eth_plat_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct intel_eth_plat_cfg *cfg = dev->config;
 	struct pcie_bar mbar;
 	int ret;

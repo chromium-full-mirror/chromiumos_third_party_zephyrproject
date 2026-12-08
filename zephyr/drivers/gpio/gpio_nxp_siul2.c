@@ -1,5 +1,5 @@
 /*
- * Copyright 2022-2024, 2025 NXP
+ * Copyright 2022-2024, 2025-2026 NXP
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -20,6 +20,7 @@ LOG_MODULE_REGISTER(nxp_siul2_gpio, CONFIG_GPIO_LOG_LEVEL);
 #endif
 #ifdef CONFIG_NXP_S32_WKPU
 #include <zephyr/drivers/interrupt_controller/intc_wkpu_nxp_s32.h>
+#include "nxp_s32_wkpu_shared.h"
 #endif
 
 /* SIUL2 Multiplexed Signal Configuration Register (offset from port base) */
@@ -340,12 +341,14 @@ static int nxp_siul2_gpio_config_wkpu(const struct device *dev,
 		if (nxp_siul2_gpio_wkpu_get_trigger(&wkpu_trigger, trig)) {
 			return -ENOTSUP;
 		}
-		if (wkpu_nxp_s32_set_callback(irq_cfg->ctrl, irq_line, pin,
-					      nxp_siul2_gpio_isr, (void *)dev)) {
-			LOG_ERR("pin %d is already in use", pin);
-			return -EBUSY;
+		int ret = wkpu_nxp_s32_configure_interrupt(irq_cfg->ctrl, irq_line, pin,
+							  wkpu_trigger, nxp_siul2_gpio_isr,
+							  (void *)dev);
+
+		if (ret != 0) {
+			LOG_ERR("Failed to configure WKPU interrupt for pin %d: %d", pin, ret);
+			return ret;
 		}
-		wkpu_nxp_s32_enable_interrupt(irq_cfg->ctrl, irq_line, wkpu_trigger);
 	}
 
 	return 0;
@@ -481,31 +484,6 @@ static DEVICE_API(gpio, gpio_nxp_siul2_driver_api) = {
 #endif
 };
 
-/* Calculate the port pin mask based on ngpios and gpio-reserved-ranges node
- * properties. Multiple reserved ranges are not supported.
- *
- * For example, for the following gpio node definition:
- *
- *	gpioo: gpio@40521716 {
- *              ...
- *		ngpios = <14>;
- *		gpio-reserved-ranges = <0 10>;
- *	};
- *
- * the generated mask will be will be 0x3C00.
- */
-#define GPIO_NXP_SIUL2_RESERVED_PIN_MASK(n)					\
-	(GENMASK(DT_INST_PROP_BY_IDX(n, gpio_reserved_ranges, 0) +		\
-			DT_INST_PROP_BY_IDX(n, gpio_reserved_ranges, 1) - 1,	\
-		 DT_INST_PROP_BY_IDX(n, gpio_reserved_ranges, 0)		\
-	))
-
-#define GPIO_NXP_SIUL2_PORT_PIN_MASK(n)						\
-	COND_CODE_1(DT_INST_NODE_HAS_PROP(n, gpio_reserved_ranges),		\
-		(GPIO_PORT_PIN_MASK_FROM_DT_INST(n)				\
-			& ~(GPIO_NXP_SIUL2_RESERVED_PIN_MASK(n))),		\
-		(GPIO_PORT_PIN_MASK_FROM_DT_INST(n)))
-
 #ifdef CONFIG_NXP_SIUL2_EIRQ
 #define GPIO_NXP_SIUL2_EIRQ_NODE(n)						\
 	DT_INST_PHANDLE(n, interrupt_parent)
@@ -577,9 +555,7 @@ static DEVICE_API(gpio, gpio_nxp_siul2_driver_api) = {
 	GPIO_NXP_SIUL2_SET_EIRQ_INFO(n)						\
 	GPIO_NXP_SIUL2_SET_WKPU_INFO(n)						\
 	static const struct gpio_nxp_siul2_config gpio_nxp_siul2_config_##n = {	\
-		.common = {							\
-			.port_pin_mask = GPIO_NXP_SIUL2_PORT_PIN_MASK(n),	\
-		},								\
+		.common = GPIO_COMMON_CONFIG_FROM_DT_INST(n),			\
 		.gpio_base = DT_INST_REG_ADDR_BY_NAME(n, pgpdo),		\
 		.port_base = DT_INST_REG_ADDR_BY_NAME(n, mscr),			\
 		GPIO_NXP_SIUL2_GET_EIRQ_INFO(n)					\

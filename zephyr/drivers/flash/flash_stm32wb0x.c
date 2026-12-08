@@ -415,9 +415,9 @@ const struct flash_parameters *flash_wb0x_get_parameters(
 /* Gives the total logical device size in bytes and return 0. */
 static int flash_wb0x_get_size(const struct device *dev, uint64_t *size)
 {
-	ARG_UNUSED(dev);
+	struct flash_wb0x_data *data = dev->data;
 
-	*size = (uint64_t)LL_GetFlashSize() * 1024U;
+	*size = (uint64_t)data->flash_size;
 
 	return 0;
 }
@@ -470,5 +470,5 @@ int stm32wb0x_flash_init(const struct device *dev)
 static struct flash_wb0x_data wb0x_flash_drv_data;
 
 DEVICE_DT_INST_DEFINE(0, stm32wb0x_flash_init, NULL,
-		    &wb0x_flash_drv_data, NULL, POST_KERNEL,
+		    &wb0x_flash_drv_data, NULL, PRE_KERNEL_1,
 		    CONFIG_FLASH_INIT_PRIORITY, &flash_wb0x_api);

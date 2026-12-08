@@ -12,9 +12,10 @@
 #include <zephyr/init.h>
 #include <soc.h>
 #include <zephyr/arch/cpu.h>
-#include <stm32_ll_system.h>
 #include <stm32_ll_bus.h>
+#include <stm32_ll_dbgmcu.h>
 #include <stm32_ll_pwr.h>
+#include <stm32_ll_system.h>
 
 /**
  * @brief Perform SoC configuration at boot.
@@ -69,7 +70,11 @@ static int st_stm32_common_config(void)
 
 #if defined(CONFIG_STM32_ENABLE_DEBUG_SLEEP_STOP)
 
-#if defined(CONFIG_SOC_SERIES_STM32F1X) || defined(CONFIG_SOC_SERIES_STM32L1X)
+#if defined(CONFIG_SOC_SERIES_STM32C5X) || \
+	defined(CONFIG_SOC_SERIES_STM32F1X) || \
+	defined(CONFIG_SOC_SERIES_STM32F4X) || \
+	defined(CONFIG_SOC_SERIES_STM32H7PX) || \
+	defined(CONFIG_SOC_SERIES_STM32L1X)
 	LL_DBGMCU_EnableDBGSleepMode();
 	LL_DBGMCU_EnableDBGStopMode();
 	LL_DBGMCU_EnableDBGStandbyMode();
@@ -85,6 +90,9 @@ static int st_stm32_common_config(void)
 	LL_DBGMCU_EnableDBGStandbyMode();
 #elif defined(CONFIG_SOC_SERIES_STM32MP13X)
 	LL_DBGMCU_EnableDebugInLowPowerMode();
+#elif defined(CONFIG_SOC_SERIES_STM32U5X)
+	LL_DBGMCU_EnableDBGStopMode();
+	LL_DBGMCU_EnableDBGStandbyMode();
 #else /* all other parts */
 	LL_DBGMCU_EnableDBGStopMode();
 #endif
@@ -92,7 +100,11 @@ static int st_stm32_common_config(void)
 #else
 
 /* keeping in mind that debugging draws a lot of power we explicitly disable when not needed */
-#if defined(CONFIG_SOC_SERIES_STM32F1X) || defined(CONFIG_SOC_SERIES_STM32L1X)
+#if defined(CONFIG_SOC_SERIES_STM32C5X) || \
+	defined(CONFIG_SOC_SERIES_STM32F1X) || \
+	defined(CONFIG_SOC_SERIES_STM32F4X) || \
+	defined(CONFIG_SOC_SERIES_STM32H7PX) || \
+	defined(CONFIG_SOC_SERIES_STM32L1X)
 	LL_DBGMCU_DisableDBGSleepMode();
 	LL_DBGMCU_DisableDBGStopMode();
 	LL_DBGMCU_DisableDBGStandbyMode();
@@ -108,6 +120,9 @@ static int st_stm32_common_config(void)
 	LL_DBGMCU_DisableDBGStandbyMode();
 #elif defined(CONFIG_SOC_SERIES_STM32MP13X)
 	LL_DBGMCU_DisableDebugInLowPowerMode();
+#elif defined(CONFIG_SOC_SERIES_STM32U5X)
+	LL_DBGMCU_DisableDBGStopMode();
+	LL_DBGMCU_DisableDBGStandbyMode();
 #else /* all other parts */
 	LL_DBGMCU_DisableDBGStopMode();
 #endif

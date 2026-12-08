@@ -12,6 +12,8 @@
  ******************************************************************************/
 
 #define WM8904_REG_RESET                    (0x00)
+#define WM8904_REG_MIC_BIAS_CONTROL_0       (0x06)
+#define WM8904_REG_MIC_BIAS_CONTROL_1       (0x07)
 #define WM8904_REG_ANALOG_ADC_0             (0x0A)
 #define WM8904_REG_POWER_MGMT_0             (0x0C)
 #define WM8904_REG_POWER_MGMT_2             (0x0E)
@@ -48,11 +50,19 @@
 #define WM8904_REG_ANALOG_OUT2_RIGHT        (0x3C)
 #define WM8904_REG_GPIO_CONTROL_4           (0x7C)
 /* FLL control register */
-#define WM8904_REG_FLL_CONTROL_1 (0x74)
-#define WM8904_REG_FLL_CONTROL_2 (0x75)
-#define WM8904_REG_FLL_CONTROL_3 (0x76)
-#define WM8904_REG_FLL_CONTROL_4 (0x77)
-#define WM8904_REG_FLL_CONTROL_5 (0x78)
+#define WM8904_REG_FLL_CONTROL_1            (0x74)
+#define WM8904_REG_FLL_CONTROL_2            (0x75)
+#define WM8904_REG_FLL_CONTROL_3            (0x76)
+#define WM8904_REG_FLL_CONTROL_4            (0x77)
+#define WM8904_REG_FLL_CONTROL_5            (0x78)
+/* EQ register */
+#define WM8904_REG_EQ_ENA                   (0x86)
+#define WM8904_REG_EQ_B1_GAIN               (0x87)
+#define WM8904_REG_EQ_B2_GAIN               (0x88)
+#define WM8904_REG_EQ_B3_GAIN               (0x89)
+#define WM8904_REG_EQ_B4_GAIN               (0x8A)
+#define WM8904_REG_EQ_B5_GAIN               (0x8B)
+
 /* GPIO control register */
 #define WM8904_REG_GPIO_CONTROL_1 (0x79)
 #define WM8904_REG_GPIO_CONTROL_2 (0x7A)
@@ -65,9 +75,6 @@
 #define WM8904_OUTPUT_VOLUME_MIN (0b000000)
 #define WM8904_OUTPUT_VOLUME_MAX (0b111111)
 #define WM8904_OUTPUT_VOLUME_DEFAULT (0b101101)
-#define WM8904_INPUT_VOLUME_MIN (0b00000)
-#define WM8904_INPUT_VOLUME_MAX (0b11111)
-#define WM8904_INPUT_VOLUME_DEFAULT (0b00101)
 
 /**
  * WM8904_ANALOG_OUT1_LEFT, WM8904_ANALOG_OUT1_RIGHT (headphone outs),
@@ -89,10 +96,35 @@
  * [7]   - MUTE: Input mute
  * [4:0] - VOL: 5 bit volume value
  */
-#define WM8904_REGVAL_IN_VOL(mute, vol) \
-	((mute & 0b1) << 7 | (vol & 0b00011111))
-#define WM8904_REGMASK_IN_MUTE		0b10000000
-#define WM8904_REGMASK_IN_VOLUME	0b00011111
+#define WM8904_REGVAL_IN_PGA_VOL(mute, vol) ((mute & 0b1) << 7 | (vol & 0b00011111))
+#define WM8904_REGMASK_IN_PGA_MUTE          0b10000000
+#define WM8904_REGMASK_IN_PGA_VOLUME        0b00011111
+
+/**
+ * WM8904_ADC_DIGITAL_VOLUME_LEFT, WM8904_ADC_DIGITAL_VOLUME_RIGHT
+ * [8]   - VU: Volume update, works for entire channel pair
+ * [7:0] - VOL: 8-bit volume value
+ */
+#define WM8904_REGVAL_IN_VOL(vu, vol) (((vu & 0b1) << 8) | (vol & 0b011111111))
+#define WM8904_REGMASK_IN_VU          0b100000000
+#define WM8904_REGMASK_IN_VOL         0b011111111
+
+/**
+ * WM8904_REG_MIC_BIAS_CONTROL_0:
+ * [0] - MICBIAS_ENA: Microphone bias enable
+ */
+#define WM8904_REGMASK_MICBIAS_ENA	0x0001
+
+/**
+ * WM8904_REG_MIC_BIAS_CONTROL_1:
+ * [2:0] - MICBIAS_SEL: Microphone bias voltage select
+ *         000 - 9/10 AVDD
+ *         001 - 10/9 AVDD
+ *         010 - 7/6 AVDD
+ *         011 - 4/3 AVDD
+ *         1xx - 3/2 AVDD
+ */
+#define WM8904_REGMASK_MICBIAS_SEL	0x0007
 
 /**
  * WM8904_ANALOG_LEFT_IN_1, WM8904_ANALOG_RIGHT_IN_1:
@@ -113,6 +145,15 @@
 #define WM8904_MAP_HEADPHONE_LINEOUT_MAX_VOLUME 0x3FU
 #define WM8904_DAC_MAX_VOLUME                   0xC0U
 
+/* EQ Bands in Hz */
+#define WM8904_EQ_BAND_1   100U
+#define WM8904_EQ_BAND_2   300U
+#define WM8904_EQ_BAND_3   875U
+#define WM8904_EQ_BAND_4   2400U
+#define WM8904_EQ_BAND_5   6900U
+/* EQ MAX/MIN Gain in dB */
+#define WM8904_EQ_MAX_GAIN 12
+#define WM8904_EQ_MIN_GAIN -12
 
 /*! @brief The audio data transfer protocol. */
 typedef enum _wm8904_protocol {

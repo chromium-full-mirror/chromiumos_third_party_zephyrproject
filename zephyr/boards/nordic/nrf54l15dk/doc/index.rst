@@ -9,22 +9,7 @@ Overview
    SoC Datasheet), see the `nRF54L15 documentation`_ page.
 
 The nRF54L15 Development Kit hardware provides support for the Nordic Semiconductor
-nRF54L15 Arm Cortex-M33 CPU and the following devices:
-
-* :abbr:`SAADC (Successive Approximation Analog to Digital Converter)`
-* CLOCK
-* RRAM
-* :abbr:`GPIO (General Purpose Input Output)`
-* :abbr:`TWIM (I2C-compatible two-wire interface master with EasyDMA)`
-* MEMCONF
-* :abbr:`MPU (Memory Protection Unit)`
-* :abbr:`NVIC (Nested Vectored Interrupt Controller)`
-* :abbr:`PWM (Pulse Width Modulation)`
-* :abbr:`GRTC (Global real-time counter)`
-* Segger RTT (RTT Console)
-* :abbr:`SPI (Serial Peripheral Interface)`
-* :abbr:`UARTE (Universal asynchronous receiver-transmitter)`
-* :abbr:`WDT (Watchdog Timer)`
+nRF54L15 Arm Cortex-M33 CPU.
 
 Hardware
 ********
@@ -59,7 +44,7 @@ Enter the following command to compile ``hello_world`` for the FLPR core:
 
 .. code-block:: console
 
-   west build -p -b nrf54l15dk/nrf54l15/cpuflpr --sysbuild
+   west build -p -b nrf54l15dk/nrf54l15/cpuflpr samples/hello_world --sysbuild
 
 
 Flashing
@@ -93,7 +78,7 @@ found in :ref:`nordic_segger_flashing`.
 
 To build and program the sample to the nRF54L15 DK, complete the following steps:
 
-First, connect the nRF54L15 DK to you computer using the IMCU USB port on the DK.
+First, connect the nRF54L15 DK to your computer using the IMCU USB port on the DK.
 Next, build the sample by running the following command:
 
 .. zephyr-app-commands::
@@ -101,10 +86,10 @@ Next, build the sample by running the following command:
    :board: nrf54l15dk/nrf54l15/cpuapp
    :goals: build flash
 
-Testing the LEDs and buttons in the nRF54L15 DK
-************************************************
+Testing the LEDs and buttons on the nRF54L15 DK
+***********************************************
 
-Test the nRF54L15 DK with a :zephyr:code-sample:`blinky` sample.
+Test the nRF54L15 DK with :zephyr:code-sample:`blinky` or :zephyr:code-sample:`button` samples.
 
 
 .. _nrf54l15dk_nrf54l05:

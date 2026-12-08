@@ -905,8 +905,28 @@ static int json_append_bytes_base64(const char *bytes, size_t len, void *data)
 			/* No space available for base64 data */
 			return -ENOMEM;
 		}
+
+		/* Change base64 data to URL-safe BASE64 data without padding */
+		int padding_removed = 0;
+
+		for (int i = 0; i < temp_length; i++) {
+			switch (CPKT_BUF_W_PTR(out->out_cpkt)[i]) {
+			case '+':
+				CPKT_BUF_W_PTR(out->out_cpkt)[i] = '-';
+				break;
+			case '/':
+				CPKT_BUF_W_PTR(out->out_cpkt)[i] = '_';
+				break;
+			case '=':
+				CPKT_BUF_W_PTR(out->out_cpkt)[i] = 0;
+				padding_removed++;
+				break;
+			default:
+				break;
+			}
+		}
 		/* Update Data offset */
-		out->out_cpkt->offset += temp_length;
+		out->out_cpkt->offset += (temp_length - padding_removed);
 	} else {
 		if (buf_append(CPKT_BUF_WRITE(fd->out->out_cpkt), bytes, len) < 0) {
 			return -ENOMEM;
@@ -1533,6 +1553,13 @@ int do_write_op_senml_json(struct lwm2m_message *msg)
 		}
 
 		msg->path = resource_path;
+
+		/* The record path comes from the payload, check it before any write */
+		ret = lwm2m_check_path_access(msg);
+		if (ret < 0) {
+			goto end_of_operation;
+		}
+
 		ret = lwm2m_senml_write_operation(msg, &fd);
 
 		/*

@@ -55,6 +55,8 @@ struct wdt_cc13xx_cc26xx_cfg {
 static int wdt_cc13xx_cc26xx_install_timeout(const struct device *dev,
 				      const struct wdt_timeout_cfg *cfg)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_cc13xx_cc26xx_data *data = dev->data;
 
 	/* window watchdog not supported */
@@ -78,6 +80,8 @@ static int wdt_cc13xx_cc26xx_install_timeout(const struct device *dev,
 
 static int wdt_cc13xx_cc26xx_setup(const struct device *dev, uint8_t options)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_cc13xx_cc26xx_cfg *config = dev->config;
 	struct wdt_cc13xx_cc26xx_data *data = dev->data;
 
@@ -141,6 +145,8 @@ static int wdt_cc13xx_cc26xx_setup(const struct device *dev, uint8_t options)
 
 static int wdt_cc13xx_cc26xx_disable(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_cc13xx_cc26xx_data *data = dev->data;
 
 	if (!WatchdogRunning()) {
@@ -151,7 +157,7 @@ static int wdt_cc13xx_cc26xx_disable(const struct device *dev)
 	 * Node: once started, the watchdog timer cannot be stopped!
 	 * All we can do is disable the timeout reset, but the interrupt
 	 * will be triggered if it was enabled (though it won't trigger the
-	 * user callback due to `enabled` being unsed)!
+	 * user callback due to `enabled` being unset)!
 	 */
 	data->enabled = 0;
 	WatchdogUnlock();
@@ -163,6 +169,8 @@ static int wdt_cc13xx_cc26xx_disable(const struct device *dev)
 
 static int wdt_cc13xx_cc26xx_feed(const struct device *dev, int channel_id)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_cc13xx_cc26xx_data *data = dev->data;
 
 	WatchdogUnlock();
@@ -175,6 +183,8 @@ static int wdt_cc13xx_cc26xx_feed(const struct device *dev, int channel_id)
 
 static void wdt_cc13xx_cc26xx_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_cc13xx_cc26xx_data *data = dev->data;
 
 	/* Simulate the watchdog being disabled: don't call the handler. */
@@ -195,22 +205,14 @@ static void wdt_cc13xx_cc26xx_isr(const struct device *dev)
 
 static int wdt_cc13xx_cc26xx_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_cc13xx_cc26xx_cfg *config = dev->config;
-	uint8_t options = 0;
 
 	LOG_DBG("init");
 	config->irq_cfg_func();
 
-	if (IS_ENABLED(CONFIG_WDT_DISABLE_AT_BOOT)) {
-		return 0;
-	}
-
-#ifdef CONFIG_DEBUG
-	/* when CONFIG_DEBUG is enabled, pause the WDT during debugging */
-	options = WDT_OPT_PAUSE_HALTED_BY_DBG;
-#endif /* CONFIG_DEBUG */
-
-	return wdt_cc13xx_cc26xx_setup(dev, options);
+	return 0;
 }
 
 static DEVICE_API(wdt, wdt_cc13xx_cc26xx_api) = {
@@ -232,8 +234,7 @@ static DEVICE_API(wdt, wdt_cc13xx_cc26xx_api) = {
 		irq_enable(DT_INST_IRQN(index));				 \
 	}									 \
 	static struct wdt_cc13xx_cc26xx_data wdt_cc13xx_cc26xx_data_##index = {	 \
-		.reload = WATCHDOG_MS_TO_TICKS(					 \
-			CONFIG_WDT_CC13XX_CC26XX_INITIAL_TIMEOUT),		 \
+		.reload = 0,							 \
 		.cb = NULL,							 \
 		.flags = 0,							 \
 	};									 \

@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef ZEPHYR_LLEXT_INTERNAL_H
-#define ZEPHYR_LLEXT_INTERNAL_H
+#ifndef ZEPHYR_INCLUDE_LLEXT_LLEXT_INTERNAL_H_
+#define ZEPHYR_INCLUDE_LLEXT_LLEXT_INTERNAL_H_
 
 #ifdef __cplusplus
 extern "C" {
@@ -24,6 +24,7 @@ extern "C" {
 struct llext_elf_sect_map {
 	enum llext_mem mem_idx;
 	size_t offset;
+	bool detached;
 };
 
 const void *llext_loaded_sect_ptr(struct llext_loader *ldr, struct llext *ext, unsigned int sh_ndx);
@@ -32,6 +33,10 @@ const void *llext_loaded_sect_ptr(struct llext_loader *ldr, struct llext *ext, u
 static inline const char *llext_string(const struct llext_loader *ldr, const struct llext *ext,
 	enum llext_mem mem_idx, unsigned int idx)
 {
+	if (idx >= ext->mem_size[mem_idx]) {
+		return NULL;
+	}
+
 	return (const char *)ext->mem[mem_idx] + idx;
 }
 
@@ -55,6 +60,9 @@ static inline const char *llext_symbol_name(const struct llext_loader *ldr,
 					    const elf_sym_t *sym)
 {
 	if (ELF_ST_TYPE(sym->st_info) == STT_SECTION) {
+		if (sym->st_shndx >= ext->sect_cnt) {
+			return NULL;
+		}
 		return llext_section_name(ldr, ext, ext->sect_hdrs + sym->st_shndx);
 	} else {
 		return llext_string(ldr, ext, LLEXT_MEM_STRTAB, sym->st_name);
@@ -75,6 +83,37 @@ int llext_read_symbol(struct llext_loader *ldr, struct llext *ext, const elf_rel
 		      elf_sym_t *sym);
 
 /** @endcond */
+
+/**
+ * @brief Architecture specific function for initializing the veneer table
+ *
+ * Called once before regions are allocated to allow the architecture to
+ * populate ldr->sects[LLEXT_MEM_VENEER] with the required size for
+ * trampoline stubs needed to extend the reach of out-of-range branches.
+ *
+ * @param[in] ldr  Extension loader data and context
+ * @param[in] ext  Extension being linked
+ * @returns 0 on success or a negative error code
+ */
+int arch_elf_veneer_init(struct llext_loader *ldr, struct llext *ext);
+
+/**
+ * @brief Reserve a veneer table for relocations against undefined symbols
+ *
+ * Helper for arch_elf_veneer_init(). Sizes ldr->sects[LLEXT_MEM_VENEER] for
+ * one entry per relocation against an undefined symbol whose type is
+ * accepted by @p needs_veneer. The table is zero-filled when allocated.
+ *
+ * @param[in] ldr           Extension loader data and context
+ * @param[in] ext           Extension being linked
+ * @param[in] needs_veneer  Whether a relocation type may need a veneer
+ * @param[in] size          Size of one veneer entry
+ * @param[in] align         Alignment of the veneer table
+ * @retval 0 Success
+ * @retval -EIO Relocation or symbol could not be read
+ */
+int llext_reserve_veneers(struct llext_loader *ldr, struct llext *ext,
+			  bool (*needs_veneer)(uint32_t type), size_t size, size_t align);
 
 /**
  * @brief Architecture specific function for local binding relocations
@@ -109,4 +148,4 @@ int arch_elf_relocate_global(struct llext_loader *loader, struct llext *ext, con
 }
 #endif
 
-#endif /* ZEPHYR_LLEXT_INTERNAL_H */
+#endif /* ZEPHYR_INCLUDE_LLEXT_LLEXT_INTERNAL_H_ */

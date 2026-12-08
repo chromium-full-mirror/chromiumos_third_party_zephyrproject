@@ -3,62 +3,92 @@
 Feature Tracking
 #################
 
-For feature tracking we use Github labels to classify new features and
-enhancements. The following is the description of each category:
+To propose something new to the Zephyr Project:
 
-Enhancement
-  Changes to existing features that are not considered a bug and would not
-  block a release. This is an incremental enhancement to a feature that already
-  exists in Zephyr.
+#. Start by searching existing `issues
+   <https://github.com/zephyrproject-rtos/zephyr/issues>`_ to see if there
+   is prior work on the area.
+#. If not, feel free to create a `new issue
+   <https://github.com/zephyrproject-rtos/zephyr/issues/new/choose>`_ of
+   the appropriate :ref:`type <issue_types>`.
 
-Feature request
-  A request for the implementation or inclusion of a new unit of functionality
-  that is not part of any release plans yet, that has not been vetted, and needs
-  further discussion and details.
+You should contact an assigned owner if you'd like to discuss or contribute to
+an existing issue's implementation.
 
-Feature
-  A committed and planned unit of functionality with a detailed design and
-  implementation proposal and an owner. Features must go through an RFC process
-  and must be vetted and discussed in the TSC before a target milestone is set.
+.. _issue_types:
 
-Hardware Support
-  A request or plan to port an existing feature or enhancement to a particular
-  hardware platform. This ranges from porting Zephyr itself to a new
-  architecture, SoC or board to adding an implementation of a peripheral driver
-  API for an existing hardware platform.
+Issue Types
+***********
 
-Meta
-  A label to group other GitHub issues that are part of a single feature or unit
-  of work.
+Every issue has exactly one GitHub issue type, selected by the template used to
+create it:
 
-The following workflow should be used to process features:.
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
 
-This is the formal way for asking for a new feature in Zephyr and indicating its
-importance to the project.  Often, the requester may have a readiness and
-willingness to drive implementation of the feature in an upcoming release, and
-should assign the request to themselves.
-If not though, an owner will be assigned after evaluation by the TSC.
-A feature request can also have a companion RFC with more details on the feature
-and a proposed design or implementation.
+   * - Type
+     - Use for
 
-- Label new features requests as ``feature-request``
-- The TSC discusses new ``feature-request`` items regularly and triages them.
-  Items are examined for similarity with existing features, how they fit with
-  the project goals and other timeline considerations. The priority is
-  determined as follows:
+   * - Bug
+     - An unexpected problem or behavior in something that exists. See
+       :ref:`bug_reporting`.
 
-  - High = Next milestone
-  - Medium = As soon as possible
-  - Low = Best effort
+   * - Feature
+     - A new capability that Zephyr does not have.
 
-- After the initial discussion and triaging, the label is moved from
-  ``feature-request`` to ``feature`` with the target milestone and an assignee.
+   * - Enhancement
+     - An addition or improvement to something Zephyr already has.
 
-All items marked as ``feature-request`` are non-binding and those without an
-assignee are open for grabs, meaning that they can be picked up and implemented
-by any project member or the community. You should contact an assigned owner if
-you'd like to discuss or contribute to that feature's implementation
+   * - RFC
+     - A proposal that needs design discussion and consensus before it is
+       implemented. See :ref:`rfcs`.
 
+   * - Task
+     - Work that does not change what Zephyr provides, such as process,
+       infrastructure or maintenance work.
+
+.. _feature_vs_enhancement:
+
+Feature or Enhancement
+======================
+
+What separates the two types is whether the capability is new to Zephyr, not the
+size of the change or whether it is new to one platform.
+
+A **Feature** adds a capability that has no counterpart in the tree. It usually
+introduces new API surface, new concepts or new conventions for users, and is
+therefore often preceded by an :ref:`RFC <rfcs>`. Examples:
+
+- Support for a new CPU architecture.
+- A new subsystem, kernel service, library or protocol stack.
+- A new device driver class, that is, a new driver API.
+- A new tool or build system capability.
+
+An **Enhancement** extends, completes or improves a capability that is already
+part of Zephyr, within its existing APIs and design. Examples:
+
+- A new option, mode or function in an existing subsystem or API.
+- Better performance, footprint, diagnostics, test coverage or documentation.
+- Support for new hardware within an existing architecture and driver class.
+
+Adding hardware support is not a Feature. A new board, SoC, SoC series, shield
+or device driver, including a sensor, a peripheral controller or the
+implementation of an existing driver class for one more SoC, plugs into APIs
+and infrastructure that Zephyr already provides. Such work is an Enhancement
+when it is tracked in an issue, and it does not need an issue to be submitted as
+a pull request.
+
+.. note::
+
+   Previously, the project used `GitHub labels
+   <https://docs.github.com/en/issues/using-labels-and-milestones-to-track-work/managing-labels>`_
+   to track feature-related work. You may find issues with labels like
+   "Feature" or "Enhancement".
+
+   These labels are deprecated for new issues, which should be of the
+   appropriate type instead. For example, create an issue of type Enhancement
+   instead of adding the Enhancement label to a new issue.
 
 Roadmap and Release Plans
 *************************
@@ -101,6 +131,3 @@ The release plan communicates those features and enhancements slated for your
 project' next release (or the next few releases). So it acts as more of a
 project plan, breaking the big ideas down into smaller projects the community
 and main stakeholders of the project can make progress on.
-
-Items labeled as ``features`` are short or long term release items that shall
-have an assignee and a milestone set.

@@ -25,11 +25,10 @@ LOG_MODULE_REGISTER(net_test, NET_LOG_LEVEL);
 
 static struct net_if *default_iface;
 
-static const uint8_t mac_addr_init[6] = { 0x01, 0x02, 0x03,
-				       0x04,  0x05,  0x06 };
-
-static const uint8_t mac_addr_change[6] = { 0x01, 0x02, 0x03,
-					 0x04,  0x05,  0x07 };
+/* 00-00-5E-00-53-xx Documentation RFC 7042 */
+static const uint8_t mac_addr_init[6] = {0x00, 0x00, 0x5e, 0x00, 0x53, 0x00};
+/* 00-00-5E-00-53-xx Documentation RFC 7042 */
+static const uint8_t mac_addr_change[6] = {0x00, 0x00, 0x5e, 0x00, 0x53, 0x01};
 
 struct eth_fake_context {
 	struct net_if *iface;
@@ -72,6 +71,8 @@ struct eth_fake_context {
 
 static struct eth_fake_context eth_fake_data;
 
+static struct net_stats_eth eth_fake_stats;
+
 static void eth_fake_iface_init(struct net_if *iface)
 {
 	const struct device *dev = net_if_get_device(iface);
@@ -95,7 +96,8 @@ static int eth_fake_send(const struct device *dev,
 	return 0;
 }
 
-static enum ethernet_hw_caps eth_fake_get_capabilities(const struct device *dev)
+static enum ethernet_hw_caps eth_fake_get_capabilities(const struct device *dev __unused,
+						       struct net_if *iface __unused)
 {
 	return  ETHERNET_LINK_10BASE | ETHERNET_LINK_100BASE | ETHERNET_QAV |
 		ETHERNET_PROMISC_MODE | ETHERNET_PRIORITY_QUEUES |
@@ -140,6 +142,7 @@ static void eth_fake_recalc_qav_idle_slopes(struct eth_fake_context *ctx)
 }
 
 static int eth_fake_set_config(const struct device *dev,
+			       struct net_if *iface __unused,
 			       enum ethernet_config_type type,
 			       const struct ethernet_config *config)
 {
@@ -155,10 +158,6 @@ static int eth_fake_set_config(const struct device *dev,
 	switch (type) {
 	case ETHERNET_CONFIG_TYPE_MAC_ADDRESS:
 		memcpy(ctx->mac_address, config->mac_address.addr, 6);
-
-		net_if_set_link_addr(ctx->iface, ctx->mac_address,
-				     sizeof(ctx->mac_address),
-				     NET_LINK_ETHERNET);
 		break;
 	case ETHERNET_CONFIG_TYPE_QAV_PARAM:
 		queue_id = config->qav_param.queue_id;
@@ -301,6 +300,7 @@ static int eth_fake_set_config(const struct device *dev,
 }
 
 static int eth_fake_get_config(const struct device *dev,
+			       struct net_if *iface __unused,
 			       enum ethernet_config_type type,
 			       struct ethernet_config *config)
 {
@@ -454,12 +454,19 @@ static int eth_fake_get_config(const struct device *dev,
 	return 0;
 }
 
-static struct ethernet_api eth_fake_api_funcs = {
+static struct net_stats_eth *eth_fake_get_stats(const struct device *dev __unused,
+						struct net_if *iface __unused)
+{
+	return &eth_fake_stats;
+}
+
+static DEVICE_API(ethernet, eth_fake_api_funcs) = {
 	.iface_api.init = eth_fake_iface_init,
 
 	.get_capabilities = eth_fake_get_capabilities,
 	.set_config = eth_fake_set_config,
 	.get_config = eth_fake_get_config,
+	.get_stats = eth_fake_get_stats,
 	.send = eth_fake_send,
 };
 
@@ -518,7 +525,7 @@ static void iface_cb(struct net_if *iface, void *user_data)
 	    net_if_get_by_iface(iface));
 
 	if (net_if_l2(iface) == &NET_L2_GET_NAME(ETHERNET)) {
-		if (PART_OF_ARRAY(NET_IF_GET_NAME(eth_fake, 0), iface)) {
+		if (iface == NET_IF_GET(eth_fake, 0)) {
 			*my_iface = iface;
 		}
 	}
@@ -1262,4 +1269,183 @@ ZTEST(net_ethernet_mgmt, test_change_to_promisc_mode)
 	change_to_same_promisc_mode();
 	change_promisc_mode_off();
 }
+
+/* A valid frame with an EtherType that has no handler is counted once, as an
+ * unknown protocol, and not as a processing error of the interface.
+ */
+ZTEST(net_ethernet_mgmt, test_unknown_ethertype_stats)
+{
+	/* IEEE 802 local experimental EtherType 1, no handler in the stack */
+	static const uint16_t ptype = 0x88b5;
+	static const uint8_t src[6] = {0x00, 0x00, 0x5e, 0x00, 0x53, 0x02};
+	struct net_if *iface = default_iface;
+	uint8_t payload[46] = {0};
+	net_stats_t unknown_protocol;
+	net_stats_t processing_error;
+	struct net_eth_hdr hdr;
+	struct net_pkt *pkt;
+	bool was_up;
+	int ret;
+
+	/* Other tests take the interface down to change its configuration */
+	was_up = net_if_is_admin_up(iface);
+	if (!was_up) {
+		zassert_equal(net_if_up(iface), 0, "Cannot take the interface up");
+	}
+
+	memcpy(hdr.dst.addr, net_eth_broadcast_addr()->addr, sizeof(hdr.dst.addr));
+	memcpy(hdr.src.addr, src, sizeof(hdr.src.addr));
+	hdr.type = net_htons(ptype);
+
+	pkt = net_pkt_rx_alloc_with_buffer(iface, sizeof(hdr) + sizeof(payload), NET_AF_UNSPEC, 0,
+					   K_SECONDS(1));
+	zassert_not_null(pkt, "out of mem");
+
+	zassert_equal(net_pkt_write(pkt, &hdr, sizeof(hdr)), 0);
+	zassert_equal(net_pkt_write(pkt, payload, sizeof(payload)), 0);
+
+	unknown_protocol = eth_fake_stats.unknown_protocol;
+	processing_error = iface->stats.processing_error;
+
+	ret = net_recv_data(iface, pkt);
+	zassert_equal(ret, 0, "Cannot receive data (%d)", ret);
+
+	/* Give the RX thread a chance to process the frame. */
+	k_msleep(10);
+
+	zexpect_equal(eth_fake_stats.unknown_protocol, unknown_protocol + 1,
+		      "Frame not counted as an unknown protocol");
+	zexpect_equal(iface->stats.processing_error, processing_error,
+		      "Frame counted as a processing error");
+
+	if (!was_up) {
+		(void)net_if_down(iface);
+	}
+}
+
+/* IEEE 802 local experimental EtherType 2, with three handlers */
+#define PTYPE_CHAIN 0x88b6
+
+/* What the handlers return, in the order they are called */
+static enum net_verdict chain_verdicts[3];
+static uint8_t chain_calls;
+/* One bit for each handler that was called */
+static uint8_t chain_called;
+
+static enum net_verdict chain_recv(uint8_t handler, struct net_pkt *pkt)
+{
+	enum net_verdict verdict = chain_verdicts[chain_calls];
+
+	chain_calls++;
+	chain_called |= BIT(handler);
+
+	if (verdict == NET_OK) {
+		net_pkt_unref(pkt);
+	}
+
+	return verdict;
+}
+
+static enum net_verdict chain_recv_0(struct net_if *iface, uint16_t ptype, struct net_pkt *pkt)
+{
+	ARG_UNUSED(iface);
+	ARG_UNUSED(ptype);
+
+	return chain_recv(0U, pkt);
+}
+
+static enum net_verdict chain_recv_1(struct net_if *iface, uint16_t ptype, struct net_pkt *pkt)
+{
+	ARG_UNUSED(iface);
+	ARG_UNUSED(ptype);
+
+	return chain_recv(1U, pkt);
+}
+
+static enum net_verdict chain_recv_2(struct net_if *iface, uint16_t ptype, struct net_pkt *pkt)
+{
+	ARG_UNUSED(iface);
+	ARG_UNUSED(ptype);
+
+	return chain_recv(2U, pkt);
+}
+
+ETH_NET_L3_REGISTER(CHAIN_0, PTYPE_CHAIN, chain_recv_0);
+ETH_NET_L3_REGISTER(CHAIN_1, PTYPE_CHAIN, chain_recv_1);
+ETH_NET_L3_REGISTER(CHAIN_2, PTYPE_CHAIN, chain_recv_2);
+
+/* Receive a frame of the protocol type and return how many handlers were called. */
+static uint8_t chain_receive(enum net_verdict first, enum net_verdict second,
+			     enum net_verdict third)
+{
+	static const uint8_t src[6] = {0x00, 0x00, 0x5e, 0x00, 0x53, 0x02};
+	struct net_if *iface = default_iface;
+	uint8_t payload[46] = {0};
+	struct net_eth_hdr hdr;
+	struct net_pkt *pkt;
+
+	chain_verdicts[0] = first;
+	chain_verdicts[1] = second;
+	chain_verdicts[2] = third;
+	chain_calls = 0U;
+	chain_called = 0U;
+
+	memcpy(hdr.dst.addr, net_eth_broadcast_addr()->addr, sizeof(hdr.dst.addr));
+	memcpy(hdr.src.addr, src, sizeof(hdr.src.addr));
+	hdr.type = net_htons(PTYPE_CHAIN);
+
+	pkt = net_pkt_rx_alloc_with_buffer(iface, sizeof(hdr) + sizeof(payload), NET_AF_UNSPEC, 0,
+					   K_SECONDS(1));
+	zassert_not_null(pkt, "out of mem");
+
+	zassert_ok(net_pkt_write(pkt, &hdr, sizeof(hdr)));
+	zassert_ok(net_pkt_write(pkt, payload, sizeof(payload)));
+
+	/* The Ethernet L2 is called directly, the frame is processed when it returns */
+	net_pkt_set_overwrite(pkt, true);
+	net_pkt_cursor_init(pkt);
+
+	if (net_if_l2(iface)->recv(iface, pkt) != NET_OK) {
+		net_pkt_unref(pkt);
+	}
+
+	return chain_calls;
+}
+
+/* The handlers of a protocol type are called one after the other for as long as they
+ * pass the frame on, each of them once.
+ */
+ZTEST(net_ethernet_mgmt, test_l3_handler_chain)
+{
+	struct net_if *iface = default_iface;
+	net_stats_t unknown_protocol;
+	bool was_up;
+
+	/* Other tests take the interface down to change its configuration */
+	was_up = net_if_is_admin_up(iface);
+	if (!was_up) {
+		zassert_ok(net_if_up(iface), "Cannot take the interface up");
+	}
+
+	unknown_protocol = eth_fake_stats.unknown_protocol;
+
+	zexpect_equal(chain_receive(NET_CONTINUE, NET_CONTINUE, NET_CONTINUE), 3U);
+	zexpect_equal(chain_called, BIT_MASK(3));
+
+	/* A handler that takes the frame, or has it dropped, is the last one */
+	zexpect_equal(chain_receive(NET_OK, NET_CONTINUE, NET_CONTINUE), 1U);
+	zexpect_equal(chain_receive(NET_CONTINUE, NET_OK, NET_CONTINUE), 2U);
+	zexpect_equal(chain_receive(NET_CONTINUE, NET_CONTINUE, NET_OK), 3U);
+	zexpect_equal(chain_called, BIT_MASK(3));
+	zexpect_equal(chain_receive(NET_DROP, NET_CONTINUE, NET_CONTINUE), 1U);
+	zexpect_equal(chain_receive(NET_CONTINUE, NET_DROP, NET_CONTINUE), 2U);
+
+	zexpect_equal(eth_fake_stats.unknown_protocol, unknown_protocol,
+		      "Frame with handlers counted as an unknown protocol");
+
+	if (!was_up) {
+		(void)net_if_down(iface);
+	}
+}
+
 ZTEST_SUITE(net_ethernet_mgmt, NULL, ethernet_mgmt_setup, NULL, NULL, NULL);

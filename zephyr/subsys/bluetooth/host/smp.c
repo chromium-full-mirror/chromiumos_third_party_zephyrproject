@@ -31,16 +31,14 @@
 #include <zephyr/sys/__assert.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/byteorder.h>
-#include <zephyr/sys/check.h>
 #include <zephyr/sys/slist.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/sys/util_macro.h>
-#include <zephyr/sys_clock.h>
+#include <zephyr/sys/clock.h>
 #include <zephyr/toolchain.h>
 
 #include "conn_internal.h"
 #include "common/bt_str.h"
-#include "common/rpa.h"
 #include "crypto/bt_crypto.h"
 #include "ecc.h"
 #include "hci_core.h"
@@ -54,11 +52,12 @@ LOG_MODULE_REGISTER(bt_smp);
 
 #define SMP_TIMEOUT K_SECONDS(30)
 
-#if defined(CONFIG_BT_SIGNING)
-#define SIGN_DIST BT_SMP_DIST_SIGN
-#else
-#define SIGN_DIST 0
-#endif
+/* Number of confirm/random rounds in the LE Secure Connections Passkey Entry
+ * protocol. The passkey is a 6-digit decimal number, which is carried one bit
+ * per round, least significant bit first.
+ * Core Spec 6.3, Vol 3, Part H, 2.3.5.6.3.
+ */
+#define SMP_PASSKEY_ROUNDS 20U
 
 #if defined(CONFIG_BT_PRIVACY)
 #define ID_DIST BT_SMP_DIST_ID_KEY
@@ -66,15 +65,14 @@ LOG_MODULE_REGISTER(bt_smp);
 #define ID_DIST 0
 #endif
 
-#if defined(CONFIG_BT_CLASSIC)
+#if defined(CONFIG_BT_SMP_DERIVE_LK)
 #define LINK_DIST BT_SMP_DIST_LINK_KEY
 #else
 #define LINK_DIST 0
 #endif
 
-#define RECV_KEYS (BT_SMP_DIST_ENC_KEY | BT_SMP_DIST_ID_KEY | SIGN_DIST |\
-		   LINK_DIST)
-#define SEND_KEYS (BT_SMP_DIST_ENC_KEY | ID_DIST | SIGN_DIST | LINK_DIST)
+#define RECV_KEYS (BT_SMP_DIST_ENC_KEY | BT_SMP_DIST_ID_KEY | LINK_DIST)
+#define SEND_KEYS (BT_SMP_DIST_ENC_KEY | ID_DIST | LINK_DIST)
 
 #define RECV_KEYS_SC (RECV_KEYS & ~(BT_SMP_DIST_ENC_KEY))
 #define SEND_KEYS_SC (SEND_KEYS & ~(BT_SMP_DIST_ENC_KEY))
@@ -189,17 +187,17 @@ struct bt_smp {
 	/* MacKey */
 	uint8_t				mackey[16];
 
-	/* LE SC passkey */
-	uint32_t				passkey;
-
-	/* LE SC passkey round */
-	uint8_t				passkey_round;
-
 	/* LE SC local OOB data */
 	const struct bt_le_oob_sc_data	*oobd_local;
 
 	/* LE SC remote OOB data */
 	const struct bt_le_oob_sc_data	*oobd_remote;
+
+	/* LE SC passkey */
+	uint32_t				passkey;
+
+	/* LE SC passkey round */
+	uint8_t				passkey_round;
 
 	/* Local key distribution */
 	uint8_t				local_dist;
@@ -222,12 +220,6 @@ struct bt_smp {
 	/* Bondable flag */
 	atomic_t			bondable;
 };
-
-static unsigned int fixed_passkey = BT_PASSKEY_RAND;
-
-#define DISPLAY_FIXED(smp) (IS_ENABLED(CONFIG_BT_FIXED_PASSKEY) && \
-			    fixed_passkey != BT_PASSKEY_RAND && \
-			    (smp)->method == PASSKEY_DISPLAY)
 
 #if !defined(CONFIG_BT_SMP_SC_PAIR_ONLY)
 /* based on table 2.8 Core Spec 2.3.5.1 Vol. 3 Part H */
@@ -379,11 +371,7 @@ static uint8_t get_io_capa(struct bt_smp *smp)
 #endif /* CONFIG_BT_APP_PASSKEY */
 
 	if (smp_auth_cb->passkey_entry) {
-		if (IS_ENABLED(CONFIG_BT_FIXED_PASSKEY) && fixed_passkey != BT_PASSKEY_RAND) {
-			return BT_SMP_IO_KEYBOARD_DISPLAY;
-		} else {
-			return BT_SMP_IO_KEYBOARD_ONLY;
-		}
+		return BT_SMP_IO_KEYBOARD_ONLY;
 	}
 
 	if (smp_auth_cb->passkey_display) {
@@ -391,11 +379,7 @@ static uint8_t get_io_capa(struct bt_smp *smp)
 	}
 
 no_callbacks:
-	if (IS_ENABLED(CONFIG_BT_FIXED_PASSKEY) && fixed_passkey != BT_PASSKEY_RAND) {
-		return BT_SMP_IO_DISPLAY_ONLY;
-	} else {
-		return BT_SMP_IO_NO_INPUT_OUTPUT;
-	}
+	return BT_SMP_IO_NO_INPUT_OUTPUT;
 }
 
 #if !defined(CONFIG_BT_SMP_SC_PAIR_ONLY)
@@ -708,8 +692,7 @@ static bool update_debug_keys_check(struct bt_smp *smp)
 }
 #endif /* CONFIG_BT_SMP_OOB_LEGACY_PAIR_ONLY */
 
-#if defined(CONFIG_BT_PRIVACY) || defined(CONFIG_BT_SIGNING) || \
-	!defined(CONFIG_BT_SMP_SC_PAIR_ONLY)
+#if defined(CONFIG_BT_PRIVACY) || !defined(CONFIG_BT_SMP_SC_PAIR_ONLY)
 /* For TX callbacks */
 static void smp_pairing_complete(struct bt_smp *smp, uint8_t status);
 #if defined(CONFIG_BT_CLASSIC)
@@ -765,21 +748,16 @@ static void smp_id_sent(struct bt_conn *conn, void *user_data, int err)
 }
 #endif /* CONFIG_BT_PRIVACY */
 
-#if defined(CONFIG_BT_SIGNING)
-static void smp_sign_info_sent(struct bt_conn *conn, void *user_data, int err)
-{
-	if (!err) {
-		smp_check_complete(conn, BT_SMP_DIST_SIGN);
-	}
-}
-#endif /* CONFIG_BT_SIGNING */
-
 #if defined(CONFIG_BT_CLASSIC)
 static bool ltk_derive_link_key_allowed(struct bt_smp *smp)
 {
 	struct bt_conn *conn;
 	struct bt_keys_link_key *link_key;
 	struct bt_keys *keys;
+
+	if (!IS_ENABLED(CONFIG_BT_SMP_DERIVE_LK)) {
+		return false;
+	}
 
 	if (!smp->chan.chan.conn) {
 		return false;
@@ -927,7 +905,7 @@ static void smp_br_id_add_replace(struct bt_keys *keys)
 
 	conflict = bt_id_find_conflict(keys);
 	if (conflict != NULL) {
-		int err;
+		__maybe_unused int err;
 
 		LOG_DBG("Un-pairing old conflicting bond and finalizing new.");
 
@@ -950,8 +928,7 @@ static void smp_pairing_br_complete(struct bt_smp_br *smp, uint8_t status)
 	/* For dualmode devices LE address is same as BR/EDR address
 	 * and is of public type.
 	 */
-	bt_addr_copy(&addr.a, &conn->br.dst);
-	addr.type = BT_ADDR_LE_PUBLIC;
+	bt_addr_le_copy_addr(&addr, &conn->br.dst, BT_ADDR_LE_PUBLIC);
 	keys = bt_keys_find_addr(conn->id, &addr);
 
 	if (status) {
@@ -1017,7 +994,7 @@ static void smp_br_send(struct bt_smp_br *smp, struct net_buf *buf,
 		return;
 	}
 
-	k_work_reschedule(&smp->work, SMP_TIMEOUT);
+	bt_work_reschedule(&smp->work, SMP_TIMEOUT);
 }
 
 static void bt_smp_br_connected(struct bt_l2cap_chan *chan)
@@ -1045,8 +1022,9 @@ static void bt_smp_br_disconnected(struct bt_l2cap_chan *chan)
 	LOG_DBG("chan %p cid 0x%04x", chan,
 		CONTAINER_OF(chan, struct bt_l2cap_br_chan, chan)->tx.cid);
 
-	/* Channel disconnected callback is always called from a work handler
-	 * so canceling of the timeout work should always succeed.
+	/* The channel disconnected callback and timeout work both run on the
+	 * Bluetooth workqueue, so canceling the timeout work should always
+	 * succeed.
 	 */
 	(void)k_work_cancel_delayable(&smp->work);
 
@@ -1095,8 +1073,7 @@ static void smp_br_derive_ltk(struct bt_smp_br *smp)
 	 * For dualmode devices LE address is same as BR/EDR address and is of
 	 * public type.
 	 */
-	bt_addr_copy(&addr.a, &conn->br.dst);
-	addr.type = BT_ADDR_LE_PUBLIC;
+	bt_addr_le_copy_addr(&addr, &conn->br.dst, BT_ADDR_LE_PUBLIC);
 
 	keys = bt_keys_find_addr(conn->id, &addr);
 	if (keys != NULL) {
@@ -1197,8 +1174,7 @@ static void smp_br_distribute_keys(struct bt_smp_br *smp)
 	 * For dualmode devices LE address is same as BR/EDR address and is of
 	 * public type.
 	 */
-	bt_addr_copy(&addr.a, &conn->br.dst);
-	addr.type = BT_ADDR_LE_PUBLIC;
+	bt_addr_le_copy_addr(&addr, &conn->br.dst, BT_ADDR_LE_PUBLIC);
 
 	keys = bt_keys_get_addr(conn->id, &addr);
 	if (!keys) {
@@ -1240,38 +1216,6 @@ static void smp_br_distribute_keys(struct bt_smp_br *smp)
 		smp_br_send(smp, buf, smp_id_sent);
 	}
 #endif /* CONFIG_BT_PRIVACY */
-
-#if defined(CONFIG_BT_SIGNING)
-	if ((smp->local_dist & BT_SMP_DIST_SIGN) &&
-	    ((smp->local_distributed & BT_SMP_DIST_SIGN) == 0)) {
-		struct bt_smp_signing_info *info;
-		struct net_buf *buf;
-
-		smp->local_distributed |= BT_SMP_DIST_SIGN;
-
-		buf = smp_br_create_pdu(smp, BT_SMP_CMD_SIGNING_INFO,
-					sizeof(*info));
-		if (!buf) {
-			LOG_ERR("Unable to allocate Signing Info buffer");
-			return;
-		}
-
-		info = net_buf_add(buf, sizeof(*info));
-
-		if (bt_rand(info->csrk, sizeof(info->csrk))) {
-			LOG_ERR("Unable to get random bytes");
-			return;
-		}
-
-		if (atomic_test_bit(smp->flags, SMP_FLAG_BOND)) {
-			bt_keys_add_type(keys, BT_KEYS_LOCAL_CSRK);
-			memcpy(keys->local_csrk.val, info->csrk, 16);
-			keys->local_csrk.cnt = 0U;
-		}
-
-		smp_br_send(smp, buf, smp_sign_info_sent);
-	}
-#endif /* CONFIG_BT_SIGNING */
 }
 
 static bool smp_br_pairing_allowed(struct bt_smp_br *smp)
@@ -1281,14 +1225,17 @@ static bool smp_br_pairing_allowed(struct bt_smp_br *smp)
 	struct bt_keys_link_key *key;
 	struct bt_keys *le_keys;
 
+	if (!IS_ENABLED(CONFIG_BT_SMP_DERIVE_LTK)) {
+		return false;
+	}
+
 	if (!smp->chan.chan.conn) {
 		return false;
 	}
 
 	conn = smp->chan.chan.conn;
 
-	addr.type = BT_ADDR_LE_PUBLIC;
-	bt_addr_copy(&addr.a, &conn->br.dst);
+	bt_addr_le_copy_addr(&addr, &conn->br.dst, BT_ADDR_LE_PUBLIC);
 	le_keys = bt_keys_find_addr(BT_ID_DEFAULT, &addr);
 
 	key = bt_keys_find_link_key(&conn->br.dst);
@@ -1409,8 +1356,6 @@ static uint8_t smp_br_pairing_req(struct bt_smp_br *smp, struct net_buf *buf)
 
 	if (smp->remote_dist & BT_SMP_DIST_ID_KEY) {
 		atomic_set_bit(smp->allowed_cmds, BT_SMP_CMD_IDENT_INFO);
-	} else if (smp->remote_dist & BT_SMP_DIST_SIGN) {
-		atomic_set_bit(smp->allowed_cmds, BT_SMP_CMD_SIGNING_INFO);
 	}
 
 	/* if all keys were distributed, pairing is done */
@@ -1452,8 +1397,6 @@ static uint8_t smp_br_pairing_rsp(struct bt_smp_br *smp, struct net_buf *buf)
 
 	if (smp->remote_dist & BT_SMP_DIST_ID_KEY) {
 		atomic_set_bit(smp->allowed_cmds, BT_SMP_CMD_IDENT_INFO);
-	} else if (smp->remote_dist & BT_SMP_DIST_SIGN) {
-		atomic_set_bit(smp->allowed_cmds, BT_SMP_CMD_SIGNING_INFO);
 	}
 
 	/*
@@ -1515,8 +1458,7 @@ static uint8_t smp_br_ident_info(struct bt_smp_br *smp, struct net_buf *buf)
 	 * For dualmode devices LE address is same as BR/EDR address and is of
 	 * public type.
 	 */
-	bt_addr_copy(&addr.a, &conn->br.dst);
-	addr.type = BT_ADDR_LE_PUBLIC;
+	bt_addr_le_copy_addr(&addr, &conn->br.dst, BT_ADDR_LE_PUBLIC);
 
 	keys = bt_keys_get_type(BT_KEYS_IRK, conn->id, &addr);
 	if (!keys) {
@@ -1535,16 +1477,27 @@ static void convert_to_id_on_irk_match(struct bt_conn *conn, void *data)
 {
 	struct bt_keys *keys = data;
 
+	/* A disconnected object, which the application can keep, holds no keys */
+	if (conn->state == BT_CONN_DISCONNECTED) {
+		return;
+	}
+
 	if (!bt_addr_le_is_rpa(&conn->le.dst)) {
 		return;
 	}
 
-	if (bt_rpa_irk_matches(keys->irk.val, &conn->le.dst.a)) {
-		if (conn->le.keys != NULL && conn->le.keys != keys) {
-			bt_keys_clear(conn->le.keys);
+	if (bt_addr_matches_irk(&conn->le.dst.a, keys->irk.val)) {
+		/* An object being set up finds the keys once connected, and a failed attempt
+		 * has no teardown that would clear them.
+		 */
+		if (conn->state == BT_CONN_CONNECTED) {
+			if (conn->le.keys != NULL && conn->le.keys != keys) {
+				bt_keys_clear(conn->le.keys);
+			}
+
+			conn->le.keys = keys;
 		}
 
-		conn->le.keys = keys;
 		/* always update last use RPA */
 		bt_addr_copy(&keys->irk.rpa, &conn->le.dst.a);
 		bt_addr_le_copy(&conn->le.dst, &keys->addr);
@@ -1567,18 +1520,13 @@ static uint8_t smp_br_ident_addr_info(struct bt_smp_br *smp,
 	 * address we fail.
 	 */
 
-	bt_addr_copy(&addr.a, &conn->br.dst);
-	addr.type = BT_ADDR_LE_PUBLIC;
+	bt_addr_le_copy_addr(&addr, &conn->br.dst, BT_ADDR_LE_PUBLIC);
 
 	if (!bt_addr_le_eq(&addr, &req->addr)) {
 		return BT_SMP_ERR_UNSPECIFIED;
 	}
 
 	smp->remote_dist &= ~BT_SMP_DIST_ID_KEY;
-
-	if (smp->remote_dist & BT_SMP_DIST_SIGN) {
-		atomic_set_bit(smp->allowed_cmds, BT_SMP_CMD_SIGNING_INFO);
-	}
 
 	/* Check the BLE connections that has RPA matched with this IRK */
 	keys = bt_keys_get_type(BT_KEYS_IRK, conn->id, &addr);
@@ -1605,51 +1553,6 @@ static uint8_t smp_br_ident_addr_info(struct bt_smp_br *smp,
 	return 0;
 }
 
-#if defined(CONFIG_BT_SIGNING)
-static uint8_t smp_br_signing_info(struct bt_smp_br *smp, struct net_buf *buf)
-{
-	struct bt_smp_signing_info *req = (void *)buf->data;
-	struct bt_conn *conn = smp->chan.chan.conn;
-	struct bt_keys *keys;
-	bt_addr_le_t addr;
-
-	LOG_DBG("");
-
-	/*
-	 * For dualmode devices LE address is same as BR/EDR address and is of
-	 * public type.
-	 */
-	bt_addr_copy(&addr.a, &conn->br.dst);
-	addr.type = BT_ADDR_LE_PUBLIC;
-
-	keys = bt_keys_get_type(BT_KEYS_REMOTE_CSRK, conn->id, &addr);
-	if (!keys) {
-		LOG_ERR("Unable to get keys for %s", bt_addr_le_str(&addr));
-		return BT_SMP_ERR_UNSPECIFIED;
-	}
-
-	memcpy(keys->remote_csrk.val, req->csrk, sizeof(keys->remote_csrk.val));
-
-	smp->remote_dist &= ~BT_SMP_DIST_SIGN;
-
-	if (conn->role == BT_CONN_ROLE_CENTRAL && !smp->remote_dist) {
-		smp_br_distribute_keys(smp);
-	}
-
-	/* if all keys were distributed, pairing is done */
-	if (!smp->local_dist && !smp->remote_dist) {
-		smp_pairing_br_complete(smp, 0);
-	}
-
-	return 0;
-}
-#else
-static uint8_t smp_br_signing_info(struct bt_smp_br *smp, struct net_buf *buf)
-{
-	return BT_SMP_ERR_CMD_NOTSUPP;
-}
-#endif /* CONFIG_BT_SIGNING */
-
 static const struct {
 	uint8_t  (*func)(struct bt_smp_br *smp, struct net_buf *buf);
 	uint8_t  expect_len;
@@ -1664,7 +1567,7 @@ static const struct {
 	{ }, /* central ident not used over BR/EDR */
 	{ smp_br_ident_info,       sizeof(struct bt_smp_ident_info) },
 	{ smp_br_ident_addr_info,  sizeof(struct bt_smp_ident_addr_info) },
-	{ smp_br_signing_info,     sizeof(struct bt_smp_signing_info) },
+	{ }, /* signing info, removed in Core Spec 6.3 */
 	/* security request not used over BR/EDR */
 	/* public key not used over BR/EDR */
 	/* DHKey check not used over BR/EDR */
@@ -1749,52 +1652,54 @@ static int bt_smp_br_recv(struct bt_l2cap_chan *chan, struct net_buf *buf)
 	return 0;
 }
 
-static bool br_sc_supported(void)
+bool bt_smp_br_supported(void)
 {
-	if (IS_ENABLED(CONFIG_BT_SMP_FORCE_BREDR)) {
-		LOG_WRN("Enabling BR/EDR SMP without BR/EDR SC support");
-		return true;
+	/* SMP over BR/EDR only derives keys for LE */
+	if (!bt_dev_le_supported()) {
+		return false;
 	}
 
-	return BT_FEAT_SC(bt_dev.features);
+	return IS_ENABLED(CONFIG_BT_SMP_FORCE_BREDR) || BT_FEAT_SC(bt_dev.features);
 }
 
 static int bt_smp_br_accept(struct bt_conn *conn, struct bt_l2cap_chan **chan)
 {
+	struct bt_smp_br *smp;
+	uint8_t index;
 	static const struct bt_l2cap_chan_ops ops = {
 		.connected = bt_smp_br_connected,
 		.disconnected = bt_smp_br_disconnected,
 		.recv = bt_smp_br_recv,
 	};
-	int i;
 
-	/* Check BR/EDR SC is supported */
-	if (!br_sc_supported()) {
+	if (!bt_smp_br_supported()) {
 		return -ENOTSUP;
 	}
 
-	LOG_DBG("conn %p handle %u", conn, conn->handle);
-
-	for (i = 0; i < ARRAY_SIZE(bt_smp_pool); i++) {
-		struct bt_smp_br *smp = &bt_smp_br_pool[i];
-
-		if (smp->chan.chan.conn) {
-			continue;
-		}
-
-		smp->chan.chan.ops = &ops;
-
-		*chan = &smp->chan.chan;
-
-		k_work_init_delayable(&smp->work, smp_br_timeout);
-		smp_br_reset(smp);
-
-		return 0;
+	if (!BT_FEAT_SC(bt_dev.features)) {
+		LOG_WRN("Enabling BR/EDR SMP without BR/EDR SC support");
 	}
 
-	LOG_ERR("No available SMP context for conn %p", conn);
+	index = bt_conn_index(conn);
+	__ASSERT(index < ARRAY_SIZE(bt_smp_br_pool), "Invalid ACL conn index");
 
-	return -ENOMEM;
+	LOG_DBG("conn %p handle %u", conn, conn->handle);
+
+	smp = &bt_smp_br_pool[index];
+
+	if (smp->chan.state != BT_L2CAP_DISCONNECTED) {
+		LOG_ERR("SMP BR chan %p is not idle (state %u)", &smp->chan, smp->chan.state);
+		return -EBUSY;
+	}
+
+	smp->chan.chan.ops = &ops;
+
+	*chan = &smp->chan.chan;
+
+	k_work_init_delayable(&smp->work, smp_br_timeout);
+	smp_br_reset(smp);
+
+	return 0;
 }
 
 static struct bt_smp_br *smp_br_chan_get(struct bt_conn *conn)
@@ -1818,6 +1723,10 @@ int bt_smp_br_send_pairing_req(struct bt_conn *conn)
 	struct bt_smp_br *smp;
 	uint8_t remote_fixed_chan;
 
+	if (!bt_smp_br_supported()) {
+		return -ENOTSUP;
+	}
+
 	remote_fixed_chan = bt_l2cap_br_get_remote_fixed_chan(conn);
 	if (!(remote_fixed_chan & BIT(BT_L2CAP_CID_BR_SMP))) {
 		return -ENOTSUP;
@@ -1840,7 +1749,7 @@ int bt_smp_br_send_pairing_req(struct bt_conn *conn)
 
 	/* check if we are allowed to start SMP over BR/EDR */
 	if (!smp_br_pairing_allowed(smp)) {
-		return 0;
+		return -ENOTSUP;
 	}
 
 	/* Channel not yet connected, will start pairing once connected */
@@ -2069,7 +1978,7 @@ static void smp_send(struct bt_smp *smp, struct net_buf *buf,
 		return;
 	}
 
-	k_work_reschedule(&smp->work, SMP_TIMEOUT);
+	bt_work_reschedule(&smp->work, SMP_TIMEOUT);
 }
 
 static int smp_error(struct bt_smp *smp, uint8_t reason)
@@ -2355,34 +2264,6 @@ static uint8_t bt_smp_distribute_keys(struct bt_smp *smp)
 	}
 #endif /* CONFIG_BT_PRIVACY */
 
-#if defined(CONFIG_BT_SIGNING)
-	if (smp->local_dist & BT_SMP_DIST_SIGN) {
-		struct bt_smp_signing_info *info;
-		struct net_buf *buf;
-
-		buf = smp_create_pdu(smp, BT_SMP_CMD_SIGNING_INFO,
-				     sizeof(*info));
-		if (!buf) {
-			LOG_ERR("Unable to allocate Signing Info buffer");
-			return BT_SMP_ERR_UNSPECIFIED;
-		}
-
-		info = net_buf_add(buf, sizeof(*info));
-
-		if (bt_rand(info->csrk, sizeof(info->csrk))) {
-			return BT_SMP_ERR_UNSPECIFIED;
-		}
-
-		if (atomic_test_bit(smp->flags, SMP_FLAG_BOND)) {
-			bt_keys_add_type(keys, BT_KEYS_LOCAL_CSRK);
-			memcpy(keys->local_csrk.val, info->csrk, 16);
-			keys->local_csrk.cnt = 0U;
-		}
-
-		smp_send(smp, buf, smp_sign_info_sent, NULL);
-	}
-#endif /* CONFIG_BT_SIGNING */
-
 	return 0;
 }
 
@@ -2519,22 +2400,18 @@ static uint8_t legacy_request_tk(struct bt_smp *smp)
 
 		break;
 	case PASSKEY_DISPLAY: {
-		uint32_t passkey;
+		uint32_t passkey = BT_PASSKEY_RAND;
 
-		if (IS_ENABLED(CONFIG_BT_FIXED_PASSKEY) && fixed_passkey != BT_PASSKEY_RAND) {
-			passkey = fixed_passkey;
 #if defined(CONFIG_BT_APP_PASSKEY)
-		} else if (smp_auth_cb && smp_auth_cb->app_passkey) {
+		if (smp_auth_cb && smp_auth_cb->app_passkey) {
 			passkey = smp_auth_cb->app_passkey(conn);
 
 			if (passkey != BT_PASSKEY_RAND && passkey > 999999) {
 				LOG_WRN("App-provided passkey is out of valid range: %u", passkey);
 				return BT_SMP_ERR_UNSPECIFIED;
 			}
-#endif /* CONFIG_BT_APP_PASSKEY */
-		} else {
-			passkey = BT_PASSKEY_RAND;
 		}
+#endif /* CONFIG_BT_APP_PASSKEY */
 
 		if (passkey == BT_PASSKEY_RAND) {
 			if (bt_rand(&passkey, sizeof(passkey))) {
@@ -2611,7 +2488,7 @@ static uint8_t legacy_pairing_req(struct bt_smp *smp)
 	}
 
 	/* ask for consent if pairing is not due to sending SecReq*/
-	if ((DISPLAY_FIXED(smp) || smp->method == JUST_WORKS) &&
+	if (smp->method == JUST_WORKS &&
 	    !atomic_test_bit(smp->flags, SMP_FLAG_SEC_REQ) &&
 	    smp_auth_cb && smp_auth_cb->pairing_confirm) {
 		atomic_set_bit(smp->flags, SMP_FLAG_USER);
@@ -2688,9 +2565,6 @@ static uint8_t legacy_pairing_random(struct bt_smp *smp)
 			} else if (smp->remote_dist & BT_SMP_DIST_ID_KEY) {
 				atomic_set_bit(smp->allowed_cmds,
 					       BT_SMP_CMD_IDENT_INFO);
-			} else if (smp->remote_dist & BT_SMP_DIST_SIGN) {
-				atomic_set_bit(smp->allowed_cmds,
-					       BT_SMP_CMD_SIGNING_INFO);
 			}
 		}
 
@@ -2817,8 +2691,6 @@ static uint8_t smp_central_ident(struct bt_smp *smp, struct net_buf *buf)
 
 	if (smp->remote_dist & BT_SMP_DIST_ID_KEY) {
 		atomic_set_bit(smp->allowed_cmds, BT_SMP_CMD_IDENT_INFO);
-	} else if (smp->remote_dist & BT_SMP_DIST_SIGN) {
-		atomic_set_bit(smp->allowed_cmds, BT_SMP_CMD_SIGNING_INFO);
 	}
 
 	if (IS_ENABLED(CONFIG_BT_CENTRAL) &&
@@ -2851,7 +2723,7 @@ static uint8_t legacy_pairing_rsp(struct bt_smp *smp)
 	}
 
 	/* ask for consent if this is due to received SecReq */
-	if ((DISPLAY_FIXED(smp) || smp->method == JUST_WORKS) &&
+	if (smp->method == JUST_WORKS &&
 	    atomic_test_bit(smp->flags, SMP_FLAG_SEC_REQ) &&
 	    smp_auth_cb && smp_auth_cb->pairing_confirm) {
 		atomic_set_bit(smp->flags, SMP_FLAG_USER);
@@ -2884,10 +2756,25 @@ static uint8_t smp_central_ident(struct bt_smp *smp, struct net_buf *buf)
 
 static int smp_init(struct bt_smp *smp)
 {
+	/* SMP_FLAG_SEC_REQ is claimed before this runs and has to stay set for
+	 * the whole procedure, so the flags are cleared without ever dropping
+	 * it.
+	 */
+	(void)atomic_and(smp->flags, BIT(SMP_FLAG_SEC_REQ));
+
+	/* A DH key calculation of an earlier pairing may still hold the peer's
+	 * public key, which is cleared below
+	 */
+	if (IS_ENABLED(CONFIG_BT_ECC)) {
+		bt_dh_key_gen_release(smp->pkey);
+	}
+
 	/* Initialize SMP context excluding L2CAP channel context and anything
 	 * else declared after.
 	 */
-	(void)memset(smp, 0, offsetof(struct bt_smp, chan));
+	(void)memset(smp, 0, offsetof(struct bt_smp, flags));
+	(void)memset(&smp->method, 0,
+		     offsetof(struct bt_smp, chan) - offsetof(struct bt_smp, method));
 
 	/* Generate local random number */
 	if (bt_rand(smp->prnd, 16)) {
@@ -3117,6 +3004,16 @@ bool bt_smp_request_ltk(struct bt_conn *conn, uint64_t rand, uint16_t ediv, uint
 	return false;
 }
 
+/* A link key is of no use with a Controller that lacks BR/EDR */
+static uint8_t usable_keys(uint8_t key_dist)
+{
+	if (IS_ENABLED(CONFIG_BT_SMP_DERIVE_LK) && !BT_FEAT_BREDR(bt_dev.features)) {
+		key_dist &= ~BT_SMP_DIST_LINK_KEY;
+	}
+
+	return key_dist;
+}
+
 #if defined(CONFIG_BT_PERIPHERAL)
 static int smp_send_security_req(struct bt_conn *conn)
 {
@@ -3157,28 +3054,35 @@ static int smp_send_security_req(struct bt_conn *conn)
 		}
 	}
 
+	if (atomic_test_and_set_bit(smp->flags, SMP_FLAG_SEC_REQ)) {
+		return -EALREADY;
+	}
+
 	if (smp_init(smp) != 0) {
+		atomic_clear_bit(smp->flags, SMP_FLAG_SEC_REQ);
 		return -ENOBUFS;
 	}
 
 	req_buf = smp_create_pdu(smp, BT_SMP_CMD_SECURITY_REQUEST,
 				 sizeof(*req));
 	if (!req_buf) {
+		atomic_clear_bit(smp->flags, SMP_FLAG_SEC_REQ);
 		return -ENOBUFS;
 	}
 
 	req = net_buf_add(req_buf, sizeof(*req));
 	req->auth_req = get_auth(smp, BT_SMP_AUTH_DEFAULT);
 
+	atomic_set_bit(smp->allowed_cmds, BT_SMP_CMD_PAIRING_REQ);
+
 	/* SMP timer is not restarted for SecRequest so don't use smp_send */
 	err = bt_l2cap_send_pdu(&smp->chan, req_buf, NULL, NULL);
 	if (err) {
 		net_buf_unref(req_buf);
+		atomic_clear_bit(smp->flags, SMP_FLAG_SEC_REQ);
+		atomic_clear_bit(smp->allowed_cmds, BT_SMP_CMD_PAIRING_REQ);
 		return err;
 	}
-
-	atomic_set_bit(smp->flags, SMP_FLAG_SEC_REQ);
-	atomic_set_bit(smp->allowed_cmds, BT_SMP_CMD_PAIRING_REQ);
 
 	return 0;
 }
@@ -3232,8 +3136,8 @@ static uint8_t smp_pairing_req(struct bt_smp *smp, struct net_buf *buf)
 	rsp->auth_req = get_auth(smp, req->auth_req);
 	rsp->io_capability = get_io_capa(smp);
 	rsp->max_key_size = BT_SMP_MAX_ENC_KEY_SIZE;
-	rsp->init_key_dist = (req->init_key_dist & RECV_KEYS);
-	rsp->resp_key_dist = (req->resp_key_dist & SEND_KEYS);
+	rsp->init_key_dist = (req->init_key_dist & usable_keys(RECV_KEYS));
+	rsp->resp_key_dist = (req->resp_key_dist & usable_keys(SEND_KEYS));
 
 	if ((rsp->auth_req & BT_SMP_AUTH_SC) &&
 	    (req->auth_req & BT_SMP_AUTH_SC)) {
@@ -3307,7 +3211,7 @@ static uint8_t smp_pairing_req(struct bt_smp *smp, struct net_buf *buf)
 	}
 
 	if (!IS_ENABLED(CONFIG_BT_SMP_SC_PAIR_ONLY) &&
-	    (DISPLAY_FIXED(smp) || smp->method == JUST_WORKS) &&
+	    smp->method == JUST_WORKS &&
 	    !atomic_test_bit(smp->flags, SMP_FLAG_SEC_REQ) &&
 	    smp_auth_cb && smp_auth_cb->pairing_confirm) {
 		atomic_set_bit(smp->flags, SMP_FLAG_USER);
@@ -3427,8 +3331,8 @@ static int smp_send_pairing_req(struct bt_conn *conn)
 	req->max_key_size = BT_SMP_MAX_ENC_KEY_SIZE;
 
 	if (req->auth_req & BT_SMP_AUTH_BONDING) {
-		req->init_key_dist = SEND_KEYS;
-		req->resp_key_dist = RECV_KEYS;
+		req->init_key_dist = usable_keys(SEND_KEYS);
+		req->resp_key_dist = usable_keys(RECV_KEYS);
 	} else {
 		req->init_key_dist = 0;
 		req->resp_key_dist = 0;
@@ -3550,7 +3454,7 @@ static uint8_t smp_pairing_rsp(struct bt_smp *smp, struct net_buf *buf)
 	}
 
 	if (!IS_ENABLED(CONFIG_BT_SMP_SC_PAIR_ONLY) &&
-	    (DISPLAY_FIXED(smp) || smp->method == JUST_WORKS) &&
+	    smp->method == JUST_WORKS &&
 	    atomic_test_bit(smp->flags, SMP_FLAG_SEC_REQ) &&
 	    smp_auth_cb && smp_auth_cb->pairing_confirm) {
 		atomic_set_bit(smp->flags, SMP_FLAG_USER);
@@ -3980,8 +3884,13 @@ static uint8_t smp_pairing_random(struct bt_smp *smp, struct net_buf *buf)
 			break;
 		case PASSKEY_DISPLAY:
 		case PASSKEY_INPUT:
+			if (smp->passkey_round >= SMP_PASSKEY_ROUNDS) {
+				LOG_WRN("Passkey round %u out of range", smp->passkey_round);
+				return BT_SMP_ERR_UNSPECIFIED;
+			}
+
 			smp->passkey_round++;
-			if (smp->passkey_round == 20U) {
+			if (smp->passkey_round == SMP_PASSKEY_ROUNDS) {
 				break;
 			}
 
@@ -4021,24 +3930,33 @@ static uint8_t smp_pairing_random(struct bt_smp *smp, struct net_buf *buf)
 		break;
 	case PASSKEY_DISPLAY:
 	case PASSKEY_INPUT:
+		if (smp->passkey_round >= SMP_PASSKEY_ROUNDS) {
+			LOG_WRN("Passkey round %u out of range", smp->passkey_round);
+			return BT_SMP_ERR_UNSPECIFIED;
+		}
+
 		err = sc_smp_check_confirm(smp);
 		if (err) {
 			return err;
 		}
 
-		atomic_set_bit(smp->allowed_cmds,
-			       BT_SMP_CMD_PAIRING_CONFIRM);
 		err = smp_send_pairing_random(smp);
 		if (err) {
 			return err;
 		}
 
 		smp->passkey_round++;
-		if (smp->passkey_round == 20U) {
+		if (smp->passkey_round == SMP_PASSKEY_ROUNDS) {
 			atomic_set_bit(smp->allowed_cmds, BT_SMP_DHKEY_CHECK);
 			atomic_set_bit(smp->flags, SMP_FLAG_DHCHECK_WAIT);
 			return 0;
 		}
+
+		/* Only accept another confirm if a round is actually left,
+		 * otherwise a peer can keep the protocol going past the last
+		 * passkey bit.
+		 */
+		atomic_set_bit(smp->allowed_cmds, BT_SMP_CMD_PAIRING_CONFIRM);
 
 		if (bt_rand(smp->prnd, 16)) {
 			return BT_SMP_ERR_UNSPECIFIED;
@@ -4148,7 +4066,7 @@ static uint8_t smp_id_add_replace(struct bt_smp *smp, struct bt_keys *new_bond)
 
 	if (conflict && IS_ENABLED(CONFIG_BT_ID_UNPAIR_MATCHING_BONDS)) {
 		bool trust_ok;
-		int unpair_err;
+		__maybe_unused int unpair_err;
 
 		trust_ok = update_keys_check(smp, conflict);
 		if (!trust_ok) {
@@ -4268,10 +4186,6 @@ static uint8_t smp_ident_addr_info(struct bt_smp *smp, struct net_buf *buf)
 		}
 	}
 
-	if (smp->remote_dist & BT_SMP_DIST_SIGN) {
-		atomic_set_bit(smp->allowed_cmds, BT_SMP_CMD_SIGNING_INFO);
-	}
-
 	if (IS_ENABLED(CONFIG_BT_CENTRAL) &&
 	    conn->role == BT_HCI_ROLE_CENTRAL && !smp->remote_dist) {
 		err = bt_smp_distribute_keys(smp);
@@ -4287,53 +4201,6 @@ static uint8_t smp_ident_addr_info(struct bt_smp *smp, struct net_buf *buf)
 
 	return 0;
 }
-
-#if defined(CONFIG_BT_SIGNING)
-static uint8_t smp_signing_info(struct bt_smp *smp, struct net_buf *buf)
-{
-	struct bt_conn *conn = smp->chan.chan.conn;
-	uint8_t err;
-
-	LOG_DBG("");
-
-	if (atomic_test_bit(smp->flags, SMP_FLAG_BOND)) {
-		struct bt_smp_signing_info *req = (void *)buf->data;
-		struct bt_keys *keys;
-
-		keys = bt_keys_get_type(BT_KEYS_REMOTE_CSRK, conn->id,
-					&conn->le.dst);
-		if (!keys) {
-			LOG_ERR("Unable to get keys for %s", bt_addr_le_str(&conn->le.dst));
-			return BT_SMP_ERR_UNSPECIFIED;
-		}
-
-		memcpy(keys->remote_csrk.val, req->csrk,
-		       sizeof(keys->remote_csrk.val));
-	}
-
-	smp->remote_dist &= ~BT_SMP_DIST_SIGN;
-
-	if (IS_ENABLED(CONFIG_BT_CENTRAL) &&
-	    conn->role == BT_HCI_ROLE_CENTRAL && !smp->remote_dist) {
-		err = bt_smp_distribute_keys(smp);
-		if (err) {
-			return err;
-		}
-	}
-
-	/* if all keys were distributed, pairing is done */
-	if (!smp->local_dist && !smp->remote_dist) {
-		smp_pairing_complete(smp, 0);
-	}
-
-	return 0;
-}
-#else
-static uint8_t smp_signing_info(struct bt_smp *smp, struct net_buf *buf)
-{
-	return BT_SMP_ERR_CMD_NOTSUPP;
-}
-#endif /* CONFIG_BT_SIGNING */
 
 #if defined(CONFIG_BT_CENTRAL)
 static uint8_t smp_security_request(struct bt_smp *smp, struct net_buf *buf)
@@ -4462,10 +4329,6 @@ __maybe_unused static uint8_t display_passkey(struct bt_smp *smp)
 	struct bt_conn *conn = smp->chan.chan.conn;
 	const struct bt_conn_auth_cb *smp_auth_cb = latch_auth_cb(smp);
 	uint32_t passkey = BT_PASSKEY_RAND;
-
-	if (IS_ENABLED(CONFIG_BT_FIXED_PASSKEY) && fixed_passkey != BT_PASSKEY_RAND) {
-		passkey = fixed_passkey;
-	}
 
 #if defined(CONFIG_BT_APP_PASSKEY)
 	if (smp_auth_cb && smp_auth_cb->app_passkey) {
@@ -4738,9 +4601,6 @@ static uint8_t smp_dhkey_check(struct bt_smp *smp, struct net_buf *buf)
 			if (smp->remote_dist & BT_SMP_DIST_ID_KEY) {
 				atomic_set_bit(smp->allowed_cmds,
 					       BT_SMP_CMD_IDENT_INFO);
-			} else if (smp->remote_dist & BT_SMP_DIST_SIGN) {
-				atomic_set_bit(smp->allowed_cmds,
-					       BT_SMP_CMD_SIGNING_INFO);
 			}
 		}
 
@@ -4795,7 +4655,7 @@ static uint8_t smp_keypress_notif(struct bt_smp *smp, struct net_buf *buf)
 	}
 
 	/* Reset SMP timeout, like the spec says. */
-	k_work_reschedule(&smp->work, SMP_TIMEOUT);
+	bt_work_reschedule(&smp->work, SMP_TIMEOUT);
 
 	if (smp_auth_cb->passkey_display_keypress) {
 		smp_auth_cb->passkey_display_keypress(conn, type);
@@ -4831,7 +4691,7 @@ static const struct {
 	{ smp_central_ident,       sizeof(struct bt_smp_central_ident) },
 	{ smp_ident_info,          sizeof(struct bt_smp_ident_info) },
 	{ smp_ident_addr_info,     sizeof(struct bt_smp_ident_addr_info) },
-	{ smp_signing_info,        sizeof(struct bt_smp_signing_info) },
+	{ }, /* signing info, removed in Core Spec 6.3 */
 	{ smp_security_request,    sizeof(struct bt_smp_security_request) },
 	{ smp_public_key,          sizeof(struct bt_smp_public_key) },
 	{ smp_dhkey_check,         sizeof(struct bt_smp_dhkey_check) },
@@ -4987,8 +4847,9 @@ static void bt_smp_disconnected(struct bt_l2cap_chan *chan)
 	LOG_DBG("chan %p cid 0x%04x", chan,
 		CONTAINER_OF(chan, struct bt_l2cap_le_chan, chan)->tx.cid);
 
-	/* Channel disconnected callback is always called from a work handler
-	 * so canceling of the timeout work should always succeed.
+	/* The channel disconnected callback and timeout work both run on the
+	 * Bluetooth workqueue, so canceling the timeout work should always
+	 * succeed.
 	 */
 	(void)k_work_cancel_delayable(&smp->work);
 
@@ -5008,6 +4869,11 @@ static void bt_smp_disconnected(struct bt_l2cap_chan *chan)
 		    (keys->flags & BT_KEYS_DEBUG))) {
 			bt_keys_clear(keys);
 		}
+	}
+
+	/* A DH key calculation may still hold the peer's public key */
+	if (IS_ENABLED(CONFIG_BT_ECC)) {
+		bt_dh_key_gen_release(smp->pkey);
 	}
 
 	(void)memset(smp, 0, sizeof(*smp));
@@ -5066,20 +4932,22 @@ static void bt_smp_encrypt_change(struct bt_l2cap_chan *chan,
 			 */
 			atomic_set_bit(smp->flags, SMP_FLAG_DERIVE_LK);
 		}
-		/*
-		 * Those are used as pairing finished indicator so generated
-		 * but not distributed keys must be cleared here.
-		 */
-		smp->local_dist &= ~BT_SMP_DIST_LINK_KEY;
-		smp->remote_dist &= ~BT_SMP_DIST_LINK_KEY;
 	}
+
+	/*
+	 * Those are used as pairing finished indicator so generated
+	 * but not distributed keys must be cleared here. This applies to legacy
+	 * pairing too: a link key can only be derived from a Secure Connections
+	 * LTK, so the bit is never consumed there and would otherwise keep the
+	 * distribution set non-empty forever.
+	 */
+	smp->local_dist &= ~BT_SMP_DIST_LINK_KEY;
+	smp->remote_dist &= ~BT_SMP_DIST_LINK_KEY;
 
 	if (smp->remote_dist & BT_SMP_DIST_ENC_KEY) {
 		atomic_set_bit(smp->allowed_cmds, BT_SMP_CMD_ENCRYPT_INFO);
 	} else if (smp->remote_dist & BT_SMP_DIST_ID_KEY) {
 		atomic_set_bit(smp->allowed_cmds, BT_SMP_CMD_IDENT_INFO);
-	} else if (smp->remote_dist & BT_SMP_DIST_SIGN) {
-		atomic_set_bit(smp->allowed_cmds, BT_SMP_CMD_SIGNING_INFO);
 	}
 
 	/* This is the last point that is common for all code paths in the
@@ -5137,160 +5005,6 @@ static void bt_smp_encrypt_change(struct bt_l2cap_chan *chan,
 	if (!smp->local_dist && !smp->remote_dist) {
 		smp_pairing_complete(smp, 0);
 	}
-}
-
-#if defined(CONFIG_BT_SIGNING) || defined(CONFIG_BT_SMP_SELFTEST)
-/* Sign message using msg as a buffer, len is a size of the message,
- * msg buffer contains message itself, 32 bit count and signature,
- * so total buffer size is len + 4 + 8 octets.
- * API is Little Endian to make it suitable for Bluetooth.
- */
-static int smp_sign_buf(const uint8_t *key, uint8_t *msg, uint16_t len)
-{
-	uint8_t *m = msg;
-	uint32_t cnt = UNALIGNED_GET((uint32_t *)&msg[len]);
-	uint8_t *sig = msg + len;
-	uint8_t key_s[16], tmp[16];
-	int err;
-
-	LOG_DBG("Signing msg %s len %u key %s", bt_hex(msg, len), len, bt_hex(key, 16));
-
-	sys_mem_swap(m, len + sizeof(cnt));
-	sys_memcpy_swap(key_s, key, 16);
-
-	err = bt_crypto_aes_cmac(key_s, m, len + sizeof(cnt), tmp);
-	if (err) {
-		LOG_ERR("Data signing failed");
-		return err;
-	}
-
-	sys_mem_swap(tmp, sizeof(tmp));
-	memcpy(tmp + 4, &cnt, sizeof(cnt));
-
-	/* Swap original message back */
-	sys_mem_swap(m, len + sizeof(cnt));
-
-	memcpy(sig, tmp + 4, 12);
-
-	LOG_DBG("sig %s", bt_hex(sig, 12));
-
-	return 0;
-}
-#endif
-
-#if defined(CONFIG_BT_SIGNING)
-int bt_smp_sign_verify(struct bt_conn *conn, struct net_buf *buf)
-{
-	struct bt_keys *keys;
-	uint8_t sig[12];
-	uint32_t cnt;
-	int err;
-
-	/* Store signature incl. count */
-	memcpy(sig, net_buf_tail(buf) - sizeof(sig), sizeof(sig));
-
-	keys = bt_keys_find(BT_KEYS_REMOTE_CSRK, conn->id, &conn->le.dst);
-	if (!keys) {
-		LOG_ERR("Unable to find Remote CSRK for %s", bt_addr_le_str(&conn->le.dst));
-		return -ENOENT;
-	}
-
-	/* Copy signing count */
-	cnt = sys_cpu_to_le32(keys->remote_csrk.cnt);
-	memcpy(net_buf_tail(buf) - sizeof(sig), &cnt, sizeof(cnt));
-
-	LOG_DBG("Sign data len %zu key %s count %u", buf->len - sizeof(sig),
-		bt_hex(keys->remote_csrk.val, 16), keys->remote_csrk.cnt);
-
-	err = smp_sign_buf(keys->remote_csrk.val, buf->data,
-			   buf->len - sizeof(sig));
-	if (err) {
-		LOG_ERR("Unable to create signature for %s", bt_addr_le_str(&conn->le.dst));
-		return -EIO;
-	}
-
-	if (memcmp(sig, net_buf_tail(buf) - sizeof(sig), sizeof(sig))) {
-		LOG_ERR("Unable to verify signature for %s", bt_addr_le_str(&conn->le.dst));
-		return -EBADMSG;
-	}
-
-	keys->remote_csrk.cnt++;
-
-	return 0;
-}
-
-int bt_smp_sign(struct bt_conn *conn, struct net_buf *buf)
-{
-	struct bt_keys *keys;
-	uint32_t cnt;
-	int err;
-
-	keys = bt_keys_find(BT_KEYS_LOCAL_CSRK, conn->id, &conn->le.dst);
-	if (!keys) {
-		LOG_ERR("Unable to find local CSRK for %s", bt_addr_le_str(&conn->le.dst));
-		return -ENOENT;
-	}
-
-	/* Reserve space for data signature */
-	net_buf_add(buf, 12);
-
-	/* Copy signing count */
-	cnt = sys_cpu_to_le32(keys->local_csrk.cnt);
-	memcpy(net_buf_tail(buf) - 12, &cnt, sizeof(cnt));
-
-	LOG_DBG("Sign data len %u key %s count %u", buf->len, bt_hex(keys->local_csrk.val, 16),
-		keys->local_csrk.cnt);
-
-	err = smp_sign_buf(keys->local_csrk.val, buf->data, buf->len - 12);
-	if (err) {
-		LOG_ERR("Unable to create signature for %s", bt_addr_le_str(&conn->le.dst));
-		return -EIO;
-	}
-
-	keys->local_csrk.cnt++;
-
-	return 0;
-}
-#else
-int bt_smp_sign_verify(struct bt_conn *conn, struct net_buf *buf)
-{
-	return -ENOTSUP;
-}
-
-int bt_smp_sign(struct bt_conn *conn, struct net_buf *buf)
-{
-	return -ENOTSUP;
-}
-#endif /* CONFIG_BT_SIGNING */
-
-static int smp_d1(const uint8_t *key, uint16_t d, uint16_t r, uint8_t res[16])
-{
-	int err;
-
-	LOG_DBG("key %s d %u r %u", bt_hex(key, 16), d, r);
-
-	sys_put_le16(d, &res[0]);
-	sys_put_le16(r, &res[2]);
-	memset(&res[4], 0, 16 - 4);
-
-	err = bt_encrypt_le(key, res, res);
-	if (err) {
-		return err;
-	}
-
-	LOG_DBG("res %s", bt_hex(res, 16));
-	return 0;
-}
-
-int bt_smp_irk_get(uint8_t *ir, uint8_t *irk)
-{
-	uint8_t invalid_ir[16] = { 0 };
-
-	if (!memcmp(ir, invalid_ir, 16)) {
-		return -EINVAL;
-	}
-
-	return smp_d1(ir, 1, 0, irk);
 }
 
 #if defined(CONFIG_BT_SMP_SELFTEST)
@@ -5368,94 +5082,6 @@ static int smp_aes_cmac_test(void)
 	}
 
 	err = aes_test("Test aes-cmac64", key, M, 64, mac4);
-	if (err) {
-		return err;
-	}
-
-	return 0;
-}
-
-static int sign_test(const char *prefix, const uint8_t *sign_key, const uint8_t *m,
-		     uint16_t len, const uint8_t *sig)
-{
-	uint8_t msg[len + sizeof(uint32_t) + 8];
-	uint8_t orig[len + sizeof(uint32_t) + 8];
-	uint8_t *out = msg + len;
-	int err;
-
-	LOG_DBG("%s: Sign message with len %u", prefix, len);
-
-	(void)memset(msg, 0, sizeof(msg));
-	memcpy(msg, m, len);
-	(void)memset(msg + len, 0, sizeof(uint32_t));
-
-	memcpy(orig, msg, sizeof(msg));
-
-	err = smp_sign_buf(sign_key, msg, len);
-	if (err) {
-		return err;
-	}
-
-	/* Check original message */
-	if (!memcmp(msg, orig, len + sizeof(uint32_t))) {
-		LOG_DBG("%s: Original message intact", prefix);
-	} else {
-		LOG_ERR("%s: Original message modified", prefix);
-		LOG_DBG("%s: orig %s", prefix, bt_hex(orig, sizeof(orig)));
-		LOG_DBG("%s: msg %s", prefix, bt_hex(msg, sizeof(msg)));
-		return -1;
-	}
-
-	if (!memcmp(out, sig, 12)) {
-		LOG_DBG("%s: Success", prefix);
-	} else {
-		LOG_ERR("%s: Failed", prefix);
-		return -1;
-	}
-
-	return 0;
-}
-
-static int smp_sign_test(void)
-{
-	const uint8_t sig1[] = {
-		0x00, 0x00, 0x00, 0x00, 0xb3, 0xa8, 0x59, 0x41,
-		0x27, 0xeb, 0xc2, 0xc0
-	};
-	const uint8_t sig2[] = {
-		0x00, 0x00, 0x00, 0x00, 0x27, 0x39, 0x74, 0xf4,
-		0x39, 0x2a, 0x23, 0x2a
-	};
-	const uint8_t sig3[] = {
-		0x00, 0x00, 0x00, 0x00, 0xb7, 0xca, 0x94, 0xab,
-		0x87, 0xc7, 0x82, 0x18
-	};
-	const uint8_t sig4[] = {
-		0x00, 0x00, 0x00, 0x00, 0x44, 0xe1, 0xe6, 0xce,
-		0x1d, 0xf5, 0x13, 0x68
-	};
-	uint8_t key_s[16];
-	int err;
-
-	/* Use the same key as aes-cmac but swap bytes */
-	sys_memcpy_swap(key_s, key, 16);
-
-	err = sign_test("Test sign0", key_s, M, 0, sig1);
-	if (err) {
-		return err;
-	}
-
-	err = sign_test("Test sign16", key_s, M, 16, sig2);
-	if (err) {
-		return err;
-	}
-
-	err = sign_test("Test sign40", key_s, M, 40, sig3);
-	if (err) {
-		return err;
-	}
-
-	err = sign_test("Test sign64", key_s, M, 64, sig4);
 	if (err) {
 		return err;
 	}
@@ -5672,12 +5298,6 @@ static int smp_self_test(void)
 		return err;
 	}
 
-	err = smp_sign_test();
-	if (err) {
-		LOG_ERR("SMP signing self tests failed");
-		return err;
-	}
-
 	err = smp_f4_test();
 	if (err) {
 		LOG_ERR("SMP f4 self test failed");
@@ -5809,9 +5429,8 @@ int bt_smp_auth_keypress_notify(struct bt_conn *conn, enum bt_conn_auth_keypress
 		return -EINVAL;
 	}
 
-	CHECKIF(!IN_RANGE(type,
-			  BT_CONN_AUTH_KEYPRESS_ENTRY_STARTED,
-			  BT_CONN_AUTH_KEYPRESS_ENTRY_COMPLETED)) {
+	if (!IN_RANGE(type, BT_CONN_AUTH_KEYPRESS_ENTRY_STARTED,
+		      BT_CONN_AUTH_KEYPRESS_ENTRY_COMPLETED)) {
 		LOG_ERR("Refusing to send unknown event type %u", type);
 		return -EINVAL;
 	}
@@ -5972,7 +5591,7 @@ int bt_smp_le_oob_generate_sc_data(struct bt_le_oob_sc_data *le_sc_oob)
 		if (err && err != -EALREADY) {
 			LOG_WRN("Public key re-generation request failed (%d)", err);
 
-			int mutex_err;
+			__maybe_unused int mutex_err;
 
 			mutex_err = k_mutex_unlock(&pub_key_gen.lock);
 			__ASSERT_NO_MSG(mutex_err == 0);
@@ -5986,8 +5605,14 @@ int bt_smp_le_oob_generate_sc_data(struct bt_le_oob_sc_data *le_sc_oob)
 		err = k_condvar_wait(&pub_key_gen.condvar,
 				     &pub_key_gen.lock,
 				     K_SECONDS(30));
-		if (err) {
+		if (err != 0) {
 			LOG_WRN("Public key generation timeout");
+
+			__maybe_unused int mutex_err;
+
+			mutex_err = k_mutex_unlock(&pub_key_gen.lock);
+			__ASSERT_NO_MSG(mutex_err == 0);
+
 			return err;
 		}
 
@@ -6214,23 +5839,6 @@ int bt_smp_auth_pairing_confirm(struct bt_conn *conn)
 	return -EINVAL;
 }
 #endif /* !CONFIG_BT_SMP_SC_PAIR_ONLY */
-
-#if defined(CONFIG_BT_FIXED_PASSKEY)
-int bt_passkey_set(unsigned int passkey)
-{
-	if (passkey == BT_PASSKEY_INVALID || passkey == BT_PASSKEY_RAND) {
-		fixed_passkey = BT_PASSKEY_RAND;
-		return 0;
-	}
-
-	if (passkey > 999999) {
-		return -EINVAL;
-	}
-
-	fixed_passkey = passkey;
-	return 0;
-}
-#endif /* CONFIG_BT_FIXED_PASSKEY */
 
 int bt_smp_start_security(struct bt_conn *conn)
 {

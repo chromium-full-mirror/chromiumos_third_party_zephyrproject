@@ -7,6 +7,10 @@
  */
 
 #include <zephyr/dt-bindings/sensor/lsm6dsv16x.h>
+#include <zephyr/dt-bindings/sensor/lsm6dsv32x.h>
+#include <zephyr/dt-bindings/sensor/lsm6dsv320x.h>
+#include <zephyr/dt-bindings/sensor/lsm6dsv80x.h>
+#include <zephyr/dt-bindings/sensor/ism6hg256x.h>
 #include <zephyr/dt-bindings/sensor/lsm6dso.h>
 #include <zephyr/dt-bindings/sensor/lsm6dso16is.h>
 #include <zephyr/dt-bindings/sensor/lps22hh.h>
@@ -20,12 +24,14 @@
 #include <zephyr/dt-bindings/sensor/lis2du12.h>
 #include <zephyr/dt-bindings/sensor/lis2dux12.h>
 #include <zephyr/dt-bindings/sensor/lis2de12.h>
+#include <zephyr/dt-bindings/sensor/pac194x.h>
 #include <zephyr/dt-bindings/sensor/tmag5273.h>
 #include <zephyr/dt-bindings/sensor/stts22h.h>
 #include <zephyr/dt-bindings/sensor/ina226.h>
 #include <zephyr/dt-bindings/sensor/apds9253.h>
 #include <zephyr/dt-bindings/sensor/tmp11x.h>
 #include <zephyr/dt-bindings/sensor/tmp114.h>
+#include <zephyr/dt-bindings/sensor/icm566xx.h>
 
 /****************************************
  * PLEASE KEEP REG ADDRESSES SEQUENTIAL *
@@ -401,7 +407,8 @@ test_i2c_lsm6dsl: lsm6dsl@38 {
 test_i2c_lsm6dso: lsm6dso@39 {
 	compatible = "st,lsm6dso";
 	reg = <0x39>;
-	irq-gpios = <&test_gpio 0 0>;
+	irq-gpios = <&test_gpio 0 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+	int-open-drain;
 	accel-pm = <LSM6DSO_DT_XL_ULP_MODE>;
 	accel-range = <LSM6DSO_DT_FS_8G>;
 	accel-odr = <LSM6DSO_DT_ODR_1Hz6>;
@@ -756,9 +763,9 @@ test_i2c_lsm6dsv16x: lsm6dsv16x@69 {
 	int1-gpios = <&test_gpio 0 0>;
 	int2-gpios = <&test_gpio 0 0>;
 	accel-range = <LSM6DSV16X_DT_FS_8G>;
-	accel-odr = <LSM6DSV16X_DT_ODR_AT_60Hz>;
+	accel-odr = <LSM6DSVXXX_DT_ODR_AT_60Hz>;
 	gyro-range = <LSM6DSV16X_DT_FS_2000DPS>;
-	gyro-odr = <LSM6DSV16X_DT_ODR_AT_60Hz>;
+	gyro-odr = <LSM6DSVXXX_DT_ODR_AT_60Hz>;
 };
 
 test_i2c_mcp9600: mcp9600@6a {
@@ -784,7 +791,7 @@ test_i2c_bmi08x_accel: bmi08x@6d {
 	int-gpios = <&test_gpio 0 0>;
 	int1-map-io = <0x01>;
 	int2-map-io = <0x00>;
-	int1-conf-io = <0x0A>;
+	int1-conf-io = <0x0a>;
 	int2-conf-io = <0x17>;
 	accel-hz = "800";
 	accel-fs = <4>;
@@ -822,13 +829,13 @@ test_i2c_tsl2540: tsl2540@71 {
 test_i2c_adltc2990@72 {
 	compatible = "adi,adltc2990";
 	reg = <0x72>;
-	status = "okay";
 	measurement-mode = <7 3>;
 	pins-v1-v2-current-resistor = <1>;
 	pin-v1-voltage-divider-resistors = <100 10>;
 	pin-v2-voltage-divider-resistors = <100 10>;
 	pin-v3-voltage-divider-resistors = <100 100>;
 	pin-v4-voltage-divider-resistors = <0 1>;
+	status = "okay";
 };
 
 test_i2c_hm330x@73 {
@@ -869,10 +876,10 @@ test_i2c_lps22df: lps22df@79 {
 	compatible = "st,lps22df";
 	reg = <0x79>;
 	drdy-gpios = <&test_gpio 0 0>;
-	status = "okay";
 	odr = <LPS2xDF_DT_ODR_10HZ>;
 	lpf = <LPS2xDF_DT_LP_FILTER_ODR_4>;
 	avg = <LPS2xDF_DT_AVG_128_SAMPLES>;
+	status = "okay";
 };
 
 test_i2c_hs300x: hs300x@7a {
@@ -884,11 +891,11 @@ test_i2c_lps28dfw: lps28dfw@7b {
 	compatible = "st,lps28dfw";
 	reg = <0x7b>;
 	drdy-gpios = <&test_gpio 0 0>;
-	status = "okay";
 	odr = <LPS2xDF_DT_ODR_10HZ>;
 	lpf = <LPS2xDF_DT_LP_FILTER_ODR_4>;
 	avg = <LPS2xDF_DT_AVG_128_SAMPLES>;
 	fs = <LPS28DFW_DT_FS_MODE_1_1260>;
+	status = "okay";
 };
 
 test_i2c_lis2du12: lis2du12@7c {
@@ -939,12 +946,12 @@ test_i2c_vishay_vcnl36825t: vcnl36825t@81 {
 
 test_i2c_tmag5273: tmag5273@82 {
 	compatible = "ti,tmag5273";
-	status = "okay";
 	reg = <0x82>;
 	int-gpios = <&test_gpio 15 1>;
 
 	operation-mode = <TMAG5273_DT_OPER_MODE_CONTINUOUS>;
 	angle-magnitude-axis = <TMAG5273_DT_ANGLE_MAG_XY>;
+	status = "okay";
 };
 
 test_i2c_ens160: ens160@83 {
@@ -961,8 +968,8 @@ test_i2c_tsl2591: tsl2591@84 {
 
 test_i2c_max31790: max31790@85 {
 	compatible = "maxim,max31790";
-	status = "okay";
 	reg = <0x85>;
+	status = "okay";
 
 	max31790_fan_fault: max31790_fan_fault {
 		compatible = "maxim,max31790-fan-fault";
@@ -971,38 +978,38 @@ test_i2c_max31790: max31790@85 {
 
 	max31790_fan_speed_1: max31790_fan_speed_1 {
 		compatible = "maxim,max31790-fan-speed";
-		status = "okay";
 		channel = <1>;
+		status = "okay";
 	};
 
 	max31790_fan_speed_2: max31790_fan_speed_2 {
 		compatible = "maxim,max31790-fan-speed";
-		status = "okay";
 		channel = <2>;
+		status = "okay";
 	};
 
 	max31790_fan_speed_3: max31790_fan_speed_3 {
 		compatible = "maxim,max31790-fan-speed";
-		status = "okay";
 		channel = <3>;
+		status = "okay";
 	};
 
 	max31790_fan_speed_4: max31790_fan_speed_4 {
 		compatible = "maxim,max31790-fan-speed";
-		status = "okay";
 		channel = <4>;
+		status = "okay";
 	};
 
 	max31790_fan_speed_5: max31790_fan_speed_5 {
 		compatible = "maxim,max31790-fan-speed";
-		status = "okay";
 		channel = <5>;
+		status = "okay";
 	};
 
 	max31790_fan_speed_6: max31790_fan_speed_6 {
 		compatible = "maxim,max31790-fan-speed";
-		status = "okay";
 		channel = <6>;
+		status = "okay";
 	};
 };
 
@@ -1043,10 +1050,10 @@ test_i2c_lis2dux12: lis2dux12@8a {
 
 test_i2c_iis328dq: iis328dq@8b {
 	compatible = "st,iis328dq";
-	status = "okay";
 	reg = <0x8b>;
 	int2-gpios = <&test_gpio 0 0>;
 	threshold-int-pad = <2>;
+	status = "okay";
 };
 
 test_i2c_nct75: test_i2c_nct75@8c {
@@ -1146,7 +1153,6 @@ test_i2c_bmp390: bmp390@99 {
 	compatible = "bosch,bmp390";
 	reg = <0x99>;
 	int-gpios = <&test_gpio 0 0>;
-	osr-press = <0x01>;
 	odr = "12.5";
 	osr-press = <8>;
 	osr-temp = <1>;
@@ -1156,10 +1162,10 @@ test_i2c_bmp390: bmp390@99 {
 apds_9306: apds9306@9a {
 	compatible = "avago,apds9306";
 	reg = <0x9a>;
-	status = "okay";
 	gain = <1>;
 	resolution = <13>;
 	measurement-period = <2000>;
+	status = "okay";
 };
 
 test_i2c_wsen_hids_2525020210002: wsen_hids_2525020210002@9b {
@@ -1171,11 +1177,11 @@ test_i2c_wsen_hids_2525020210002: wsen_hids_2525020210002@9b {
 test_i2c_ilps22qs: ilps22qs@9c {
 	compatible = "st,ilps22qs";
 	reg = <0x9c>;
-	status = "okay";
 	odr = <LPS2xDF_DT_ODR_10HZ>;
 	lpf = <LPS2xDF_DT_LP_FILTER_ODR_4>;
 	avg = <LPS2xDF_DT_AVG_128_SAMPLES>;
 	fs = <ILPS22QS_DT_FS_MODE_1_1260>;
+	status = "okay";
 };
 
 test_i2c_sts4x: sts4x@9d {
@@ -1201,8 +1207,8 @@ test_i2c_npm2100: npm2100@9f {
 
 test_i2c_mlx90394: mlx90394@a0 {
 	compatible = "melexis,mlx90394";
-	status = "okay";
 	reg = <0xa0>;
+	status = "okay";
 };
 
 test_i2c_scd40: scd40@a1 {
@@ -1223,6 +1229,7 @@ test_i2c_ina236: ina236@a2 {
 test_i2c_as6212: as6212@a3 {
 	compatible = "ams,as6212";
 	reg = <0xa3>;
+	alert-gpios = <&test_gpio 0 0>;
 };
 
 test_i2c_p3t1755: p3t1755@a4 {
@@ -1260,11 +1267,11 @@ test_i2c_lis2duxs12: lis2duxs12@a7 {
 
 test_i2c_tmag3001: tmag3001@a8 {
 	compatible = "ti,tmag3001";
-	status = "okay";
 	reg = <0xa8>;
 	int-gpios = <&test_gpio 15 1>;
 	operation-mode = <TMAG5273_DT_OPER_MODE_CONTINUOUS>;
 	angle-magnitude-axis = <TMAG5273_DT_ANGLE_MAG_XY>;
+	status = "okay";
 };
 
 test_i2c_tmp435: tmp435@a9 {
@@ -1476,4 +1483,298 @@ test_rv3032: rv3032c7@c2 {
 test_i2c_as6221: as6221@c3 {
 	compatible = "ams,as6221";
 	reg = <0xc3>;
+	alert-gpios = <&test_gpio 0 0>;
+};
+
+test_i2c_opt3004: opt3004@c4 {
+	compatible = "ti,opt3004";
+	reg = <0xc4>;
+};
+
+test_i2c_max30210: max30210@c5 {
+	compatible = "adi,max30210";
+	reg = <0xc5>;
+	interrupt-gpios = <&test_gpio 0 0>;
+};
+
+test_i2c_lsm6dsv320x: lsm6dsv320x@c6 {
+	compatible = "st,lsm6dsv320x";
+	reg = <0xc6>;
+	int1-gpios = <&test_gpio 0 0>;
+	int2-gpios = <&test_gpio 0 0>;
+	accel-range = <LSM6DSV320X_DT_FS_8G>;
+	accel-odr = <LSM6DSVXXX_DT_ODR_AT_60Hz>;
+	gyro-range = <LSM6DSV320X_DT_FS_2000DPS>;
+	gyro-odr = <LSM6DSVXXX_DT_ODR_AT_60Hz>;
+};
+
+test_i2c_lsm6dsv80x: lsm6dsv80x@c7 {
+	compatible = "st,lsm6dsv80x";
+	reg = <0xc7>;
+	int1-gpios = <&test_gpio 0 0>;
+	int2-gpios = <&test_gpio 0 0>;
+	accel-range = <LSM6DSV80X_DT_FS_8G>;
+	accel-odr = <LSM6DSVXXX_DT_ODR_AT_60Hz>;
+	gyro-range = <LSM6DSV80X_DT_FS_2000DPS>;
+	gyro-odr = <LSM6DSVXXX_DT_ODR_AT_60Hz>;
+};
+
+test_i2c_ism6hg256x: ism6hg256x@c8 {
+	compatible = "st,ism6hg256x";
+	reg = <0xc8>;
+	int1-gpios = <&test_gpio 0 0>;
+	int2-gpios = <&test_gpio 0 0>;
+	accel-range = <LSM6DSV80X_DT_FS_8G>;
+	accel-odr = <LSM6DSVXXX_DT_ODR_AT_60Hz>;
+	gyro-range = <LSM6DSV80X_DT_FS_2000DPS>;
+	gyro-odr = <LSM6DSVXXX_DT_ODR_AT_60Hz>;
+};
+
+test_i2c_ltr553: ltr553@c9 {
+	compatible = "liteon,ltr553";
+	reg = <0xc9>;
+};
+
+test_i2c_stcc4: stcc4@ca {
+	compatible = "sensirion,stcc4";
+	reg = <0xca>;
+	measurement-mode = <0>;
+};
+
+test_i2c_qmi8658a: qmi8658a@cb {
+	compatible = "qst,qmi8658a";
+	reg = <0xcb>;
+	int-gpios = <&test_gpio 0 0>;
+};
+
+test_i2c_npm10xx: npm10xx@cc {
+	compatible = "nordic,npm10xx";
+	reg = <0xcc>;
+
+	sensor {
+		compatible = "nordic,npm10xx-adc";
+	};
+};
+
+test_i2c_adxl355: adxl55@cd {
+	compatible = "adi,adxl355";
+	reg = <0xcd>;
+	int1-gpios = <&test_gpio 0 0>;
+};
+
+test_i2c_htu21d: htu21d@ce {
+	compatible = "meas,htu21d";
+	reg = <0xce>;
+};
+
+test_i2c_cht8315: cht8315@cf {
+	compatible = "sensylink,cht8315";
+	reg = <0xcf>;
+	alert-gpios = <&test_gpio 0 0>;
+};
+
+test_i2c_pac194x: pac194x@d0 {
+	compatible = "microchip,pac194x";
+	reg = <0xd0>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+	microchip,refresh-mode = <PAC_REFRESH_AUTO_NOWAIT>;
+	status = "okay";
+
+	channel@1 {
+		reg = <0x1>;
+		friendly-name = "CPU";
+		microchip,shunt-resistor-micro-ohms = <4000>;
+		microchip,vbus-mode = <PAC_UNIPOLAR_FSR>;
+		microchip,vsense-mode = <PAC_UNIPOLAR_FSR>;
+		microchip,accumulation-mode = <PAC_ACCUM_VPOWER>;
+	};
+
+	channel@2 {
+		reg = <0x2>;
+		friendly-name = "MEM";
+		microchip,shunt-resistor-micro-ohms = <4000>;
+		microchip,vbus-mode = <PAC_BIPOLAR_FSR>;
+		microchip,vsense-mode = <PAC_BIPOLAR_HALF_FSR>;
+		microchip,accumulation-mode = <PAC_ACCUM_VPOWER>;
+	};
+
+	channel@3 {
+		reg = <0x3>;
+		friendly-name = "GPU";
+		microchip,shunt-resistor-micro-ohms = <4000>;
+		microchip,vbus-mode = <PAC_UNIPOLAR_FSR>;
+		microchip,vsense-mode = <PAC_UNIPOLAR_FSR>;
+		microchip,accumulation-mode = <PAC_ACCUM_VBUS>;
+	};
+
+	channel@4 {
+		reg = <0x4>;
+		friendly-name = "NET";
+		microchip,shunt-resistor-micro-ohms = <4000>;
+		microchip,vbus-mode = <PAC_UNIPOLAR_FSR>;
+		microchip,vsense-mode = <PAC_UNIPOLAR_FSR>;
+		microchip,accumulation-mode = <PAC_ACCUM_VBUS>;
+	};
+};
+
+test_i2c_fdc1004: fdc1004@d1 {
+	compatible = "ti,fdc1004";
+	reg = <0xd1>;
+	measure-rate = <100>;
+	ti,capdac = <0 0 0 0>;
+};
+
+test_i2c_htu31d: htu31d@d2 {
+	compatible = "meas,htu31d";
+	reg = <0xd2>;
+};
+
+test_i2c_ms5637: ms5637@d3 {
+	compatible = "meas,ms5637";
+	reg = <0xd3>;
+};
+
+test_i2c_max30102: max30102@d4 {
+	compatible = "maxim,max30102";
+	reg = <0xd4>;
+	acq-mode = "multi-led";
+};
+
+test_i2c_tmp451: tmp451@d5 {
+	compatible = "ti,tmp451";
+	reg = <0xd5>;
+	alert-gpios = <&test_gpio 0 0>;
+};
+
+test_i2c_icm40627: icm40627@d6 {
+	compatible = "invensense,icm40627";
+	reg = <0xd6>;
+	int-gpios = <&test_gpio 0 0>;
+	accel-hz = <100>;
+	gyro-hz = <100>;
+	accel-fs = <16>;
+	gyro-fs = <2000>;
+};
+
+test_i2c_max30009: max30009@d7 {
+	compatible = "adi,max30009";
+	reg = <0xd7>;
+	int-gpios = <&test_gpio 0 0>;
+};
+
+test_i2c_adxl313: adxl313@d8 {
+	compatible = "adi,adxl313";
+	reg = <0xd8>;
+};
+
+test_i2c_icm56686: icm56686@d9 {
+	compatible = "invensense,icm56686";
+	reg = <0xd9>;
+	int-gpios = <&test_gpio 0 GPIO_ACTIVE_HIGH>;
+
+	accel-fs = <0>;
+	accel-odr = <13>;
+	accel-lpf = <1>;
+	accel-pwr-mode = <2>;
+
+	gyro-fs = <0>;
+	gyro-odr = <13>;
+	gyro-lpf = <1>;
+	gyro-pwr-mode = <2>;
+};
+
+test_i2c_ltc4286: ltc4286@da {
+	compatible = "adi,ltc4286";
+	reg = <0xda>;
+	reboot-gpios = <&test_gpio 0 0>;
+	op-status-gpios = <&test_gpio 0 0>;
+	oc-status-gpios = <&test_gpio 0 0>;
+	comp-out-gpios = <&test_gpio 0 0>;
+	fault-out-gpios = <&test_gpio 0 0>;
+	power-good-gpios = <&test_gpio 0 0>;
+	alert-gpios = <&test_gpio 0 0>;
+};
+
+test_i2c_xgzp68xxd: xgzp68xxd@db {
+	compatible = "cfsensor,xgzp68xxd";
+	reg = <0xdb>;
+	k-value = <8>;
+	status = "okay";
+};
+
+test_i2c_pmsa003i: pmsa003i@dc {
+	compatible = "plantower,pmsa003i";
+	reg = <0xdc>;
+	reset-gpios = <&test_gpio 0 GPIO_ACTIVE_LOW>;
+	set-gpios = <&test_gpio 0 GPIO_ACTIVE_HIGH>;
+};
+
+test_i2c_tcs34725: tcs34725@dd {
+	compatible = "ams,tcs34725";
+	reg = <0xdd>;
+};
+
+test_i2c_icm42605: icm42605@db {
+	compatible = "invensense,icm42605";
+	reg = <0xdb>;
+	int-gpios = <&test_gpio 0 0>;
+};
+
+test_i2c_vl53l5cx: vl53l5cx@de {
+	compatible = "st,vl53l5cx";
+	reg = <0xde>;
+};
+
+test_i2c_as7341: as7341@df {
+	compatible = "ams,as7341";
+	reg = <0xdf>;
+};
+
+test_i2c_cht8305: cht8305@e0 {
+	compatible = "sensylink,cht8305";
+	reg = <0xe0>;
+	heater;
+	disable-clock-stretching;
+};
+
+test_i2c_sts35: sts35@e1 {
+	compatible = "sensirion,sts35";
+	reg = <0xe1>;
+};
+
+test_i2c_tsl2522: tsl2522@e2 {
+	compatible = "ams,tsl2522";
+	reg = <0xe2>;
+	measurement-time-steps = <180>;
+	number-of-samples = <256>;
+	int-gpios = <&test_gpio 0 0>;
+};
+
+test_i2c_stc31: stc31@e3 {
+	compatible = "sensirion,stc31";
+	reg = <0xe3>;
+	binary-gas = <0x0001>;
+};
+
+test_i2c_adxl373: adxl373@e4 {
+	compatible = "adi,adxl373";
+	reg = <0xe4>;
+	int1-gpios = <&test_gpio 0 0>;
+};
+
+test_i2c_ictx53xx: ictx53xx@e5 {
+	compatible = "invensense,ictx53xx";
+	reg = <0xe5>;
+};
+
+test_i2c_scd30: scd30@e6 {
+	compatible = "sensirion,scd30";
+	reg = <0xe6>;
+	measurement-interval = <2>;
+};
+
+test_i2c_opt4048: opt4048@e7 {
+	compatible = "ti,opt4048";
+	reg = <0xe7>;
 };

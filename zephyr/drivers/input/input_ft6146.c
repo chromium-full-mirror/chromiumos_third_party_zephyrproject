@@ -74,9 +74,12 @@ LOG_MODULE_REGISTER(ft6146, CONFIG_INPUT_LOG_LEVEL);
 
 struct ft6146_data {
 	const struct device *dev;
-	struct gpio_callback int_cb;
 	struct k_work work;
+#ifdef CONFIG_INPUT_FT6146_INTERRUPT
+	struct gpio_callback int_cb;
+#else
 	struct k_timer poll_timer;
+#endif
 };
 
 struct ft6146_config {
@@ -132,14 +135,14 @@ static void ft6146_poll_timer_handler(struct k_timer *timer)
 {
 	struct ft6146_data *data = CONTAINER_OF(timer, struct ft6146_data, poll_timer);
 
-	k_work_submit(&data->work);
+	input_work_submit(&data->work);
 }
 #else
 static void ft6146_isr_handler(const struct device *dev, struct gpio_callback *cb, uint32_t pins)
 {
 	struct ft6146_data *data = CONTAINER_OF(cb, struct ft6146_data, int_cb);
 
-	k_work_submit(&data->work);
+	input_work_submit(&data->work);
 }
 #endif
 
@@ -153,7 +156,7 @@ static int ft6146_reset(const struct device *dev)
 	}
 
 	if (!device_is_ready(config->reset_gpio.port)) {
-		LOG_ERR("Reset GPIO not ready");
+		LOG_ERR_DEVICE_NOT_READY(config->reset_gpio.port);
 		return -ENODEV;
 	}
 
@@ -184,7 +187,7 @@ static int ft6146_init(const struct device *dev)
 	int ret;
 
 	if (!i2c_is_ready_dt(&config->i2c)) {
-		LOG_ERR("I2C bus not ready");
+		LOG_ERR_DEVICE_NOT_READY(config->i2c.bus);
 		return -ENODEV;
 	}
 
@@ -201,7 +204,7 @@ static int ft6146_init(const struct device *dev)
 
 #ifdef CONFIG_INPUT_FT6146_INTERRUPT
 	if (!gpio_is_ready_dt(&config->int_gpio)) {
-		LOG_ERR("Interrupt GPIO controller device not ready");
+		LOG_ERR_DEVICE_NOT_READY(config->int_gpio.port);
 		return -ENODEV;
 	}
 
@@ -211,23 +214,23 @@ static int ft6146_init(const struct device *dev)
 		return ret;
 	}
 
-	ret = gpio_pin_interrupt_configure_dt(&config->int_gpio, GPIO_INT_EDGE_TO_ACTIVE);
-	if (ret < 0) {
-		LOG_ERR("Failed to configure interrupt: %d", ret);
-		return ret;
-	}
-
 	gpio_init_callback(&data->int_cb, ft6146_isr_handler, BIT(config->int_gpio.pin));
 	ret = gpio_add_callback(config->int_gpio.port, &data->int_cb);
 	if (ret < 0) {
 		LOG_ERR("Failed to add callback: %d", ret);
 		return ret;
 	}
+
+	ret = gpio_pin_interrupt_configure_dt(&config->int_gpio, GPIO_INT_EDGE_TO_ACTIVE);
+	if (ret < 0) {
+		LOG_ERR("Failed to configure interrupt: %d", ret);
+		return ret;
+	}
 #else
 	/* Initialize polling timer */
 	k_timer_init(&data->poll_timer, ft6146_poll_timer_handler, NULL);
-	k_timer_start(&data->poll_timer, K_MSEC(CONFIG_INPUT_FT6146_PERIOD),
-		      K_MSEC(CONFIG_INPUT_FT6146_PERIOD));
+	k_timer_start(&data->poll_timer, K_MSEC(CONFIG_INPUT_FT6146_PERIOD_MS),
+		      K_MSEC(CONFIG_INPUT_FT6146_PERIOD_MS));
 #endif
 
 	return ret;

@@ -85,7 +85,7 @@ static void i2c_kb1200_isr(const struct device *dev)
 		data->index += receive_bytes;
 		if (config->fsmbm->FSMBMPF & FSMBM_BLOCK_FINISH_EVENT) {
 			/* continue block */
-			/* Check next protocl information */
+			/* Check next protocol information */
 			remain = data->msg_len - data->index;
 			uint32_t NextLen =
 				(remain > FSMBM_BUFFER_SIZE) ? FSMBM_BUFFER_SIZE : remain;
@@ -232,6 +232,8 @@ static int i2c_kb1200_poll_read(const struct device *dev, struct i2c_msg msg, ui
 /* I2C Master api functions */
 static int i2c_kb1200_configure(const struct device *dev, uint32_t dev_config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct i2c_kb1200_config *config = dev->config;
 	uint32_t speed;
 
@@ -269,6 +271,8 @@ static int i2c_kb1200_configure(const struct device *dev, uint32_t dev_config)
 
 static int i2c_kb1200_get_config(const struct device *dev, uint32_t *dev_config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct i2c_kb1200_config *config = dev->config;
 
 	if ((config->fsmbm->FSMBMCFG & FSMBM_FUNCTION_ENABLE) == 0x00) {
@@ -298,6 +302,8 @@ static int i2c_kb1200_get_config(const struct device *dev, uint32_t *dev_config)
 static int i2c_kb1200_transfer(const struct device *dev, struct i2c_msg *msgs, uint8_t num_msgs,
 			       uint16_t addr)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct i2c_kb1200_data *data = dev->data;
 	int ret = 0;
 
@@ -334,8 +340,9 @@ static DEVICE_API(i2c, i2c_kb1200_api) = {
 #endif
 };
 
-#define KB1200_FSMBM_DEV(inst) DEVICE_DT_INST_GET(inst),
-static const struct device *const fsmbm_devices[] = {DT_INST_FOREACH_STATUS_OKAY(KB1200_FSMBM_DEV)};
+static const struct device *const fsmbm_devices[] = {
+	DT_INST_FOREACH_STATUS_OKAY(DEVICE_DT_INST_GET_COMMA)
+};
 static void i2c_kb1200_isr_wrap(void)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(fsmbm_devices); i++) {

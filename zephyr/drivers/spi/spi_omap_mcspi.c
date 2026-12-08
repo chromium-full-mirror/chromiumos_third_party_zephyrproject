@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2025 Texas Instruments Incorporated
+ * Copyright (c) 2026 Siemens Mobility GmbH
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -78,8 +79,8 @@ struct omap_mcspi_regs {
 #define OMAP_MCSPI_CHCTRL_EN     BIT(0)         /* Channel enable */
 
 /* Channel Status Register */
-#define OMAP_MCSPI_CHSTAT_TXFFE BIT(3) /* Transmit buffer empty registe */
-#define OMAP_MCSPI_CHSTAT_RXFFE BIT(5) /* Receive buffer empty registe */
+#define OMAP_MCSPI_CHSTAT_TXFFE BIT(3) /* Transmit buffer empty register */
+#define OMAP_MCSPI_CHSTAT_RXFFE BIT(5) /* Receive buffer empty register */
 #define OMAP_MCSPI_CHSTAT_EOT   BIT(2) /* End of transfer status */
 #define OMAP_MCSPI_CHSTAT_TXS   BIT(1) /* Transmit register empty status */
 #define OMAP_MCSPI_CHSTAT_RXS   BIT(0) /* Receiver register full status */
@@ -111,12 +112,43 @@ struct omap_mcspi_data {
 static void omap_mcspi_channel_enable(const struct device *dev, bool enable)
 {
 	struct omap_mcspi_regs *regs = DEV_REGS(dev);
-	uint8_t chan = DEV_DATA(dev)->ctx.config->slave;
+	uint8_t chan = DEV_DATA(dev)->ctx.config->peripheral;
 
 	if (enable) {
 		regs->CHAN[chan].CHCTRL |= OMAP_MCSPI_CHCTRL_EN;
 	} else {
 		regs->CHAN[chan].CHCTRL &= ~OMAP_MCSPI_CHCTRL_EN;
+	}
+}
+
+static void omap_mcspi_hw_cs_control(const struct device *dev, bool enabled)
+{
+	struct omap_mcspi_regs *regs = DEV_REGS(dev);
+	uint8_t chan = DEV_DATA(dev)->ctx.config->peripheral;
+	struct omap_mcspi_data *data = DEV_DATA(dev);
+
+	/*
+	 * This works due to omap_mcspi_transceive_one writing data->chconf to the
+	 * CHCONF register, meaning we also can't just write into CHCONF directly.
+	 * After the transfer we can clear the FORCE bit directly inside the
+	 * register.
+	 */
+	if (enabled) {
+		data->chconf |= OMAP_MCSPI_CHCONF_FORCE;
+	} else {
+		regs->CHAN[chan].CHCONF &= ~OMAP_MCSPI_CHCONF_FORCE;
+	}
+}
+
+static void omap_mcspi_cs_control(const struct device *dev, bool enabled)
+{
+	struct omap_mcspi_data *data = DEV_DATA(dev);
+	struct spi_context *ctx = &data->ctx;
+
+	if (spi_cs_is_gpio(ctx->config)) {
+		spi_context_cs_control(ctx, enabled);
+	} else {
+		omap_mcspi_hw_cs_control(dev, enabled);
 	}
 }
 
@@ -128,7 +160,7 @@ static void omap_mcspi_set_mode(const struct device *dev, bool is_peripheral)
 	/* disable system test mode */
 	modulctrl &= ~(OMAP_MCSPI_MODULCTRL_SYSTEST);
 
-	/* set controller or peripheral (master/slave) */
+	/* set controller or peripheral */
 	if (is_peripheral) {
 		modulctrl |= OMAP_MCSPI_MODULCTRL_MS;
 	} else {
@@ -191,9 +223,9 @@ static int omap_mcspi_configure(const struct device *dev, const struct spi_confi
 	struct omap_mcspi_data *data = DEV_DATA(dev);
 	struct omap_mcspi_regs *regs = DEV_REGS(dev);
 	struct spi_context *ctx = &data->ctx;
-	uint8_t chan = config->slave;
+	uint8_t chan = config->peripheral;
 	uint8_t word_size = SPI_WORD_SIZE_GET(config->operation);
-	bool is_peripheral = config->operation & SPI_OP_MODE_SLAVE;
+	bool is_peripheral = config->operation & SPI_OP_MODE_PERIPHERAL;
 	int rv;
 
 	if (spi_context_configured(ctx, config)) {
@@ -205,13 +237,13 @@ static int omap_mcspi_configure(const struct device *dev, const struct spi_confi
 		return -ENOTSUP;
 	}
 
-	if (is_peripheral && !IS_ENABLED(CONFIG_SPI_SLAVE)) {
-		LOG_ERR("Kconfig for SPI slave mode is not enabled");
+	if (is_peripheral && !IS_ENABLED(CONFIG_SPI_PERIPHERAL)) {
+		LOG_ERR("Kconfig for SPI peripheral mode is not enabled");
 		return -ENOTSUP;
 	}
 
 	if (chan >= cfg->num_cs) {
-		LOG_ERR("invalid slave selected");
+		LOG_ERR("invalid peripheral selected");
 		return -EINVAL;
 	}
 
@@ -238,7 +270,6 @@ static int omap_mcspi_configure(const struct device *dev, const struct spi_confi
 		if (ch != chan) {
 			/* only when MODULCTRL_SINGLE is set */
 			regs->CHAN[ch].CHCTRL &= ~OMAP_MCSPI_CHCTRL_EN;
-			regs->CHAN[ch].CHCONF &= ~OMAP_MCSPI_CHCONF_FORCE;
 		}
 
 		/* disable FIFO for all channels */
@@ -294,13 +325,6 @@ static int omap_mcspi_configure(const struct device *dev, const struct spi_confi
 		data->chconf &= ~OMAP_MCSPI_CHCONF_PHA;
 	}
 
-	/* set force */
-	if (!spi_cs_is_gpio(config)) {
-		data->chconf |= OMAP_MCSPI_CHCONF_FORCE;
-	} else {
-		data->chconf &= ~OMAP_MCSPI_CHCONF_FORCE;
-	}
-
 	rv = omap_mcspi_configure_clk_freq(dev, config->frequency, cfg->clock_frequency);
 	if (rv != 0) {
 		return rv;
@@ -315,8 +339,16 @@ static int omap_mcspi_wait_for_reg_bit(volatile uint32_t *reg, uint8_t bit)
 {
 	uint32_t retries = 0;
 
+	/*
+	 * At megahertz clock rates a FIFO fills or drains within microseconds,
+	 * while no sleep is shorter than a tick. Poll for as long as a tick lasts,
+	 * and sleep between the polls only if the wait is longer than that.
+	 */
+	if (WAIT_FOR((*reg & bit) != 0, k_ticks_to_us_ceil32(1), NULL)) {
+		return 0;
+	}
+
 	while ((*reg & bit) == 0) {
-		/* timeout = 1ms */
 		if (retries++ > OMAP_MCSPI_REG_RETRIES) {
 			return -ETIMEDOUT;
 		}
@@ -376,10 +408,11 @@ static int omap_mcspi_transceive_pio(const struct device *dev, size_t count)
 	struct omap_mcspi_regs *regs = DEV_REGS(dev);
 	struct spi_context *ctx = &data->ctx;
 	const uint32_t word_mask = (1ULL << SPI_WORD_SIZE_GET(ctx->config->operation)) - 1;
-	const uint8_t chan = ctx->config->slave;
+	const uint8_t chan = ctx->config->peripheral;
 	const uint8_t dfs = data->dfs;
 	const uint8_t *tx_buf = ctx->tx_buf;
 	uint8_t *rx_buf = ctx->rx_buf;
+	int ret = 0;
 
 	volatile uint32_t *chstat = &regs->CHAN[chan].CHSTAT;
 	volatile uint32_t *tx_reg = &regs->CHAN[chan].TX;
@@ -391,9 +424,10 @@ static int omap_mcspi_transceive_pio(const struct device *dev, size_t count)
 		*tx_reg = 0;
 
 		while (count != 0) {
-			if (omap_mcspi_wait_for_reg_bit(chstat, OMAP_MCSPI_CHSTAT_RXS)) {
+			ret = omap_mcspi_wait_for_reg_bit(chstat, OMAP_MCSPI_CHSTAT_RXS);
+			if (ret != 0) {
 				LOG_ERR("RXS timed out");
-				return count;
+				goto out;
 			}
 
 			read_rx(rx_buf, rx_reg, dfs, word_mask);
@@ -403,9 +437,10 @@ static int omap_mcspi_transceive_pio(const struct device *dev, size_t count)
 		}
 
 		/* Make sure RX FIFO is empty */
-		if (omap_mcspi_wait_for_reg_bit(chstat, OMAP_MCSPI_CHSTAT_RXFFE) != 0) {
+		ret = omap_mcspi_wait_for_reg_bit(chstat, OMAP_MCSPI_CHSTAT_RXFFE);
+		if (ret != 0) {
 			LOG_ERR("RXFFE timed out");
-			return count;
+			goto out;
 		}
 
 		/* TX only */
@@ -414,9 +449,10 @@ static int omap_mcspi_transceive_pio(const struct device *dev, size_t count)
 			size_t num_words = MIN(count, (data->fifo_depth / 2) / dfs);
 
 			/* Make sure TX FIFO is empty */
-			if (omap_mcspi_wait_for_reg_bit(chstat, OMAP_MCSPI_CHSTAT_TXFFE)) {
+			ret = omap_mcspi_wait_for_reg_bit(chstat, OMAP_MCSPI_CHSTAT_TXFFE);
+			if (ret != 0) {
 				LOG_ERR("TXFFE timed out");
-				return count;
+				goto out;
 			}
 
 			/* Write and fill the entire TX FIFO */
@@ -429,9 +465,20 @@ static int omap_mcspi_transceive_pio(const struct device *dev, size_t count)
 		}
 
 		/* Make sure TX FIFO is empty */
-		if (omap_mcspi_wait_for_reg_bit(chstat, OMAP_MCSPI_CHSTAT_TXFFE)) {
+		ret = omap_mcspi_wait_for_reg_bit(chstat, OMAP_MCSPI_CHSTAT_TXFFE);
+		if (ret != 0) {
 			LOG_ERR("TXFFE timed out");
-			return count;
+			goto out;
+		}
+
+		/*
+		 * The FIFO is empty once its last word is in the shift register:
+		 * wait until that word has been shifted out as well.
+		 */
+		ret = omap_mcspi_wait_for_reg_bit(chstat, OMAP_MCSPI_CHSTAT_EOT);
+		if (ret != 0) {
+			LOG_ERR("EOT timed out");
+			goto out;
 		}
 
 		/* Both RX and TX */
@@ -440,9 +487,10 @@ static int omap_mcspi_transceive_pio(const struct device *dev, size_t count)
 			size_t num_words = MIN(count, (data->fifo_depth / 2) / dfs);
 
 			/* Make sure TX FIFO is empty */
-			if (omap_mcspi_wait_for_reg_bit(chstat, OMAP_MCSPI_CHSTAT_TXFFE)) {
+			ret = omap_mcspi_wait_for_reg_bit(chstat, OMAP_MCSPI_CHSTAT_TXFFE);
+			if (ret != 0) {
 				LOG_ERR("TXFFE timed out");
-				return count;
+				goto out;
 			}
 
 			/* Write and fill the entire TX FIFO */
@@ -453,9 +501,10 @@ static int omap_mcspi_transceive_pio(const struct device *dev, size_t count)
 
 			/* Read and empty the entire RX FIFO */
 			for (int i = 0; i < num_words; i++) {
-				if (omap_mcspi_wait_for_reg_bit(chstat, OMAP_MCSPI_CHSTAT_RXS)) {
+				ret = omap_mcspi_wait_for_reg_bit(chstat, OMAP_MCSPI_CHSTAT_RXS);
+				if (ret != 0) {
 					LOG_ERR("RXS timed out");
-					return count;
+					goto out;
 				}
 
 				read_rx(rx_buf, rx_reg, dfs, word_mask);
@@ -466,9 +515,10 @@ static int omap_mcspi_transceive_pio(const struct device *dev, size_t count)
 		}
 	}
 
+out:
 	omap_mcspi_channel_enable(dev, false);
 
-	return count;
+	return ret;
 }
 
 static int omap_mcspi_transceive_one(const struct device *dev)
@@ -476,7 +526,7 @@ static int omap_mcspi_transceive_one(const struct device *dev)
 	struct omap_mcspi_data *data = DEV_DATA(dev);
 	struct omap_mcspi_regs *regs = DEV_REGS(dev);
 	struct spi_context *ctx = &data->ctx;
-	const uint8_t chan = ctx->config->slave;
+	const uint8_t chan = ctx->config->peripheral;
 	const uint8_t *tx_buf = ctx->tx_buf;
 	uint8_t *rx_buf = ctx->rx_buf;
 	size_t count = spi_context_max_continuous_chunk(ctx);
@@ -565,12 +615,12 @@ static int omap_mcspi_transceive_all(const struct device *dev, const struct spi_
 	ret = omap_mcspi_configure(dev, config, tx_bufs, rx_bufs);
 	if (ret) {
 		LOG_ERR("An error occurred in the SPI configuration");
-		goto cleanup;
+		goto cleanup_no_cs;
 	}
 
 	spi_context_buffers_setup(ctx, tx_bufs, rx_bufs, data->dfs);
 
-	spi_context_cs_control(ctx, true);
+	omap_mcspi_cs_control(dev, true);
 
 	while (spi_context_tx_on(ctx) || spi_context_rx_on(ctx)) {
 		ret = omap_mcspi_transceive_one(dev);
@@ -583,8 +633,9 @@ static int omap_mcspi_transceive_all(const struct device *dev, const struct spi_
 	}
 
 cleanup:
-	spi_context_cs_control(ctx, false);
+	omap_mcspi_cs_control(dev, false);
 
+cleanup_no_cs:
 	if (!(config->operation & SPI_LOCK_ON)) {
 		spi_context_release(ctx, ret);
 	}
@@ -642,6 +693,24 @@ static int omap_mcspi_init(const struct device *dev)
 
 	data->fifo_depth = FIELD_GET(OMAP_MCSPI_HWINFO_FFNBYTE, regs->HWINFO) << 4;
 
+	/*
+	 * The reset above clears EPOL on every channel, which makes SPIEN
+	 * active high and so leaves the line asserted while the channel sits
+	 * unused. A peripheral whose chip select is active low is then
+	 * selected from here until its own first transfer configures the
+	 * channel, and it takes every transfer meant for another peripheral
+	 * as its own. Deassert them all up front; a channel that really is
+	 * active high has EPOL cleared again when it is configured.
+	 */
+	ARRAY_FOR_EACH(regs->CHAN, ch) {
+		regs->CHAN[ch].CHCONF &= ~OMAP_MCSPI_CHCONF_FORCE;
+		regs->CHAN[ch].CHCONF |= OMAP_MCSPI_CHCONF_EPOL;
+	}
+
+	ret = spi_context_cs_configure_all(&data->ctx);
+	if (ret < 0) {
+		return ret;
+	}
 	spi_context_unlock_unconditionally(&data->ctx);
 
 	return 0;

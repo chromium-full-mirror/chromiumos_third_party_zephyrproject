@@ -19,7 +19,6 @@
 
 #include "common/bt_str.h"
 
-#include "mesh.h"
 #include "net.h"
 #include "rpl.h"
 #include "transport.h"
@@ -72,6 +71,7 @@ static struct bt_mesh_proxy_client {
 };
 
 static bool service_registered;
+static bool adv_restart_pending;
 
 static struct bt_mesh_proxy_client *find_client(struct bt_conn *conn)
 {
@@ -83,6 +83,11 @@ static ssize_t gatt_recv(struct bt_conn *conn,
 			 uint16_t len, uint16_t offset, uint8_t flags)
 {
 	const uint8_t *data = buf;
+
+	if (find_client(conn)->cli == NULL) {
+		LOG_WRN("No Proxy Client found");
+		return -ENOTCONN;
+	}
 
 	if (len < 1) {
 		LOG_WRN("Too small Proxy PDU");
@@ -480,12 +485,6 @@ static const struct bt_data net_id_ad[] = {
 	BT_DATA(BT_DATA_SVC_DATA16, proxy_svc_data, NET_ID_LEN),
 };
 
-static int randomize_bt_addr(void)
-{
-	/* TODO: There appears to be no way to force an RPA/NRPA refresh. */
-	return 0;
-}
-
 static int enc_id_adv(struct bt_mesh_subnet *sub, uint8_t type,
 		      uint8_t hash[16], int32_t duration)
 {
@@ -509,15 +508,11 @@ static int enc_id_adv(struct bt_mesh_subnet *sub, uint8_t type,
 		return err;
 	}
 
-	/* MshPRTv1.1: 7.2.2.2.4: The AdvA field shall be regenerated whenever the Random field is
-	 * regenerated.
+	/* MshPRTv1.1: 7.2.2.2.4 and 7.2.2.2.5: The AdvA field shall be regenerated whenever the
+	 * Random field is regenerated. The callers regenerate the Random field before every
+	 * advertising start, and the host generates a new NRPA on every start with
+	 * BT_LE_ADV_OPT_USE_NRPA.
 	 */
-	err = randomize_bt_addr();
-	if (err) {
-		LOG_ERR("AdvA refresh failed: %d", err);
-		return err;
-	}
-
 	proxy_svc_data[2] = type;
 	memcpy(&proxy_svc_data[3], &hash[8], 8);
 
@@ -928,6 +923,11 @@ static ssize_t proxy_ccc_write(struct bt_conn *conn,
 	}
 
 	client = find_client(conn);
+	if (client->cli == NULL) {
+		LOG_WRN("No Proxy Client found");
+		return -ENOTCONN;
+	}
+
 	if (client->filter_type == NONE) {
 		client->filter_type = ACCEPT;
 		bt_mesh_wq_submit(&client->send_beacons);
@@ -958,11 +958,9 @@ static struct bt_gatt_attr proxy_attrs[] = {
 
 static struct bt_gatt_service proxy_svc = BT_GATT_SERVICE(proxy_attrs);
 
-int bt_mesh_proxy_gatt_enable(void)
+static int proxy_gatt_service_register(void)
 {
 	int err;
-
-	LOG_DBG("");
 
 	if (!bt_mesh_is_provisioned()) {
 		return -ENOTSUP;
@@ -984,6 +982,20 @@ int bt_mesh_proxy_gatt_enable(void)
 		if (clients[i].cli) {
 			clients[i].filter_type = ACCEPT;
 		}
+	}
+
+	return 0;
+}
+
+int bt_mesh_proxy_gatt_enable(void)
+{
+	int err;
+
+	LOG_DBG("");
+
+	err = proxy_gatt_service_register();
+	if (err) {
+		return err;
 	}
 
 	bt_mesh_adv_gatt_update();
@@ -1169,7 +1181,8 @@ static void gatt_disconnected(struct bt_conn *conn, uint8_t reason)
 	}
 
 	if (!service_registered && bt_mesh_is_provisioned()) {
-		(void)bt_mesh_proxy_gatt_enable();
+		(void)proxy_gatt_service_register();
+		adv_restart_pending = true;
 		return;
 	}
 
@@ -1177,6 +1190,7 @@ static void gatt_disconnected(struct bt_conn *conn, uint8_t reason)
 	if (client->cli) {
 		bt_mesh_proxy_role_cleanup(client->cli);
 		client->cli = NULL;
+		adv_restart_pending = true;
 	}
 }
 
@@ -1208,9 +1222,18 @@ int bt_mesh_proxy_adv_start(void)
 	return gatt_proxy_advertise();
 }
 
+static void conn_recycled(void)
+{
+	if (adv_restart_pending) {
+		adv_restart_pending = false;
+		bt_mesh_adv_gatt_update();
+	}
+}
+
 BT_CONN_CB_DEFINE(conn_callbacks) = {
 	.connected = gatt_connected,
 	.disconnected = gatt_disconnected,
+	.recycled = conn_recycled,
 };
 
 uint8_t bt_mesh_proxy_srv_connected_cnt(void)

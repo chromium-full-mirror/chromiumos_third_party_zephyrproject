@@ -9,8 +9,8 @@
 #include "xiao_nrf54l15_common.dtsi"
 
 / {
-	model = "Seeed XIAO nRF54L15";
 	compatible = "seeed,xiao-nrf54l15-cpuapp";
+	model = "Seeed XIAO nRF54L15";
 
 	pdm_imu_pwr: pdm-imu-pwr {
 		compatible = "regulator-fixed";
@@ -43,7 +43,7 @@
 
 	chosen {
 		zephyr,code-partition = &slot0_partition;
-		zephyr,sram = &cpuapp_sram;
+		zephyr,sram = &cpuapp_sram_app;
 		zephyr,flash = &cpuapp_rram;
 		zephyr,flash-controller = &rram_controller;
 		zephyr,console = &uart20;
@@ -53,7 +53,8 @@
 	};
 
 	aliases {
-		imu0 = &lsm6dso;
+		dmic0 = &dmic_dev;
+		imu0 = &lsm6ds3tr_c;
 	};
 };
 
@@ -87,12 +88,10 @@
 &i2c30 {
 	status = "okay";
 
-	lsm6dso: lsm6dso@6a {
-		compatible = "st,lsm6dso";
+	lsm6ds3tr_c: lsm6ds3tr-c@6a {
+		compatible = "st,lsm6dsl";
 		reg = <0x6a>;
 		irq-gpios = <&gpio0 2 GPIO_ACTIVE_HIGH>;
-		accel-pm = <LSM6DSO_DT_XL_ULP_MODE>;
-		gyro-pm = <LSM6DSO_DT_GY_NORMAL_MODE>;
 		status = "okay";
 	};
 };
@@ -140,8 +139,8 @@ dmic_dev: &pdm20 {
 };
 
 &vregmain {
-	status = "okay";
 	regulator-initial-mode = <NRF5X_REG_MODE_DCDC>;
+	status = "okay";
 };
 
 &lfxo {
@@ -150,5 +149,41 @@ dmic_dev: &pdm20 {
 	status = "okay";
 };
 
+&hfxo {
+	load-capacitors = "internal";
+	load-capacitance-femtofarad = <16000>;
+	status = "okay";
+};
+
+&ieee802154 {
+	status = "okay";
+};
+
+&temp {
+	status = "okay";
+};
+
+&radio {
+	status = "okay";
+};
+
+&nfct {
+	status = "okay";
+};
+
+&clock {
+	status = "okay";
+};
+
+&xo {
+	status = "okay";
+};
+
+&lfclk {
+	k32src = "rc";
+	k32src-accuracy-ppm = <250>;
+	status = "okay";
+};
+
 /* Include default memory partition configuration file */
-#include <nordic/nrf54l15_partition.dtsi>
+#include <vendor/nordic/nrf54l15_cpuapp_partition.dtsi>

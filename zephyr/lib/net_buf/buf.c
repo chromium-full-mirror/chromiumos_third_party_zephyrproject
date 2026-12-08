@@ -17,8 +17,18 @@ LOG_MODULE_REGISTER(LOG_MODULE_NAME);
 #include <stddef.h>
 #include <string.h>
 #include <zephyr/sys/byteorder.h>
+#include <zephyr/sys/minmax.h>
 
 #include <zephyr/net_buf.h>
+
+/* The struct net_buf::ref_word layout assumes atomic_t is `long` -- the
+ * conditional padding in the byte-struct view (see net_buf.h) keys off
+ * __SIZEOF_LONG__ to keep `ref` at the LSB of ref_word on big-endian
+ * 64-bit. If atomic_t is ever redefined to a different integer type,
+ * the layout has to be revisited.
+ */
+BUILD_ASSERT(sizeof(atomic_t) == sizeof(long),
+	     "struct net_buf::ref_word layout assumes atomic_t == long");
 
 #if defined(CONFIG_NET_BUF_LOG)
 #define NET_BUF_DBG(fmt, ...) LOG_DBG("(%p) " fmt, k_current_get(), \
@@ -95,10 +105,10 @@ void net_buf_reset(struct net_buf *buf)
 static uint8_t *generic_data_ref(struct net_buf *buf, uint8_t *data)
 {
 	struct net_buf_pool *buf_pool = net_buf_pool_get(buf->pool_id);
-	uint8_t *ref_count;
+	atomic_t *ref_count;
 
-	ref_count = data - GET_ALIGN(buf_pool);
-	(*ref_count)++;
+	ref_count = (atomic_t *)(data - GET_ALIGN(buf_pool));
+	atomic_inc(ref_count);
 
 	return data;
 }
@@ -108,7 +118,7 @@ static uint8_t *mem_pool_data_alloc(struct net_buf *buf, size_t *size,
 {
 	struct net_buf_pool *buf_pool = net_buf_pool_get(buf->pool_id);
 	struct k_heap *pool = buf_pool->alloc->alloc_data;
-	uint8_t *ref_count;
+	atomic_t *ref_count;
 	void *b;
 
 	if (buf_pool->alloc->alignment == 0) {
@@ -134,25 +144,25 @@ static uint8_t *mem_pool_data_alloc(struct net_buf *buf, size_t *size,
 		return NULL;
 	}
 
-	ref_count = (uint8_t *)b;
-	*ref_count = 1U;
+	ref_count = (atomic_t *)b;
+	atomic_set(ref_count, 1);
 
 	/* Return pointer to the byte following the ref count */
-	return ref_count + GET_ALIGN(buf_pool);
+	return (uint8_t *)b + GET_ALIGN(buf_pool);
 }
 
 static void mem_pool_data_unref(struct net_buf *buf, uint8_t *data)
 {
 	struct net_buf_pool *buf_pool = net_buf_pool_get(buf->pool_id);
 	struct k_heap *pool = buf_pool->alloc->alloc_data;
-	uint8_t *ref_count;
+	atomic_t *ref_count;
 
-	ref_count = data - GET_ALIGN(buf_pool);
-	if (--(*ref_count)) {
+	ref_count = (atomic_t *)(data - GET_ALIGN(buf_pool));
+	if (atomic_dec(ref_count) != 1) {
 		return;
 	}
 
-	/* Need to copy to local variable due to alignment */
+	/* Last reference: free the underlying allocation */
 	k_heap_free(pool, ref_count);
 }
 
@@ -189,25 +199,25 @@ static uint8_t *heap_data_alloc(struct net_buf *buf, size_t *size,
 			     k_timeout_t timeout)
 {
 	struct net_buf_pool *buf_pool = net_buf_pool_get(buf->pool_id);
-	uint8_t *ref_count;
+	atomic_t *ref_count;
 
 	ref_count = k_malloc(GET_ALIGN(buf_pool) + *size);
 	if (!ref_count) {
 		return NULL;
 	}
 
-	*ref_count = 1U;
+	atomic_set(ref_count, 1);
 
-	return ref_count + GET_ALIGN(buf_pool);
+	return (uint8_t *)ref_count + GET_ALIGN(buf_pool);
 }
 
 static void heap_data_unref(struct net_buf *buf, uint8_t *data)
 {
 	struct net_buf_pool *buf_pool = net_buf_pool_get(buf->pool_id);
-	uint8_t *ref_count;
+	atomic_t *ref_count;
 
-	ref_count = data - GET_ALIGN(buf_pool);
-	if (--(*ref_count)) {
+	ref_count = (atomic_t *)(data - GET_ALIGN(buf_pool));
+	if (atomic_dec(ref_count) != 1) {
 		return;
 	}
 
@@ -240,6 +250,27 @@ static uint8_t *data_ref(struct net_buf *buf, uint8_t *data)
 
 	return pool->alloc->cb->ref(buf, data);
 }
+
+#if defined(CONFIG_NET_BUF_POOL_USAGE)
+/* Count one more buffer of the pool as in use */
+static void pool_usage_inc(struct net_buf_pool *pool)
+{
+	atomic_val_t avail = atomic_dec(&pool->avail_count) - 1;
+	k_spinlock_key_t key;
+
+	__ASSERT_NO_MSG(avail >= 0);
+
+	/* A concurrent call must not overwrite a higher value with its own */
+	key = k_spin_lock(&pool->lock);
+	pool->max_used = max(pool->max_used, pool->buf_count - avail);
+	k_spin_unlock(&pool->lock, key);
+}
+#else
+static void pool_usage_inc(struct net_buf_pool *pool)
+{
+	ARG_UNUSED(pool);
+}
+#endif /* CONFIG_NET_BUF_POOL_USAGE */
 
 #if defined(CONFIG_NET_BUF_LOG)
 struct net_buf *net_buf_alloc_len_debug(struct net_buf_pool *pool, size_t size,
@@ -351,12 +382,8 @@ success:
 	memset(buf->user_data, 0, buf->user_data_size);
 	net_buf_reset(buf);
 
-#if defined(CONFIG_NET_BUF_POOL_USAGE)
-	atomic_dec(&pool->avail_count);
-	__ASSERT_NO_MSG(atomic_get(&pool->avail_count) >= 0);
-	pool->max_used = max(pool->max_used,
-			     pool->buf_count - atomic_get(&pool->avail_count));
-#endif
+	pool_usage_inc(pool);
+
 	return buf;
 }
 
@@ -435,6 +462,57 @@ struct net_buf *net_buf_slist_get(sys_slist_t *list)
 }
 
 #if defined(CONFIG_NET_BUF_LOG)
+void net_buf_slist_purge_debug(sys_slist_t *list, const char *func, int line)
+#else
+void net_buf_slist_purge(sys_slist_t *list)
+#endif
+{
+	k_spinlock_key_t key;
+	sys_snode_t *node;
+
+	__ASSERT_NO_MSG(list != NULL);
+
+	/* Destroy callbacks may use the list functions, so they must not run under the lock */
+	key = k_spin_lock(&net_buf_slist_lock);
+	node = sys_slist_peek_head(list);
+	sys_slist_init(list);
+	k_spin_unlock(&net_buf_slist_lock, key);
+
+	while (node != NULL) {
+		struct net_buf *buf = CONTAINER_OF(node, struct net_buf, node);
+
+		/* Read the link before the buffer may go back to its pool */
+		node = sys_slist_peek_next_no_check(node);
+#if defined(CONFIG_NET_BUF_LOG)
+		net_buf_unref_debug(buf, func, line);
+#else
+		net_buf_unref(buf);
+#endif
+	}
+}
+
+#if defined(CONFIG_NET_BUF_LOG)
+void net_buf_fifo_purge_debug(struct k_fifo *fifo, const char *func, int line)
+#else
+void net_buf_fifo_purge(struct k_fifo *fifo)
+#endif
+{
+	struct net_buf *buf;
+
+	__ASSERT_NO_MSG(fifo != NULL);
+
+	buf = k_fifo_get(fifo, K_NO_WAIT);
+	while (buf != NULL) {
+#if defined(CONFIG_NET_BUF_LOG)
+		net_buf_unref_debug(buf, func, line);
+#else
+		net_buf_unref(buf);
+#endif
+		buf = k_fifo_get(fifo, K_NO_WAIT);
+	}
+}
+
+#if defined(CONFIG_NET_BUF_LOG)
 void net_buf_unref_debug(struct net_buf *buf, const char *func, int line)
 #else
 void net_buf_unref(struct net_buf *buf)
@@ -443,21 +521,46 @@ void net_buf_unref(struct net_buf *buf)
 	__ASSERT_NO_MSG(buf);
 
 	while (buf) {
+		/* Capture fields that may be needed for logging *before* the
+		 * decrement: once our reference is dropped, another CPU may
+		 * free the buffer and we must not read it again. The
+		 * decrement is performed on `ref_word` (the atomic_t view of
+		 * the slot shared with flags/pool_id/user_data_size) and the
+		 * uint8_t narrowing extracts just the ref byte from the
+		 * prior word value.
+		 */
 		struct net_buf *frags = buf->frags;
+		__maybe_unused uint8_t pool_id = buf->pool_id;
 		struct net_buf_pool *pool;
+		atomic_val_t old_word;
+		uint8_t old_ref;
 
-		__ASSERT(buf->ref, "buf %p double free", buf);
-		if (!buf->ref) {
+		/* A zero count must not be decremented, not even by an unref
+		 * racing with the last one: the borrow would go into the other
+		 * bytes of ref_word of a buffer that has already been freed.
+		 * A saturated count stays as it is, see net_buf_ref().
+		 */
+		do {
+			old_word = atomic_get(&buf->ref_word);
+			old_ref = (uint8_t)old_word;
+			if ((old_ref == 0U) || (old_ref == UINT8_MAX)) {
+				break;
+			}
+		} while (!atomic_cas(&buf->ref_word, old_word, old_word - 1));
+
+		NET_BUF_DBG("buf %p ref %u pool_id %u frags %p", buf, old_ref,
+			    pool_id, frags);
+
+		__ASSERT(old_ref != 0, "buf %p double free", buf);
+		if (old_ref == 0) {
 #if defined(CONFIG_NET_BUF_LOG)
 			NET_BUF_ERR("%s():%d: buf %p double free", func, line,
 				    buf);
 #endif
 			return;
 		}
-		NET_BUF_DBG("buf %p ref %u pool_id %u frags %p", buf, buf->ref,
-			    buf->pool_id, buf->frags);
 
-		if (--buf->ref > 0) {
+		if (old_ref != 1) {
 			return;
 		}
 
@@ -467,8 +570,10 @@ void net_buf_unref(struct net_buf *buf)
 		pool = net_buf_pool_get(buf->pool_id);
 
 #if defined(CONFIG_NET_BUF_POOL_USAGE)
-		atomic_inc(&pool->avail_count);
-		__ASSERT_NO_MSG(atomic_get(&pool->avail_count) <= pool->buf_count);
+		__maybe_unused atomic_val_t old_avail =
+			atomic_inc(&pool->avail_count);
+
+		__ASSERT_NO_MSG(old_avail + 1 <= pool->buf_count);
 #endif
 
 		if (pool->destroy) {
@@ -483,11 +588,63 @@ void net_buf_unref(struct net_buf *buf)
 
 struct net_buf *net_buf_ref(struct net_buf *buf)
 {
+	atomic_val_t old_word;
+	uint8_t old_ref;
+
 	__ASSERT_NO_MSG(buf);
 
+	/* A count that reaches UINT8_MAX saturates: it is neither incremented
+	 * nor decremented any more, so the buffer is never freed. Incrementing
+	 * it would carry into the other bytes of ref_word and let the buffer be
+	 * freed while it is still referenced.
+	 */
+	do {
+		old_word = atomic_get(&buf->ref_word);
+		old_ref = (uint8_t)old_word;
+		if (old_ref == UINT8_MAX) {
+			break;
+		}
+	} while (!atomic_cas(&buf->ref_word, old_word, old_word + 1));
+
+	__ASSERT(old_ref < (UINT8_MAX - 1U), "buf %p ref count saturated", buf);
+	if (old_ref >= (UINT8_MAX - 1U)) {
+		NET_BUF_ERR("buf %p ref count saturated", buf);
+	}
+
 	NET_BUF_DBG("buf %p (old) ref %u pool_id %u",
-		    buf, buf->ref, buf->pool_id);
-	buf->ref++;
+		    buf, old_ref, buf->pool_id);
+	return buf;
+}
+
+struct net_buf *net_buf_reuse(struct net_buf **orig)
+{
+	struct net_buf *buf;
+
+	__ASSERT_NO_MSG(orig != NULL);
+
+	/* Not net_buf_take(): that moves a reference, and this buffer has none.
+	 * Nothing else can reach the pointer of a destroy callback, so it needs
+	 * no atomic exchange either.
+	 */
+	buf = *orig;
+	*orig = NULL;
+
+	__ASSERT_NO_MSG(buf != NULL);
+	__ASSERT(buf->ref == 0U, "buf %p is referenced", buf);
+	__ASSERT((buf->flags & NET_BUF_EXTERNAL_DATA) == 0U, "buf %p has external data", buf);
+
+	NET_BUF_DBG("buf %p pool_id %u", buf, buf->pool_id);
+
+	buf->ref = 1U;
+	(void)memset(buf->user_data, 0, buf->user_data_size);
+	net_buf_reset(buf);
+
+	/* net_buf_unref() has counted the buffer as available. Other buffers
+	 * of the pool may have been allocated since, so this can be a new
+	 * maximum.
+	 */
+	pool_usage_inc(net_buf_pool_get(buf->pool_id));
+
 	return buf;
 }
 
@@ -667,7 +824,8 @@ size_t net_buf_append_bytes(struct net_buf *buf, size_t len,
 			    const void *value, k_timeout_t timeout,
 			    net_buf_allocator_cb allocate_cb, void *user_data)
 {
-	struct net_buf *frag = net_buf_frag_last(buf);
+	struct net_buf *tail = net_buf_frag_last(buf);
+	struct net_buf *frag = tail;
 	size_t added_len = 0;
 	const uint8_t *value8 = value;
 	size_t max_size;
@@ -703,7 +861,15 @@ size_t net_buf_append_bytes(struct net_buf *buf, size_t len,
 			return added_len;
 		}
 
-		net_buf_frag_add(buf, frag);
+		/* The tail is already known, so link the new fragment behind
+		 * it instead of walking the chain from the head again: a
+		 * single append spanning n fragments would otherwise cost
+		 * O(n^2) traversal steps. Re-derive the tail from the
+		 * returned fragment, in case the allocator handed back a
+		 * chain rather than a single buffer.
+		 */
+		net_buf_frag_insert(tail, frag);
+		tail = net_buf_frag_last(frag);
 	} while (1);
 
 	/* Unreachable */

@@ -168,8 +168,7 @@ static int wdt_rz_timeout_calculate(const struct device *dev, const struct wdt_t
 	if (config->window.max >= best_period_ms) {
 		window_start_idx = 3;
 	} else {
-		window_start_idx =
-			((config->window.max * 4 + best_period_ms) / best_period_ms) - 1;
+		window_start_idx = ((config->window.max * 4 + best_period_ms) / best_period_ms) - 1;
 	}
 
 	if (config->window.min > best_period_ms) {
@@ -198,6 +197,8 @@ static int wdt_rz_timeout_calculate(const struct device *dev, const struct wdt_t
 
 static int wdt_rz_setup(const struct device *dev, uint8_t options)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_rz_config *cfg = dev->config;
 	struct wdt_rz_data *data = dev->data;
 	int ret = 0;
@@ -257,6 +258,8 @@ end:
 
 static int wdt_rz_disable(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_rz_data *data = dev->data;
 
 	if (!atomic_test_bit(&data->device_state, WDT_RZ_ATOMIC_ENABLE)) {
@@ -270,6 +273,8 @@ static int wdt_rz_disable(const struct device *dev)
 
 static int wdt_rz_install_timeout(const struct device *dev, const struct wdt_timeout_cfg *config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_rz_data *data = dev->data;
 	int ret = 0;
 
@@ -307,6 +312,8 @@ end:
 
 static int wdt_rz_feed(const struct device *dev, int channel_id)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_rz_config *cfg = dev->config;
 	struct wdt_rz_data *data = dev->data;
 
@@ -341,6 +348,8 @@ void wdt_rz_callback(wdt_callback_args_t *p_args)
 
 static void wdt_rz_isr_adapter(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_rz_config *cfg = dev->config;
 	struct wdt_rz_data *data = dev->data;
 
@@ -385,18 +394,24 @@ static DEVICE_API(wdt, wdt_rz_api) = {
 };
 
 #ifndef CONFIG_WDT_RENESAS_RZ_USE_ICU
-static wdt_extended_cfg_t g_wdt_extend_cfg = {
-	.overflow_ipl = DT_IRQ(DT_NODELABEL(wdt0), priority),
-	.overflow_irq = DT_IRQ(DT_NODELABEL(wdt0), irq),
-};
-#define WDT_RZ_CONFIG_EXTEND &g_wdt_extend_cfg
+#define WDT_RZ_EXTEND_CFG_DEFINE(inst)                                                             \
+	static wdt_extended_cfg_t g_wdt_extend_cfg_##inst = {                                      \
+		.overflow_ipl = DT_INST_IRQ(inst, priority),                                       \
+		.overflow_irq = DT_INST_IRQ(inst, irq),                                            \
+	}
+#define WDT_RZ_EXTEND_CFG_GET(inst) (&g_wdt_extend_cfg_##inst)
 #define WDT_RZ_INIT_WORK_QUEUE
 #else
-#define WDT_RZ_CONFIG_EXTEND   NULL
-#define WDT_RZ_INIT_WORK_QUEUE k_work_init(&data->interrupt_work, wdt_rz_interrupt_work)
+#define WDT_RZ_EXTEND_CFG_DEFINE(inst)                                                             \
+	static wdt_extended_cfg_t g_wdt_extend_cfg_##inst = {                                      \
+		.p_reg = (void *)DT_INST_REG_ADDR(inst),                                           \
+	}
+#define WDT_RZ_EXTEND_CFG_GET(inst) (&g_wdt_extend_cfg_##inst)
+#define WDT_RZ_INIT_WORK_QUEUE      k_work_init(&data->interrupt_work, wdt_rz_interrupt_work)
 #endif
 
 #define WDT_RZ_INIT(inst)                                                                          \
+	WDT_RZ_EXTEND_CFG_DEFINE(inst);                                                            \
 	static wdt_cfg_t g_wdt_##inst##_cfg = {                                                    \
 		.timeout = WDT_TIMEOUT_16384,                                                      \
 		.clock_division = WDT_CLOCK_DIVISION_8192,                                         \
@@ -406,7 +421,7 @@ static wdt_extended_cfg_t g_wdt_extend_cfg = {
 		.stop_control = WDT_STOP_CONTROL_DISABLE,                                          \
 		.p_callback = wdt_rz_callback,                                                     \
 		.p_context = (void *)DEVICE_DT_INST_GET(inst),                                     \
-		.p_extend = WDT_RZ_CONFIG_EXTEND,                                                  \
+		.p_extend = WDT_RZ_EXTEND_CFG_GET(inst),                                           \
 	};                                                                                         \
                                                                                                    \
 	static wdt_instance_ctrl_t g_wdt##inst##_ctrl;                                             \

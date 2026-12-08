@@ -110,7 +110,7 @@ static uint32_t regval_speed[I2C_SPEED_MAX] = {
  * For example, standard mode is 100KHz, 10000ns per period, 5000ns for
  * SCL low & high level.
  */
-#define I2C_SS_SCL_HIGH 4500
+#define I2C_SS_SCL_HIGH 4640
 #define I2C_SS_SCL_LOW 5100
 #define I2C_FS_SCL_HIGH 690
 #define I2C_FS_SCL_LOW 1650
@@ -878,7 +878,6 @@ int32_t sedi_i2c_master_write_async(IN sedi_i2c_t i2c_device, IN uint32_t addr, 
 	DBG_CHECK(i2c_device < SEDI_I2C_NUM, SEDI_DRIVER_ERROR_PARAMETER);
 	DBG_CHECK(0 != (addr & SEDI_RBFM(I2C, TAR, IC_TAR)), SEDI_DRIVER_ERROR_PARAMETER);
 	DBG_CHECK(NULL != data, SEDI_DRIVER_ERROR_PARAMETER);
-	DBG_CHECK(0 != num, SEDI_DRIVER_ERROR_PARAMETER);
 
 	struct i2c_context *context = &contexts[i2c_device];
 
@@ -909,7 +908,12 @@ int32_t sedi_i2c_master_write_async(IN sedi_i2c_t i2c_device, IN uint32_t addr, 
 	context->status.event = SEDI_I2C_EVENT_TRANSFER_NONE;
 
 	context->buf = (uint8_t *)data;
-	context->buf_size = num;
+	if ((num == 0) && (data != NULL)) {
+		/* Workaround for I2C scanner as HW does not support 0 byte transfers. */
+		context->buf_size = 1;
+	} else {
+		context->buf_size = num;
+	}
 	context->rx_cmd_index = 0;
 	context->buf_index = 0;
 	context->pending = pending;
@@ -1122,6 +1126,25 @@ int32_t sedi_i2c_control(IN sedi_i2c_t i2c_device, IN uint32_t control, IN uint3
 	case SEDI_I2C_SET_RX_MEMORY_TYPE:
 		context->rx_memory_type = arg;
 		break;
+	case SEDI_I2C_SET_BUS_DATA_STD:
+	case SEDI_I2C_SET_BUS_DATA_FST:
+	case SEDI_I2C_SET_BUS_DATA_FSP:
+	case SEDI_I2C_SET_BUS_DATA_HIGH:
+		{
+			const sedi_i2c_bus_clk_t *bus_clk = (const sedi_i2c_bus_clk_t *)arg;
+			sedi_i2c_bus_clk_t *bus_clk_ptr = &context->bus_info.std_clk;
+			uint32_t idx = control - SEDI_I2C_SET_BUS_DATA_STD;
+
+			DBG_CHECK(NULL != bus_clk, SEDI_DRIVER_ERROR_PARAMETER);
+			DBG_CHECK(idx <  sizeof(context->bus_info) / sizeof(sedi_i2c_bus_clk_t),
+					SEDI_DRIVER_ERROR_PARAMETER);
+
+			bus_clk_ptr = bus_clk_ptr + idx;
+			bus_clk_ptr->sda_hold = LBW_CLK_MHZ * bus_clk->sda_hold / NS_PER_US;
+			bus_clk_ptr->hcnt = LBW_CLK_MHZ * bus_clk->hcnt / NS_PER_US;
+			bus_clk_ptr->lcnt = LBW_CLK_MHZ * bus_clk->lcnt / NS_PER_US;
+		}
+		break;
 	default:
 		ret = SEDI_DRIVER_ERROR;
 		break;
@@ -1146,7 +1169,7 @@ int sedi_i2c_get_status(IN sedi_i2c_t i2c_device, sedi_i2c_status_t *status)
 	return SEDI_DRIVER_OK;
 }
 
-static void i2c_isr_recv(sedi_i2c_t i2c_device)
+static bool i2c_isr_recv(sedi_i2c_t i2c_device)
 {
 	struct i2c_context *context = &contexts[i2c_device];
 	sedi_i2c_regs_t *i2c = (sedi_i2c_regs_t *)(context->base);
@@ -1155,16 +1178,12 @@ static void i2c_isr_recv(sedi_i2c_t i2c_device)
 	/* Receive all data from FIFO */
 	uint32_t size = SEDI_PREG_RBFV_GET(I2C, RXFLR, RXFLR, &i2c->rxflr);
 
-	if (context->rx_cmd_index < size) {
-		uint32_t dummy;
-
-		while (size) {
-			dummy = i2c->data_cmd;
-			size--;
-		}
-		(void)dummy;
-
-		return;
+	if ((context->buf_index > context->rx_cmd_index) ||
+	    (context->buf_index > context->buf_size) ||
+	    (size > context->rx_cmd_index - context->buf_index) ||
+	    (size > context->buf_size - context->buf_index)) {
+		i2c_isr_complete(i2c_device, true);
+		return false;
 	}
 
 	while (size > 0) {
@@ -1180,6 +1199,8 @@ static void i2c_isr_recv(sedi_i2c_t i2c_device)
 			(data_remain != 0)) {
 		SEDI_PREG_RBF_SET(I2C, RX_TL, RX_TL, data_remain - 1, &i2c->rx_tl);
 	}
+
+	return true;
 }
 
 static void i2c_isr_complete(sedi_i2c_t i2c_device, bool is_error)
@@ -1241,7 +1262,9 @@ void sedi_i2c_isr_handler(IN sedi_i2c_t i2c_device)
 
 	/* check if there is a entity in rx fifo */
 	if (SEDI_PREG_RBFV_IS_SET(I2C, INTR_STAT, R_RX_FULL, ACTIVE, &stat)) {
-		i2c_isr_recv(i2c_device);
+		if (!i2c_isr_recv(i2c_device)) {
+			return;
+		}
 		/* For receive with no STOP, while all data received, ended */
 		if ((context->buf_index == context->buf_size) && (context->pending)) {
 			i2c_isr_complete(i2c_device, false);

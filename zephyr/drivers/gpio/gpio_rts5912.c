@@ -12,7 +12,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/irq.h>
-#include "zephyr/drivers/gpio/gpio_utils.h"
+#include <zephyr/drivers/gpio/gpio_utils.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/dt-bindings/gpio/realtek-gpio.h>
 #include <zephyr/pm/pm.h>
@@ -36,7 +36,6 @@ struct gpio_rts5912_data {
 	sys_slist_t callbacks;
 };
 
-#if defined(CONFIG_PM)
 #define GPIO_EXPIRED_TIMEOUT_MS 1000
 static struct k_work_delayable gpio_wake_delay_work;
 static atomic_t gpio_wake_hold;			/* 0: no hold, 1: holding */
@@ -50,7 +49,6 @@ static void gpio_wake_delay_work_handler(struct k_work *work)
 		pm_policy_state_lock_put(PM_STATE_SUSPEND_TO_IDLE, PM_ALL_SUBSTATES);
 	}
 }
-#endif /* CONFIG_PM */
 
 static int pin_is_valid(const struct gpio_rts5912_config *config, gpio_pin_t pin)
 {
@@ -617,7 +615,7 @@ static DEVICE_API(gpio, gpio_rts5912_driver_api) = {
 	static struct gpio_rts5912_data gpio_rts5912_data_##id;                                    \
                                                                                                    \
 	static const struct gpio_rts5912_config gpio_rts5912_config_##id = {                       \
-		.common = {.port_pin_mask = GPIO_PORT_PIN_MASK_FROM_DT_INST(id)},                  \
+		.common = GPIO_COMMON_CONFIG_FROM_DT_INST(id),                                     \
 		.reg_base = (volatile uint32_t *)DT_INST_REG_ADDR(id),                             \
 		.num_pins = DT_INST_PROP(id, ngpios),                                              \
 	};                                                                                         \

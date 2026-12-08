@@ -34,8 +34,10 @@ class DeviceConnection(abc.ABC):
         """Initialize the device connection"""
         self.log_path = log_path
         self.timeout = timeout
-        self._device_read_queue: queue.Queue = queue.Queue()
+        self._device_read_queue: queue.Queue[str] = queue.Queue()
         self._reader_thread: threading.Thread | None = None
+        self._coverage_complete = threading.Event()
+        self._coverage_complete.set()
         # Prefix for log messages to differentiate between multiple connections
         self.log_prefix: str = ''
 
@@ -61,6 +63,11 @@ class DeviceConnection(abc.ABC):
     def _clear_internal_resources(self) -> None:
         self._reader_thread = None
         self._device_read_queue = queue.Queue()
+        self._coverage_complete.set()
+
+    def wait_for_coverage(self, timeout: float) -> bool:
+        """Wait for an observed console coverage dump, or return immediately if none is pending."""
+        return self._coverage_complete.wait(timeout)
 
     def _handle_device_output(self, reader_started: threading.Event) -> None:
         """
@@ -72,9 +79,16 @@ class DeviceConnection(abc.ABC):
                 if self.is_device_connected():
                     output = self._read_device_output().decode(errors='replace').rstrip("\r\n")
                     if output:
-                        self._device_read_queue.put(output)
                         log_file.write(f'{output}\n')
                         log_file.flush()
+                        # Publish coverage state before a test can consume the line and close
+                        # the device. Writing the log first also ensures the end marker is saved
+                        # by the time the completion event is set.
+                        if output.startswith('GCOV_COVERAGE_DUMP_START'):
+                            self._coverage_complete.clear()
+                        elif output.startswith('GCOV_COVERAGE_DUMP_END'):
+                            self._coverage_complete.set()
+                        self._device_read_queue.put(output)
                 else:
                     # ignore output from device
                     self._flush_device_output()
@@ -83,7 +97,7 @@ class DeviceConnection(abc.ABC):
     def _read_from_queue(self, timeout: float) -> str:
         """Read data from internal queue"""
         try:
-            data: str | object = self._device_read_queue.get(timeout=timeout)
+            data: str = self._device_read_queue.get(timeout=timeout)
         except queue.Empty as exc:
             raise TwisterHarnessTimeoutException(
                 f'Read from device timeout occurred ({timeout}s)'
@@ -121,7 +135,6 @@ class DeviceConnection(abc.ABC):
         - Collect a fixed number of lines
         - Get all currently available lines immediately
         """
-        __tracebackhide__ = True  # pylint: disable=unused-variable
         timeout = timeout or self.timeout
         if regex:
             regex_compiled = re.compile(regex)
@@ -446,6 +459,7 @@ class FifoConnection(ProcessConnection):
 
     def _clear_internal_resources(self) -> None:
         super()._clear_internal_resources()
+        self._fifo_connection.disconnect()
         self._fifo_connection.cleanup()
 
 
@@ -453,13 +467,14 @@ def create_device_connections(device_config: DeviceConfig) -> list[DeviceConnect
     """Factory method to create device connections based on device configuration."""
     connections: list[DeviceConnection] = []
 
-    log_path: Path = device_config.build_dir / 'handler.log'
+    log_basename = "handler" + (f"{device_config.dut_number}" if device_config.dut_number else "")
+    log_path: Path = device_config.build_dir / f'{log_basename}.log'
     timeout = device_config.base_timeout
 
     if device_config.type == "hardware":
         for core, serial_config in enumerate(device_config.serial_configs):
             if core > 0:
-                log_path = device_config.build_dir / f'handler_{core}.log'
+                log_path = device_config.build_dir / f'{log_basename}_{core}.log'
             connection = SerialConnection(log_path, timeout, serial_config)
             connections.append(connection)
     elif device_config.type == "qemu":
@@ -470,7 +485,13 @@ def create_device_connections(device_config: DeviceConfig) -> list[DeviceConnect
         connection = ProcessConnection(log_path, timeout)
         connections.append(connection)
 
-    # Update log prefixes only for extra connections (not for the first one)
+    # Set log prefixes for multi-DUT and multi-core (or more serial connections) configurations:
+    # - DUT 0, core 0: no prefix (main device, main connection) to keep backwards compatibility
+    # - DUT 0, core 1: "[0-1]" (main device, extra connection)
+    # - DUT 1, core 0: "[1]" (additional device, main connection)
+    # - DUT 1, core 1: "[1-1]" (additional device, extra connection)
+    if device_config.dut_number:
+        connections[0].log_prefix = f"[{device_config.dut_number}]"
     for index, _ in enumerate(connections[1:], start=1):
-        connections[index].log_prefix = f"[{index}]"
+        connections[index].log_prefix = f"[{device_config.dut_number}-{index}]"
     return connections

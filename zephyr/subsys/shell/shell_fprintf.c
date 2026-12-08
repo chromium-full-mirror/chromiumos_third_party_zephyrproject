@@ -40,10 +40,18 @@ void z_shell_fprintf_fmt(const struct shell_fprintf *sh_fprintf,
 	}
 }
 
+void z_shell_cbpprintf_fmt(const struct shell_fprintf *sh_fprintf, void *package)
+{
+	(void)cbpprintf(out_func, (void *)sh_fprintf, package);
+
+	if (sh_fprintf->ctrl_blk->autoflush) {
+		z_shell_fprintf_buffer_flush(sh_fprintf);
+	}
+}
 
 void z_shell_fprintf_buffer_flush(const struct shell_fprintf *sh_fprintf)
 {
-	sh_fprintf->fwrite(sh_fprintf->user_ctx, sh_fprintf->buffer,
+	sh_fprintf->fwrite(sh_fprintf->user_ctx, (const char *)sh_fprintf->buffer,
 			   sh_fprintf->ctrl_blk->buffer_cnt);
 	sh_fprintf->ctrl_blk->buffer_cnt = 0;
 }

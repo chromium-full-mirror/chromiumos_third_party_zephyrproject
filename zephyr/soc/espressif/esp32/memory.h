@@ -4,6 +4,8 @@
  */
 #pragma once
 
+#define ALIGN_UP(num, align) (((num) + ((align) - 1)) & ~((align) - 1))
+
 /* SRAM0 (192kB)  instruction cache+memory */
 #define SRAM0_IRAM_START    DT_REG_ADDR(DT_NODELABEL(sram0))
 #define SRAM0_CACHE_SIZE    0x10000
@@ -15,8 +17,9 @@
 #define SRAM1_SIZE            DT_REG_SIZE(DT_NODELABEL(sram1))
 #define SRAM1_DRAM_END        (SRAM1_DRAM_START + SRAM1_SIZE)
 #define SRAM1_RESERVED_SIZE   0x8000
-#define SRAM1_DRAM_USER_START (SRAM1_DRAM_START + SRAM1_RESERVED_SIZE)
-#define SRAM1_DRAM_USER_SIZE  (0x40000000 - SRAM1_DRAM_USER_START)
+/* SRAM1_DRAM_USER_START and SRAM1_DRAM_USER_SIZE are defined below
+ * as they depend on bootloader loader segments map
+ */
 
 /* SRAM2 (200kB) data memory */
 #define SRAM2_DRAM_START      DT_REG_ADDR(DT_NODELABEL(sram2))
@@ -62,45 +65,60 @@
 #define SRAM1_DRAM_IRAM_CALC(addr_dram) (SRAM1_SIZE - (addr_dram - SRAM1_DRAM_START) + \
 					SRAM1_IRAM_START)
 
-/* Set bootloader segments size */
-#define BOOTLOADER_DRAM_SEG_LEN        0x7a00
-#define BOOTLOADER_IRAM_LOADER_SEG_LEN 0x4000
-#define BOOTLOADER_IRAM_SEG_LEN        0xa000
+#define BOOTLOADER_DRAM_LOADER_SEG_LEN 0x0C00
 
-/* Start of the lower region is determined by region size and the end of the higher region */
-#define BOOTLOADER_DRAM_SEG_START  0x3ffe8000
-#define BOOTLOADER_DRAM_SEG_END    (BOOTLOADER_DRAM_SEG_START + BOOTLOADER_DRAM_SEG_LEN)
+/* Bootloader segment start addresses (fixed by physical bank layout) */
 #define BOOTLOADER_IRAM_LOADER_SEG_START 0x40078000
-#define BOOTLOADER_IRAM_SEG_START  0x400a0000
+#define BOOTLOADER_IRAM_SEG_START        ALIGN_UP(SRAM1_IRAM_START, 0x400)
 
-/* The `USER_IRAM_END` represents the end of staticaly allocated memory.
- * This address is where 2nd stage bootloader starts allocating memory.
- * The `iram_loader_seg` which is the last memory the bootloader runs from
- * resides in the SRAM0 'cache' area, the `user_iram_end` applies for
- * all build cases - Simple boot and the MCUboot application.
+#define BOOTLOADER_DRAM_LOADER_SEG_START (SRAM1_DRAM_START + SRAM1_RESERVED_SIZE)
+#define BOOTLOADER_DRAM_SEG_START \
+	(BOOTLOADER_DRAM_LOADER_SEG_START + BOOTLOADER_DRAM_LOADER_SEG_LEN)
+
+/* Bootloader segment sizes */
+#define BOOTLOADER_IRAM_LOADER_SEG_LEN 0x2000
+#define BOOTLOADER_IRAM_SEG_LEN    SRAM1_SIZE
+#define BOOTLOADER_DRAM_SEG_LEN    (SRAM1_DRAM_END - BOOTLOADER_DRAM_SEG_START)
+
+/* The `iram_loader_seg` which is the last memory the bootloader runs from
+ * resides in the SRAM0 'cache' area and its counterpart data segment is
+ * `dram_loader_seg` allocated at the beginning of SRAM1.
+ * Since bootloader loader segments must not be overlapped by user
+ * application static allocated memory, the end of `dram_loader_seg` will
+ * set the limit boundary for user memory.
+ * The `user_iram_end` applies for all build cases - Simple boot and the
+ *  MCUboot application.
  */
-#if defined(CONFIG_SOC_ENABLE_APPCPU) || defined(CONFIG_SOC_ESP32_APPCPU)
-#define USER_IRAM_END SRAM1_DRAM_IRAM_CALC(DRAM1_AMP_SHM_BUFFERS_END)
+#define SRAM1_DRAM_USER_START (BOOTLOADER_DRAM_LOADER_SEG_START + BOOTLOADER_DRAM_LOADER_SEG_LEN)
+#define SRAM1_DRAM_USER_SIZE  (0x40000000 - SRAM1_DRAM_USER_START)
+
+#if defined(CONFIG_SOC_FAMILY_ESPRESSIF_ENABLE_APPCPU) || defined(CONFIG_SOC_ESP32_APPCPU)
+#define USER_DRAM1_START DRAM1_AMP_SHM_BUFFERS_END
 #else
-#define USER_IRAM_END SRAM1_DRAM_IRAM_CALC(SRAM1_DRAM_USER_START)
+#define USER_DRAM1_START SRAM1_DRAM_USER_START
 #endif
 
-/* AMP memory */
-#if defined(CONFIG_SOC_ESP32_APPCPU)
-#if defined(CONFIG_SOC_ENABLE_APPCPU)
-#define APPCPU_IRAM_SIZE CONFIG_ESP_APPCPU_IRAM_SIZE
-#define APPCPU_DRAM_SIZE CONFIG_ESP_APPCPU_DRAM_SIZE
-#else
+#define USER_IRAM_END SRAM1_DRAM_IRAM_CALC(USER_DRAM1_START)
+
+/* AMP memory. CONFIG_SOC_FAMILY_ESPRESSIF_ENABLE_APPCPU is set on both images of an AMP
+ * pair, so it is what tells the PROCPU image to keep the APPCPU areas
+ * out of its own regions.
+ */
+#if defined(CONFIG_SOC_FAMILY_ESPRESSIF_ENABLE_APPCPU)
+#define APPCPU_IRAM_SIZE CONFIG_SOC_FAMILY_ESPRESSIF_APPCPU_IRAM_SIZE
+#define APPCPU_DRAM_SIZE CONFIG_SOC_FAMILY_ESPRESSIF_APPCPU_DRAM_SIZE
+#elif defined(CONFIG_SOC_ESP32_APPCPU)
 /* Fallback for non-AMP APPCPU builds */
 #define APPCPU_IRAM_SIZE 0x8000
 #define APPCPU_DRAM_SIZE 0x8000
-#endif /* CONFIG_SOC_ENABLE_APPCPU */
 #else
 #define APPCPU_IRAM_SIZE 0
 #define APPCPU_DRAM_SIZE 0
-#endif /* CONFIG_SOC_ESP32_APPCPU */
+#endif /* CONFIG_SOC_FAMILY_ESPRESSIF_ENABLE_APPCPU */
 
 #define APPCPU_SRAM_SIZE (APPCPU_IRAM_SIZE + APPCPU_DRAM_SIZE)
+
+#define APPCPU_DRAM_ORG USER_DRAM1_START
 
 /* Cached memories */
 #define ICACHE0_START DT_REG_ADDR(DT_NODELABEL(icache0))
@@ -113,8 +131,5 @@
 #define CACHE_ALIGN        CONFIG_MMU_PAGE_SIZE
 
 /* Flash */
-#ifdef CONFIG_FLASH_SIZE
-#define FLASH_SIZE          CONFIG_FLASH_SIZE
-#else
-#define FLASH_SIZE          0x400000
-#endif
+#define FLASH_SIZE         DT_REG_SIZE(DT_CHOSEN(zephyr_flash))
+#define FLASH_BASE_ADDRESS DT_REG_ADDR(DT_CHOSEN(zephyr_flash))

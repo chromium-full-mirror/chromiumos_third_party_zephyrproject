@@ -9,9 +9,12 @@
 LOG_MODULE_REGISTER(modbus, CONFIG_MODBUS_LOG_LEVEL);
 
 #include <zephyr/kernel.h>
+#include <zephyr/kernel/dedicated_workq.h>
 #include <string.h>
 #include <zephyr/sys/byteorder.h>
 #include <modbus_internal.h>
+
+K_DEDICATED_WORK_QUEUE_DEFINE(modbus, MODBUS);
 
 #define DT_DRV_COMPAT zephyr_modbus_serial
 

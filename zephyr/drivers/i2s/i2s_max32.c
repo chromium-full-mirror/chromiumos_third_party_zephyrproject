@@ -13,6 +13,7 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/drivers/clock_control.h>
+#include <zephyr/drivers/clock_control/adi_max32_clock_control.h>
 #include <zephyr/sys/__assert.h>
 #include <soc.h>
 #include <wrap_max32_i2s.h>
@@ -49,6 +50,8 @@ struct i2s_max32_cfg {
 	const struct i2s_max32_stream tx;
 	const struct i2s_max32_stream rx;
 	const struct pinctrl_dev_config *pcfg;
+	const struct device *clock;
+	struct max32_perclk perclk;
 	const uint32_t i2s_clk_freq;
 };
 
@@ -173,9 +176,7 @@ static inline int start_stream(const struct i2s_max32_stream *stream, enum i2s_d
 	 */
 	struct dma_config dma_cfg = {
 		.dma_slot = stream->dma.slot,
-		.source_data_size = stream_data->i2s_cfg.word_size / 8,
 		.source_burst_length = 4,
-		.dest_data_size = stream_data->i2s_cfg.word_size / 8,
 		.dest_burst_length = 4,
 		.block_count = 1,
 		.user_data = (void *)stream,
@@ -210,6 +211,8 @@ static inline int start_stream(const struct i2s_max32_stream *stream, enum i2s_d
 		dma_block.dest_addr_adj = DMA_ADDR_ADJ_INCREMENT;
 		/* Configure DMA */
 		dma_cfg.channel_direction = PERIPHERAL_TO_MEMORY;
+		dma_cfg.source_data_size = sizeof(uint32_t);
+		dma_cfg.dest_data_size = stream_data->i2s_cfg.word_size / 8;
 		dma_cfg.dma_callback = i2s_max32_rx_dma_callback;
 		dma_cfg.channel_priority = 1;
 	} else {
@@ -226,6 +229,8 @@ static inline int start_stream(const struct i2s_max32_stream *stream, enum i2s_d
 		dma_block.dest_addr_adj = DMA_ADDR_ADJ_NO_CHANGE;
 		/* Configure DMA */
 		dma_cfg.channel_direction = MEMORY_TO_PERIPHERAL;
+		dma_cfg.source_data_size = stream_data->i2s_cfg.word_size / 8;
+		dma_cfg.dest_data_size = sizeof(uint32_t);
 		dma_cfg.dma_callback = i2s_max32_tx_dma_callback;
 		dma_cfg.channel_priority = 0;
 	}
@@ -545,8 +550,8 @@ static int i2s_cfg_to_max32_cfg(const struct i2s_config *i2s_cfg, mxc_i2s_req_t 
 		return -EINVAL;
 	}
 
-	/* Set master/slave mode */
-	if (i2s_cfg->options & I2S_OPT_FRAME_CLK_SLAVE) {
+	/* Set controller/target mode */
+	if (i2s_cfg->options & I2S_OPT_FRAME_CLK_TARGET) {
 		max_cfg->channelMode = MXC_I2S_EXTERNAL_SCK_EXTERNAL_WS;
 	} else {
 		max_cfg->channelMode = MXC_I2S_INTERNAL_SCK_WS_0;
@@ -668,7 +673,7 @@ static int i2s_max32_read(const struct device *dev, void **mem_block, size_t *si
 		return -EIO;
 	}
 
-	err = k_msgq_get(stream_data->queue, &block, K_MSEC(stream_data->i2s_cfg.timeout));
+	err = k_msgq_get(stream_data->queue, &block, SYS_TIMEOUT_MS(stream_data->i2s_cfg.timeout));
 	if (err < 0) {
 		LOG_ERR("RX queue empty");
 		return err;
@@ -698,7 +703,7 @@ static int i2s_max32_write(const struct device *dev, void *mem_block, size_t siz
 		return -EINVAL;
 	}
 
-	err = k_msgq_put(stream_data->queue, &block, K_MSEC(stream_data->i2s_cfg.timeout));
+	err = k_msgq_put(stream_data->queue, &block, SYS_TIMEOUT_MS(stream_data->i2s_cfg.timeout));
 	if (err < 0) {
 		LOG_ERR("TX queue full");
 		return err;
@@ -707,10 +712,39 @@ static int i2s_max32_write(const struct device *dev, void *mem_block, size_t siz
 	return 0;
 }
 
+static const struct i2s_config *i2s_max32_config_get(const struct device *dev,
+						    enum i2s_dir dir)
+{
+	const struct i2s_max32_cfg *cfg = dev->config;
+	const struct i2s_max32_stream *stream;
+	struct i2s_max32_stream_data *stream_data;
+
+	switch (dir) {
+	case I2S_DIR_TX:
+		stream = &cfg->tx;
+		break;
+	case I2S_DIR_RX:
+		stream = &cfg->rx;
+		break;
+	default:
+		LOG_ERR("Invalid I2S direction: %d", (int)dir);
+		return NULL;
+	}
+
+	stream_data = stream->data;
+
+	if (stream_data->state == I2S_STATE_NOT_READY) {
+		return NULL;
+	}
+
+	return &stream_data->i2s_cfg;
+}
+
 static DEVICE_API(i2s, i2s_max32_driver_api) = {
 	.read = i2s_max32_read,
 	.write = i2s_max32_write,
 	.configure = i2s_max32_configure,
+	.config_get = i2s_max32_config_get,
 	.trigger = i2s_max32_trigger,
 };
 
@@ -718,6 +752,17 @@ static int i2s_max32_init(const struct device *dev)
 {
 	const struct i2s_max32_cfg *config = dev->config;
 	int err;
+
+	if (!device_is_ready(config->clock)) {
+		LOG_ERR("Clock control device not ready");
+		return -ENODEV;
+	}
+
+	err = clock_control_on(config->clock, (clock_control_subsys_t)&config->perclk);
+	if (err < 0) {
+		LOG_ERR("Cannot enable I2S clock: %d", err);
+		return err;
+	}
 
 	err = pinctrl_apply_state(config->pcfg, PINCTRL_STATE_DEFAULT);
 	if (err < 0) {
@@ -732,8 +777,8 @@ static int i2s_max32_init(const struct device *dev)
 #define MAX32_DT_INST_DMA_CELL(n, name, cell) DT_INST_DMAS_CELL_BY_NAME(n, name, cell)
 
 #define I2S_MAX32_STREAM_DATA_CREATE_AND_INIT(n, dir)                                              \
-	K_MSGQ_DEFINE(i2s_max32_##dir##_q_##n, sizeof(struct i2s_mem_block),                       \
-		      CONFIG_I2S_MAX32_QUEUE_SIZE, 1);                                             \
+	K_MSGQ_DEFINE_STATIC_TYPE(i2s_max32_##dir##_q_##n, struct i2s_mem_block,                   \
+				  CONFIG_I2S_MAX32_QUEUE_SIZE);                                    \
 	static struct i2s_max32_stream_data i2s_max32_##dir##_data_##n = {                         \
 		.state = I2S_STATE_NOT_READY,                                                      \
 		.drain = false,                                                                    \
@@ -766,6 +811,9 @@ static int i2s_max32_init(const struct device *dev)
 		.tx = I2S_MAX32_STREAM_INIT(n, tx),                                                \
 		.rx = I2S_MAX32_STREAM_INIT(n, rx),                                                \
 		.pcfg = PINCTRL_DT_DEV_CONFIG_GET(DT_DRV_INST(n)),                                 \
+		.clock = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(n)),                                    \
+		.perclk.bus = DT_INST_CLOCKS_CELL(n, offset),                                      \
+		.perclk.bit = DT_INST_CLOCKS_CELL(n, bit),                                         \
 		.i2s_clk_freq = DT_INST_PROP(n, i2s_clk_frequency),                                \
 	};                                                                                         \
 	DEVICE_DT_INST_DEFINE(n, i2s_max32_init, NULL, NULL, &i2s_max32_cfg_##n, POST_KERNEL,      \

@@ -17,6 +17,7 @@
 #include <stm32_ll_bus.h>
 #include <stm32_ll_gpio.h> /* For STM32F1 series */
 #include <stm32_ll_exti.h>
+#include <stm32_ll_sbs.h>
 #include <stm32_ll_system.h>
 #include <zephyr/sys/__assert.h>
 #include <zephyr/sys/util.h>
@@ -74,8 +75,12 @@ static inline uint32_t stm32_exti_linenum_to_src_cfg_line(gpio_pin_t linenum)
 	defined(CONFIG_SOC_SERIES_STM32F0X)
 	return ((linenum % 4 * 4) << 16) | (linenum / 4);
 #elif DT_HAS_COMPAT_STATUS_OKAY(st_stm32g0_exti) || \
-	defined(CONFIG_SOC_SERIES_STM32MP2X)
+	defined(CONFIG_SOC_SERIES_STM32MP2X) || defined(CONFIG_SOC_SERIES_STM32H7PX)
+#if defined(CONFIG_STM32_HAL2)
+	return (linenum & 0xF) | ((linenum / 4) << LL_EXTI_CR_REGISTER_SHIFT);
+#else /* CONFIG_STM32_HAL2 */
 	return ((linenum & 0x3) << (16 + 3)) | (linenum >> 2);
+#endif /* CONFIG_STM32_HAL2 */
 #elif DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7rs_exti)
 	/* Gives the LL_SBS_EXTI_LINEn corresponding to the line number */
 	return (((linenum % 4 * 4) << LL_SBS_REGISTER_PINPOS_SHFT) | (linenum / 4));
@@ -89,6 +94,9 @@ static inline uint32_t stm32_exti_linenum_to_src_cfg_line(gpio_pin_t linenum)
  */
 static inline gpio_pin_t ll_exti_line_to_linenum(stm32_gpio_irq_line_t line)
 {
+	__ASSERT(IS_POWER_OF_TWO(line), "Invalid/corrupted LL_EXTI_LINE_n value");
+	__ASSERT_NO_MSG(LOG2(line) < NUM_EXTI_LINES);
+
 	return LOG2(line);
 }
 
@@ -190,8 +198,6 @@ void stm32_gpio_intc_enable_line(stm32_gpio_irq_line_t line)
 {
 	unsigned int irqnum;
 	uint32_t line_num = ll_exti_line_to_linenum(line);
-
-	__ASSERT_NO_MSG(line_num < NUM_EXTI_LINES);
 
 	/* Get matching exti irq provided line thanks to irq_table */
 	irqnum = exti_irq_table[line_num];
@@ -318,7 +324,7 @@ void stm32_exti_set_line_src_port(gpio_pin_t line, uint32_t port)
 
 #elif DT_HAS_COMPAT_STATUS_OKAY(st_stm32g0_exti)
 	LL_EXTI_SetEXTISource(port, ll_line);
-#elif DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7rs_exti)
+#elif DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7rs_exti) || defined(CONFIG_SOC_SERIES_STM32H7PX)
 	LL_SBS_SetEXTISource(port, ll_line);
 #elif defined(CONFIG_SOC_SERIES_STM32MP2X)
 	LL_EXTI_SetEXTISource(EXTI2, port, ll_line);
@@ -337,7 +343,7 @@ uint32_t stm32_exti_get_line_src_port(gpio_pin_t line)
 	port = LL_GPIO_AF_GetEXTISource(ll_line);
 #elif DT_HAS_COMPAT_STATUS_OKAY(st_stm32g0_exti)
 	port = LL_EXTI_GetEXTISource(ll_line);
-#elif DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7rs_exti)
+#elif DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7rs_exti) || defined(CONFIG_SOC_SERIES_STM32H7PX)
 	port = LL_SBS_GetEXTISource(ll_line);
 #elif defined(CONFIG_SOC_SERIES_STM32MP2X)
 	port = LL_EXTI_GetEXTISource(EXTI2, ll_line);

@@ -16,6 +16,16 @@
 #include <zephyr/logging/log.h>
 LOG_MODULE_DECLARE(os, CONFIG_KERNEL_LOG_LEVEL);
 
+#ifdef CONFIG_XTENSA_CP_SHARING
+BUILD_ASSERT((XCHAL_CP_MASK & BIT(XTENSA_CP_ID)) != 0,
+	     "CONFIG_XTENSA_CP_SHARING_ID is not a coprocessor of this core");
+#endif
+
+#ifdef CONFIG_XTENSA_HIFI_SHARING
+BUILD_ASSERT(XTENSA_CP_ID == XCHAL_CP_ID_AUDIOENGINELX,
+	     "CONFIG_XTENSA_CP_SHARING_ID is not the HiFi coprocessor");
+#endif
+
 #ifdef CONFIG_USERSPACE
 
 #ifdef CONFIG_THREAD_LOCAL_STORAGE
@@ -27,13 +37,31 @@ Z_THREAD_LOCAL uint32_t is_user_mode;
 
 #endif /* CONFIG_USERSPACE */
 
+#if defined(CONFIG_XTENSA_LIBC)
+#include <sys/reent.h>
+#if !defined(CONFIG_XTENSA_LIBC_DYNAMIC_REENT)
+extern struct _reent *_reent_ptr;
+#endif
+#endif
+
 /**
+ * @brief Build the initial context frame of a new thread.
+ *
  * Initializes a stack area such that it can be "restored" later and
  * begin running with the specified function and three arguments.  The
  * entry function takes three arguments to match the signature of
  * Zephyr's k_thread_entry_t.  Thread will start with EXCM clear and
  * INTLEVEL set to zero (i.e. it's a user thread, we don't start with
  * anything masked, so don't assume that!).
+ *
+ * @param thread Thread being created.
+ * @param stack_top Initial top of the thread stack.
+ * @param entry Thread entry function.
+ * @param arg1 First argument to @p entry.
+ * @param arg2 Second argument to @p entry.
+ * @param arg3 Third argument to @p entry.
+ *
+ * @return Switch handle of the new thread.
  */
 static void *init_stack(struct k_thread *thread, int *stack_top,
 			void (*entry)(void *, void *, void *),
@@ -72,7 +100,7 @@ static void *init_stack(struct k_thread *thread, int *stack_top,
 	 */
 	thread->arch.return_ps = PS_WOE | PS_UM | PS_CALLINC(1);
 
-	if ((thread->base.user_options & K_USER) == K_USER) {
+	if (k_thread_is_user_thread(thread)) {
 		frame->bsa.pc = (uintptr_t)arch_user_mode_enter;
 	} else {
 		frame->bsa.pc = (uintptr_t)z_thread_entry;
@@ -86,7 +114,7 @@ static void *init_stack(struct k_thread *thread, int *stack_top,
 #ifdef CONFIG_THREAD_LOCAL_STORAGE
 	frame->bsa.threadptr = thread->tls;
 #elif CONFIG_USERSPACE
-	frame->bsa.threadptr = (uintptr_t)((thread->base.user_options & K_USER) ? thread : NULL);
+	frame->bsa.threadptr = (uintptr_t)(k_thread_is_user_thread(thread) ? thread : NULL);
 #endif
 #endif
 
@@ -120,14 +148,46 @@ void arch_new_thread(struct k_thread *thread, k_thread_stack_t *stack,
 {
 	thread->switch_handle = init_stack(thread, (int *)stack_ptr, entry,
 					   p1, p2, p3);
-#ifdef CONFIG_XTENSA_LAZY_HIFI_SHARING
-	memset(thread->arch.hifi_regs, 0, sizeof(thread->arch.hifi_regs));
-#endif /* CONFIG_XTENSA_LAZY_HIFI_SHARING */
+
+#if defined(CONFIG_USERSPACE) && defined(CONFIG_XTENSA_MMU)
+	/*
+	 * Start with no page tables. arch_mem_domain_thread_add() uses a
+	 * non-NULL arch.ptables to detect that the thread is migrating from a
+	 * previous memory domain and reset its stack there. For a brand new
+	 * thread - in particular a dynamically allocated one (k_object_alloc()),
+	 * whose backing memory is not zeroed - this field would otherwise hold
+	 * garbage and the "migration" would walk a bogus page table.
+	 */
+	thread->arch.ptables = NULL;
+#endif
+
+#ifdef CONFIG_XTENSA_LAZY_CP_SHARING
+	memset(thread->arch.cp_regs, 0, sizeof(thread->arch.cp_regs));
+#endif /* CONFIG_XTENSA_LAZY_CP_SHARING */
 
 #ifdef CONFIG_KERNEL_COHERENCE
-	__ASSERT((((size_t)stack) % XCHAL_DCACHE_LINESIZE) == 0, "");
-	__ASSERT((((size_t)stack_ptr) % XCHAL_DCACHE_LINESIZE) == 0, "");
-	sys_cache_data_flush_and_invd_range(stack, (char *)stack_ptr - (char *)stack);
+	__ASSERT_NO_MSG((((size_t)stack) % XCHAL_DCACHE_LINESIZE) == 0);
+
+	/* Here, we need to commit the changes made thus far in the stack,
+	 * so that if the thread starts on another CPU, it will have
+	 * current data. Also, we need to invalidate the cache on this CPU
+	 * or else it would contain stale data when the thread comes back
+	 * to this CPU to run.
+	 *
+	 * Note that the incoming stack_ptr points to an already modified
+	 * stack where the kernel thread setup routine has already put
+	 * data above it. So we need to add back the delta to include
+	 * all modified data.
+	 */
+	size_t flush_sz = (size_t)stack_ptr - (size_t)stack;
+
+	flush_sz += (size_t)thread->stack_info.delta;
+	flush_sz = ROUND_UP(flush_sz, XCHAL_DCACHE_LINESIZE);
+
+	sys_cache_data_flush_and_invd_range(stack, flush_sz);
+#endif
+#if defined(CONFIG_XTENSA_LIBC)
+	_init_reent(&thread->arch.reent);
 #endif
 }
 
@@ -149,8 +209,15 @@ int arch_float_enable(struct k_thread *thread, unsigned int options)
 #endif /* CONFIG_FPU && CONFIG_FPU_SHARING */
 
 
-#if defined(CONFIG_XTENSA_LAZY_HIFI_SHARING)
-void xtensa_hifi_disown(struct k_thread *thread)
+#if defined(CONFIG_XTENSA_LAZY_CP_SHARING)
+/**
+ * @brief Drop shared coprocessor ownership of a thread.
+ *
+ * Clears the shared coprocessor owner of the thread's CPU if it is @p thread.
+ *
+ * @param thread Thread giving up the shared coprocessor.
+ */
+void xtensa_cp_disown(struct k_thread *thread)
 {
 	unsigned int cpu_id = 0;
 	struct k_thread *owner;
@@ -159,10 +226,10 @@ void xtensa_hifi_disown(struct k_thread *thread)
 	cpu_id = thread->base.cpu;
 #endif
 
-	owner = atomic_ptr_get(&_kernel.cpus[cpu_id].arch.hifi_owner);
+	owner = atomic_ptr_get(&_kernel.cpus[cpu_id].arch.cp_owner);
 
 	if (owner == thread) {
-		atomic_ptr_set(&_kernel.cpus[cpu_id].arch.hifi_owner, NULL);
+		atomic_ptr_set(&_kernel.cpus[cpu_id].arch.cp_owner, NULL);
 	}
 }
 #endif
@@ -176,17 +243,17 @@ int arch_coprocessors_disable(struct k_thread *thread)
 	enotsup = false;
 #endif
 
-#if defined(CONFIG_XTENSA_LAZY_HIFI_SHARING)
-	xtensa_hifi_disown(thread);
+#if defined(CONFIG_XTENSA_LAZY_CP_SHARING)
+	xtensa_cp_disown(thread);
 
 	/*
 	 * This routine is only called when aborting a thread and we
-	 * deliberately do not disable the HiFi coprocessor here.
+	 * deliberately do not disable the coprocessor here.
 	 * 1. Such disabling can only be done for the current CPU, and we do
 	 *    not have control over which CPU the thread is running on.
 	 * 2. If the thread (being deleted) is a currently executing thread,
 	 *    there will be a context switch to another thread and that CPU
-	 *    will automatically disable the HiFi coprocessor upon the switch.
+	 *    will automatically disable the coprocessor upon the switch.
 	 */
 	enotsup = false;
 #endif
@@ -251,7 +318,7 @@ int arch_thread_priv_stack_space_get(const struct k_thread *thread, size_t *stac
 
 	struct xtensa_thread_stack_header *hdr_stack_obj;
 
-	if ((thread->base.user_options & K_USER) != K_USER) {
+	if (!k_thread_is_user_thread(thread)) {
 		return -EINVAL;
 	}
 

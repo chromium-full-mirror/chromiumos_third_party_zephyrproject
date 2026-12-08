@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-cmake_minimum_required(VERSION 3.20.0)
+cmake_minimum_required(VERSION 3.28.0)
 
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(bsim_test_mesh)
@@ -39,7 +39,11 @@ elseif(CONFIG_BT_MESH_GATT_PROXY)
   src/test_suspend.c
   src/test_beacon.c
   src/test_provision.c
+  src/test_gatt_srv.c
  )
+
+  add_subdirectory(${ZEPHYR_BASE}/tests/bluetooth/common/testlib testlib)
+  target_link_libraries(app PRIVATE testlib)
 
 elseif(CONFIG_BT_CTLR_LOW_LAT)
 
@@ -68,6 +72,7 @@ else()
   src/test_sar.c
   src/test_cdp1.c
   src/test_brg.c
+  src/test_cdb.c
  )
 
 endif()

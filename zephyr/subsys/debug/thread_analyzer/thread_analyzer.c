@@ -49,7 +49,7 @@ static void thread_print_cb(struct thread_analyzer_info *info)
 #ifdef CONFIG_THREAD_RUNTIME_STATS
 	THREAD_ANALYZER_PRINT(
 		THREAD_ANALYZER_FMT(
-			" %-20s: STACK: unused %zu usage %zu / %zu (%zu %%); CPU: %u %%"),
+			" %-20s: STACK: unused %4zu usage %4zu / %4zu (%3zu %%); CPU: %3u %%"),
 		THREAD_ANALYZER_VSTR(info->name),
 		info->stack_size - info->stack_used, info->stack_used,
 		info->stack_size, pcnt,
@@ -61,7 +61,7 @@ static void thread_print_cb(struct thread_analyzer_info *info)
 
 		THREAD_ANALYZER_PRINT(
 			THREAD_ANALYZER_FMT(
-				" %-20s: PRIV_STACK: unused %zu usage %zu / %zu (%zu %%)"),
+				" %-20s: PRIV_STACK: unused %4zu usage %4zu / %4zu (%3zu %%)"),
 			" ", info->priv_stack_size - info->priv_stack_used, info->priv_stack_used,
 			info->priv_stack_size, pcnt);
 	}
@@ -84,7 +84,7 @@ static void thread_print_cb(struct thread_analyzer_info *info)
 #else
 	THREAD_ANALYZER_PRINT(
 		THREAD_ANALYZER_FMT(
-			" %-20s: unused %zu usage %zu / %zu (%zu %%)"),
+			" %-20s: unused %4zu usage %4zu / %4zu (%3zu %%)"),
 		THREAD_ANALYZER_VSTR(info->name),
 		info->stack_size - info->stack_used, info->stack_used,
 		info->stack_size, pcnt);
@@ -115,11 +115,16 @@ static void thread_print_cb(struct thread_analyzer_info *info)
 	}
 
 #endif
+
+#ifdef CONFIG_THREAD_ANALYZER_PRINT_THREAD_PRIORITY
+	THREAD_ANALYZER_PRINT(THREAD_ANALYZER_FMT(" %-20s: PRIORITY: %d"), " ", info->prio);
+#endif
 }
 
 struct ta_cb_user_data {
-	thread_analyzer_cb cb;
+	thread_analyzer_cb_user_data cb;
 	unsigned int cpu;
+	void *user_data;
 };
 
 #ifdef CONFIG_THREAD_ANALYZER_STACK_SAFETY
@@ -156,8 +161,6 @@ static void thread_analyze_cb(const struct k_thread *cthread, void *user_data)
 #endif
 	size_t size = thread->stack_info.size;
 	struct ta_cb_user_data *ud = user_data;
-	thread_analyzer_cb cb = ud->cb;
-	unsigned int cpu = ud->cpu;
 	struct thread_analyzer_info info;
 	char hexname[PTR_STR_MAXLEN + 1];
 	const char *name;
@@ -211,7 +214,7 @@ static void thread_analyze_cb(const struct k_thread *cthread, void *user_data)
 	}
 
 	if (IS_ENABLED(CONFIG_THREAD_ANALYZER_AUTO_SEPARATE_CORES)) {
-		if (k_thread_runtime_stats_cpu_get(cpu, &rt_stats_all) != 0) {
+		if (k_thread_runtime_stats_cpu_get(ud->cpu, &rt_stats_all) != 0) {
 			ret++;
 		}
 	} else {
@@ -226,9 +229,13 @@ static void thread_analyze_cb(const struct k_thread *cthread, void *user_data)
 	}
 #endif
 
+#ifdef CONFIG_THREAD_ANALYZER_PRINT_THREAD_PRIORITY
+	info.prio = thread->base.prio;
+#endif
+
 	ARG_UNUSED(ret);
 
-	cb(&info);
+	ud->cb(&info, ud->user_data);
 
 #ifdef CONFIG_THREAD_ANALYZER_LONG_FRAME_PER_INTERVAL
 	k_thread_runtime_stats_longest_frame_reset(thread);
@@ -239,57 +246,95 @@ static void thread_analyze_cb(const struct k_thread *cthread, void *user_data)
 K_KERNEL_STACK_ARRAY_DECLARE(z_interrupt_stacks, CONFIG_MP_MAX_NUM_CPUS,
 			     CONFIG_ISR_STACK_SIZE);
 
-static void isr_stack(int core)
+static void isr_stack(struct ta_cb_user_data *ta_ctx)
 {
-	const uint8_t *buf = K_KERNEL_STACK_BUFFER(z_interrupt_stacks[core]);
-	size_t size = K_KERNEL_STACK_SIZEOF(z_interrupt_stacks[core]);
+	const uint8_t *buf = K_KERNEL_STACK_BUFFER(z_interrupt_stacks[ta_ctx->cpu]);
+	size_t size = K_KERNEL_STACK_SIZEOF(z_interrupt_stacks[ta_ctx->cpu]);
 	size_t unused;
 	int err;
 
+#if CONFIG_MP_MAX_NUM_CPUS < 10
+	char name[] = "ISR0";
+
+	name[3] += ta_ctx->cpu;
+#elif CONFIG_MP_MAX_NUM_CPUS < 100
+	char name[] = "ISR00";
+
+	name[3] += ta_ctx->cpu / 10;
+	name[4] += ta_ctx->cpu % 10;
+#else
+#error Too many CPUs
+#endif
 	err = z_stack_space_get(buf, size, &unused);
 	if (err == 0) {
-		THREAD_ANALYZER_PRINT(
-			THREAD_ANALYZER_FMT(
-				" %s%-17d: STACK: unused %zu usage %zu / %zu (%zu %%)"),
-			THREAD_ANALYZER_VSTR("ISR"), core, unused,
-			size - unused, size, (100 * (size - unused)) / size);
+		struct thread_analyzer_info isr_info = {
+			.name = name,
+			.stack_size = size,
+			.stack_used = size - unused,
+		};
+
+		ta_ctx->cb(&isr_info, ta_ctx->user_data);
 	}
 }
 
-static void isr_stacks(void)
+static void isr_stacks(struct ta_cb_user_data *ta_ctx)
 {
 	unsigned int num_cpus = arch_num_cpus();
 
 	for (int i = 0; i < num_cpus; i++) {
-		isr_stack(i);
+		ta_ctx->cpu = i;
+		isr_stack(ta_ctx);
 	}
 }
 
-void thread_analyzer_run(thread_analyzer_cb cb, unsigned int cpu)
+static void thread_analyzer_internal(struct ta_cb_user_data *ta_ctx)
 {
-	struct ta_cb_user_data ud = { .cb = cb, .cpu = cpu };
-
 	if (IS_ENABLED(CONFIG_THREAD_ANALYZER_RUN_UNLOCKED)) {
 		if (IS_ENABLED(CONFIG_THREAD_ANALYZER_AUTO_SEPARATE_CORES)) {
-			k_thread_foreach_unlocked_filter_by_cpu(cpu, thread_analyze_cb, &ud);
+			k_thread_foreach_unlocked_filter_by_cpu(ta_ctx->cpu, thread_analyze_cb,
+								ta_ctx);
 		} else {
-			k_thread_foreach_unlocked(thread_analyze_cb, &ud);
+			k_thread_foreach_unlocked(thread_analyze_cb, ta_ctx);
 		}
 	} else {
 		if (IS_ENABLED(CONFIG_THREAD_ANALYZER_AUTO_SEPARATE_CORES)) {
-			k_thread_foreach_filter_by_cpu(cpu, thread_analyze_cb, &ud);
+			k_thread_foreach_filter_by_cpu(ta_ctx->cpu, thread_analyze_cb, ta_ctx);
 		} else {
-			k_thread_foreach(thread_analyze_cb, &ud);
+			k_thread_foreach(thread_analyze_cb, ta_ctx);
 		}
 	}
 
 	if (IS_ENABLED(CONFIG_THREAD_ANALYZER_ISR_STACK_USAGE)) {
 		if (IS_ENABLED(CONFIG_THREAD_ANALYZER_AUTO_SEPARATE_CORES)) {
-			isr_stack(cpu);
+			isr_stack(ta_ctx);
 		} else {
-			isr_stacks();
+			isr_stacks(ta_ctx);
 		}
 	}
+}
+
+void thread_analyzer_run_with_user_data(thread_analyzer_cb_user_data cb, unsigned int cpu,
+					void *user_data)
+{
+	struct ta_cb_user_data ctx = {
+		.cb = cb,
+		.cpu = cpu,
+		.user_data = user_data,
+	};
+
+	thread_analyzer_internal(&ctx);
+}
+
+static void cb_dispatch(struct thread_analyzer_info *info, void *user_data)
+{
+	thread_analyzer_cb cb = *(thread_analyzer_cb *)user_data;
+
+	cb(info);
+}
+
+void thread_analyzer_run(thread_analyzer_cb cb, unsigned int cpu)
+{
+	thread_analyzer_run_with_user_data(cb_dispatch, cpu, &cb);
 }
 
 void thread_analyzer_print(unsigned int cpu)
@@ -318,7 +363,7 @@ void thread_analyzer_auto(void *a, void *b, void *c)
 
 #ifdef CONFIG_THREAD_ANALYZER_AUTO_SEPARATE_CORES
 
-static K_THREAD_STACK_ARRAY_DEFINE(analyzer_thread_stacks, CONFIG_MP_MAX_NUM_CPUS,
+static K_KERNEL_STACK_ARRAY_DEFINE(analyzer_thread_stacks, CONFIG_MP_MAX_NUM_CPUS,
 				   CONFIG_THREAD_ANALYZER_AUTO_STACK_SIZE);
 static struct k_thread analyzer_thread[CONFIG_MP_MAX_NUM_CPUS];
 
@@ -363,12 +408,12 @@ SYS_INIT(thread_analyzer_init, APPLICATION, CONFIG_KERNEL_INIT_PRIORITY_DEFAULT)
 
 #else
 
-K_THREAD_DEFINE(thread_analyzer,
-		CONFIG_THREAD_ANALYZER_AUTO_STACK_SIZE,
-		thread_analyzer_auto,
-		NULL, NULL, NULL,
-		AUTO_THREAD_PRIO,
-		0, 0);
+K_KERNEL_THREAD_DEFINE(thread_analyzer,
+		       CONFIG_THREAD_ANALYZER_AUTO_STACK_SIZE,
+		       thread_analyzer_auto,
+		       NULL, NULL, NULL,
+		       AUTO_THREAD_PRIO,
+		       0, 0);
 
 #endif /* CONFIG_THREAD_ANALYZER_AUTO_SEPARATE_CORES */
 

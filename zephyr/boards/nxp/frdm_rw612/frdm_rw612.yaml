@@ -1,11 +1,11 @@
 #
-# Copyright 2022-2025 NXP
+# Copyright 2022-2026 NXP
 #
 # SPDX-License-Identifier: Apache-2.0
 #
 
 identifier: frdm_rw612
-name: NXP FRDM_RW612
+name: NXP FRDM-RW612
 type: mcu
 arch: arm
 toolchain:
@@ -14,7 +14,6 @@ toolchain:
 ram: 960
 flash: 65536
 supported:
-  - arduino_gpio
   - gpio
   - arduino_gpio
   - arduino_i2c
@@ -34,4 +33,5 @@ supported:
   - netif:eth
   - netif:openthread
   - comparator
+  - wuc
 vendor: nxp

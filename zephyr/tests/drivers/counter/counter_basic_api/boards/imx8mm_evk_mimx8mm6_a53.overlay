@@ -5,5 +5,6 @@
  */
 
 &gpt1 {
+	run-mode = "free-run";
 	status = "okay";
 };

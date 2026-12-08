@@ -53,16 +53,21 @@ struct eth_ivshmem_cfg_data {
 };
 
 #if defined(CONFIG_NET_STATISTICS_ETHERNET)
-static struct net_stats_eth *eth_ivshmem_get_stats(const struct device *dev)
+static struct net_stats_eth *eth_ivshmem_get_stats(const struct device *dev,
+						   struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_ivshmem_dev_data *dev_data = dev->data;
 
 	return &dev_data->stats;
 }
 #endif
 
-static int eth_ivshmem_start(const struct device *dev)
+static int eth_ivshmem_start(const struct device *dev, struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_ivshmem_dev_data *dev_data = dev->data;
 
 	dev_data->enabled = true;
@@ -73,8 +78,10 @@ static int eth_ivshmem_start(const struct device *dev)
 	return 0;
 }
 
-static int eth_ivshmem_stop(const struct device *dev)
+static int eth_ivshmem_stop(const struct device *dev, struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_ivshmem_dev_data *dev_data = dev->data;
 
 	dev_data->enabled = false;
@@ -85,14 +92,16 @@ static int eth_ivshmem_stop(const struct device *dev)
 	return 0;
 }
 
-static enum ethernet_hw_caps eth_ivshmem_caps(const struct device *dev)
+static enum ethernet_hw_caps eth_ivshmem_caps(const struct device *dev __unused,
+					      struct net_if *iface __unused)
 {
-	ARG_UNUSED(dev);
 	return ETHERNET_LINK_10BASE | ETHERNET_LINK_100BASE | ETHERNET_LINK_1000BASE;
 }
 
 static int eth_ivshmem_send(const struct device *dev, struct net_pkt *pkt)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_ivshmem_dev_data *dev_data = dev->data;
 	const struct eth_ivshmem_cfg_data *cfg_data = dev->config;
 	size_t len = net_pkt_get_len(pkt);
@@ -102,13 +111,11 @@ static int eth_ivshmem_send(const struct device *dev, struct net_pkt *pkt)
 
 	if (res != 0) {
 		LOG_ERR("Failed to allocate tx buffer");
-		eth_stats_update_errors_tx(dev_data->iface);
 		return res;
 	}
 
 	if (net_pkt_read(pkt, data, len)) {
 		LOG_ERR("Failed to read tx packet");
-		eth_stats_update_errors_tx(dev_data->iface);
 		return -EIO;
 	}
 
@@ -225,6 +232,9 @@ static void eth_ivshmem_state_update(const struct device *dev)
 FUNC_NORETURN static void eth_ivshmem_thread(void *arg1, void *arg2, void *arg3)
 {
 	const struct device *dev = arg1;
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_ivshmem_dev_data *dev_data = dev->data;
 	struct k_poll_event poll_event;
 
@@ -265,6 +275,8 @@ FUNC_NORETURN static void eth_ivshmem_thread(void *arg1, void *arg2, void *arg3)
 
 int eth_ivshmem_initialize(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_ivshmem_dev_data *dev_data = dev->data;
 	const struct eth_ivshmem_cfg_data *cfg_data = dev->config;
 	int res;
@@ -356,11 +368,12 @@ int eth_ivshmem_initialize(const struct device *dev)
 static void eth_ivshmem_iface_init(struct net_if *iface)
 {
 	const struct device *dev = net_if_get_device(iface);
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_ivshmem_dev_data *dev_data = dev->data;
 
-	if (dev_data->iface == NULL) {
-		dev_data->iface = iface;
-	}
+	dev_data->iface = iface;
 
 	net_if_set_link_addr(
 		iface, dev_data->mac_addr,
@@ -376,7 +389,7 @@ static void eth_ivshmem_iface_init(struct net_if *iface)
 	k_poll_signal_raise(&dev_data->poll_signal, 0);
 }
 
-static const struct ethernet_api eth_ivshmem_api = {
+static DEVICE_API(ethernet, eth_ivshmem_api) = {
 	.iface_api.init		= eth_ivshmem_iface_init,
 #if defined(CONFIG_NET_STATISTICS_ETHERNET)
 	.get_stats		= eth_ivshmem_get_stats,

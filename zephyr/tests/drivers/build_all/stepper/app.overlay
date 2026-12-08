@@ -10,26 +10,29 @@
 
 		test_gpio: gpio@deadbeef {
 			compatible = "vnd,gpio";
-			gpio-controller;
 			reg = <0xdeadbeef 0x1000>;
+			gpio-controller;
 			#gpio-cells = <0x2>;
 			status = "okay";
 
-			#include "gpio.dtsi"
+#include "gpio.dtsi"
 		};
 
 		test_spi: spi@33334444 {
-			#address-cells = <1>;
-			#size-cells = <0>;
 			compatible = "zephyr,spi-emul-controller";
 			reg = <0x33334444 0x1000>;
-			status = "okay";
+			#address-cells = <1>;
+			#size-cells = <0>;
 			clock-frequency = <2000000>;
 
 			/* one entry for every devices at spi.dtsi */
-			cs-gpios = <&test_gpio 0 0>;	/* 0x00 */
+			cs-gpios = <&test_gpio 0 0>,	/* 0x00 */
+				   <&test_gpio 0 0>,	/* 0x01 */
+				   <&test_gpio 0 0>,	/* 0x02 */
+				   <&test_gpio 0 0>;	/* 0x03 */
+			status = "okay";
 
-			#include "spi.dtsi"
+#include "spi.dtsi"
 		};
 
 		test_uart: uart@55556666 {
@@ -37,43 +40,54 @@
 			reg = <0x55556666 0x1000>;
 			status = "okay";
 
-			#include "uart.dtsi"
+#include "uart.dtsi"
 		};
 
-		zephyr_gpio_step_dir_workq: zephyr_gpio_step_dir_workq {
-			compatible = "zephyr,gpio-step-dir-stepper";
+		test_i2c: i2c@77778888 {
+			compatible = "zephyr,i2c-emul-controller";
+			reg = <0x77778888 0x1000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			clock-frequency = <100000>;
+			status = "okay";
+
+#include "i2c.dtsi"
+		};
+
+		zephyr_gpio_step_dir_workq: zephyr-gpio-step-dir {
+			compatible = "zephyr,gpio-step-dir-stepper-ctrl";
 			step-gpios = <&test_gpio 0 0>;
 			dir-gpios = <&test_gpio 0 0>;
-			stepper-drv = <&adi_tmc2209>;
+			stepper-driver = <&adi_tmc2209>;
 		};
 
-		zephyr_gpio_step_dir_counter: zephyr_gpio_step_dir_counter {
-			compatible = "zephyr,gpio-step-dir-stepper";
+		zephyr_gpio_step_dir_counter: zephyr-gpio-step-dir-counter {
+			compatible = "zephyr,gpio-step-dir-stepper-ctrl";
 			step-gpios = <&test_gpio 0 0>;
 			dir-gpios = <&test_gpio 0 0>;
 			counter = <&counter0>;
-			stepper-drv = <&ti_drv84xx>;
+			stepper-driver = <&ti_drv84xx>;
 		};
 
-		zephyr_h_bridge_stepper_workq: zephyr_h_bridge_stepper_workq {
-			compatible = "zephyr,h-bridge-stepper";
-			status = "okay";
+		zephyr_h_bridge_stepper_workq: zephyr-h-bridge-stepper {
+			compatible = "zephyr,h-bridge-stepper-ctrl";
 			lut-step-gap = <1>;
 			gpios = <&test_gpio 0 0>,
 				<&test_gpio 0 0>,
 				<&test_gpio 0 0>,
 				<&test_gpio 0 0>;
+			status = "okay";
 		};
 
-		zephyr_h_bridge_stepper_counter: zephyr_h_bridge_stepper_counter {
-			compatible = "zephyr,h-bridge-stepper";
-			status = "okay";
+		zephyr_h_bridge_stepper_counter: zephyr-h-bridge-stepper-counter {
+			compatible = "zephyr,h-bridge-stepper-ctrl";
 			lut-step-gap = <1>;
 			counter = <&counter0>;
 			gpios = <&test_gpio 0 0>,
 				<&test_gpio 0 0>,
 				<&test_gpio 0 0>,
 				<&test_gpio 0 0>;
+			status = "okay";
 		};
 	};
 };

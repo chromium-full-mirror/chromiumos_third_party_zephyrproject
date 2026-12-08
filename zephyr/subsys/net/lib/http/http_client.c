@@ -15,12 +15,11 @@ LOG_MODULE_REGISTER(net_http_client, CONFIG_NET_HTTP_LOG_LEVEL);
 
 #include <zephyr/kernel.h>
 #include <string.h>
-#include <strings.h>
 #include <errno.h>
 #include <stdbool.h>
-#include <stdlib.h>
 
 #include <zephyr/net/net_ip.h>
+#include <zephyr/net/net_log.h>
 #include <zephyr/net/socket.h>
 #include <zephyr/net/http/client.h>
 #include <zephyr/net/http/status.h>
@@ -28,7 +27,7 @@ LOG_MODULE_REGISTER(net_http_client, CONFIG_NET_HTTP_LOG_LEVEL);
 #include "net_private.h"
 
 #define HTTP_CONTENT_LEN_SIZE 11
-#define MAX_SEND_BUF_LEN 192
+#define MAX_SEND_BUF_LEN CONFIG_HTTP_CLIENT_SEND_BUF_SIZE
 
 static int sendall(int sock, const void *buf, size_t len,
 			const k_timepoint_t req_end_timepoint)
@@ -41,7 +40,8 @@ static int sendall(int sock, const void *buf, size_t len,
 			int pollres;
 			k_ticks_t req_timeout_ticks =
 				sys_timepoint_timeout(req_end_timepoint).ticks;
-			int req_timeout_ms = k_ticks_to_ms_floor32(req_timeout_ticks);
+			int req_timeout_ms = (req_timeout_ticks == K_TICKS_FOREVER) ?
+					     -1 : k_ticks_to_ms_ceil32(req_timeout_ticks);
 
 			pfd.fd = sock;
 			pfd.events = ZSOCK_POLLOUT;
@@ -167,9 +167,11 @@ static void print_header_field(size_t len, const char *str)
 			len = sizeof(output) - 1;
 		}
 
-		snprintk(output, len + 1, "%s", str);
+		/* str is not NUL terminated */
+		memcpy(output, str, len);
+		output[len] = '\0';
 
-		NET_DBG("[%zd] %s", len, output);
+		NET_DBG("[%zu] %s", len, output);
 	}
 }
 
@@ -218,18 +220,6 @@ static int on_header_field(struct http_parser *parser, const char *at,
 	struct http_request *req = CONTAINER_OF(parser,
 						struct http_request,
 						internal.parser);
-	static const char content_len[] = "Content-Length";
-	static const char content_range[] = "Content-Range";
-
-	uint16_t content_len_len = sizeof(content_len) - 1;
-	uint16_t content_range_len = sizeof(content_range) - 1;
-
-	if (length >= content_len_len && strncasecmp(at, content_len, content_len_len) == 0) {
-		req->internal.response.cl_present = true;
-	} else if (length >= content_range_len &&
-		   strncasecmp(at, content_range, content_range_len) == 0) {
-		req->internal.response.cr_present = true;
-	}
 
 	print_header_field(length, at);
 
@@ -242,40 +232,12 @@ static int on_header_field(struct http_parser *parser, const char *at,
 	return 0;
 }
 
-#define MAX_NUM_DIGITS	16
-
 static int on_header_value(struct http_parser *parser, const char *at,
 			   size_t length)
 {
 	struct http_request *req = CONTAINER_OF(parser,
 						struct http_request,
 						internal.parser);
-	char str[MAX_NUM_DIGITS];
-
-	if (req->internal.response.cl_present) {
-		if (length <= MAX_NUM_DIGITS - 1) {
-			long int num;
-
-			memcpy(str, at, length);
-			str[length] = 0;
-
-			num = strtol(str, NULL, 10);
-			if (num == LONG_MIN || num == LONG_MAX) {
-				return -EINVAL;
-			}
-
-			req->internal.response.content_length = num;
-		}
-
-		req->internal.response.cl_present = false;
-	}
-
-	if (req->internal.response.cr_present) {
-		req->internal.response.content_range.start = parser->content_range.start;
-		req->internal.response.content_range.end = parser->content_range.end;
-		req->internal.response.content_range.total = parser->content_range.total;
-		req->internal.response.cr_present = false;
-	}
 
 	if (req->internal.response.http_cb &&
 	    req->internal.response.http_cb->on_header_value) {
@@ -288,11 +250,30 @@ static int on_header_value(struct http_parser *parser, const char *at,
 	return 0;
 }
 
+static int http_report_progress(struct http_request *req);
+
 static int on_body(struct http_parser *parser, const char *at, size_t length)
 {
 	struct http_request *req = CONTAINER_OF(parser,
 						struct http_request,
 						internal.parser);
+
+	/* A chunked body yields one fragment per chunk, separated by the chunk
+	 * framing, so a single receive buffer can hold several of them. Hand
+	 * a pending fragment to the application before starting a new one,
+	 * otherwise only the last one would be reported.
+	 */
+	if (req->internal.response.body_frag_start != NULL &&
+	    req->internal.response.body_frag_start +
+	    req->internal.response.body_frag_len != (const uint8_t *)at) {
+		if (http_report_progress(req) < 0) {
+			req->internal.aborted = true;
+			return -1;
+		}
+
+		req->internal.response.body_frag_start = NULL;
+		req->internal.response.body_frag_len = 0;
+	}
 
 	req->internal.response.body_found = 1;
 	req->internal.response.processed += length;
@@ -305,14 +286,12 @@ static int on_body(struct http_parser *parser, const char *at, size_t length)
 		req->internal.response.http_cb->on_body(parser, at, length);
 	}
 
-	/* Reset the body_frag_start pointer for each fragment. */
-	if (!req->internal.response.body_frag_start) {
+	if (req->internal.response.body_frag_start == NULL) {
 		req->internal.response.body_frag_start = (uint8_t *)at;
+		req->internal.response.body_frag_len = length;
+	} else {
+		req->internal.response.body_frag_len += length;
 	}
-
-	/* Calculate the length of the body contained in the recv_buf */
-	req->internal.response.body_frag_len = req->internal.response.data_len -
-		(req->internal.response.body_frag_start - req->internal.response.recv_buf);
 
 	return 0;
 }
@@ -323,6 +302,24 @@ static int on_headers_complete(struct http_parser *parser)
 						struct http_request,
 						internal.parser);
 
+	/* A header value spanning two receives reaches the callbacks in
+	 * slices, while the parser accumulates the numbers across them. Take
+	 * them from the parser once all headers have been parsed.
+	 */
+	if (parser->flags & F_CONTENTLENGTH) {
+		req->internal.response.content_length = parser->content_length;
+		if (req->internal.response.content_length != parser->content_length) {
+			return -EINVAL;
+		}
+
+		req->internal.response.cl_present = true;
+	}
+
+	if (parser->content_range_present) {
+		req->internal.response.content_range = parser->content_range;
+		req->internal.response.cr_present = true;
+	}
+
 	if (req->internal.response.http_cb &&
 	    req->internal.response.http_cb->on_headers_complete) {
 		req->internal.response.http_cb->on_headers_complete(parser);
@@ -330,11 +327,6 @@ static int on_headers_complete(struct http_parser *parser)
 
 	if (parser->status_code == HTTP_101_SWITCHING_PROTOCOLS) {
 		NET_DBG("Switching protocols, skipping body");
-		return 1;
-	}
-
-	if (parser->status_code >= 500 && parser->status_code < 600) {
-		NET_DBG("Status %d, skipping body", parser->status_code);
 		return 1;
 	}
 
@@ -495,7 +487,8 @@ static int http_wait_data(int sock, struct http_request *req, const k_timepoint_
 	do {
 		k_ticks_t req_timeout_ticks =
 			sys_timepoint_timeout(req_end_timepoint).ticks;
-		int req_timeout_ms = k_ticks_to_ms_floor32(req_timeout_ticks);
+		int req_timeout_ms = (req_timeout_ticks == K_TICKS_FOREVER) ?
+				     -1 : k_ticks_to_ms_ceil32(req_timeout_ticks);
 
 		ret = zsock_poll(fds, nfds, req_timeout_ms);
 		if (ret == 0) {
@@ -546,6 +539,11 @@ static int http_wait_data(int sock, struct http_request *req, const k_timepoint_
 				LOG_ERR("HTTP parser error, too much data consumed");
 				ret = -EBADMSG;
 				goto error;
+			}
+
+			if (req->internal.aborted) {
+				LOG_DBG("Connection aborted by the application");
+				return -ECONNABORTED;
 			}
 
 			if (req->internal.parser.http_errno != HPE_OK) {
@@ -641,8 +639,11 @@ int http_client_req(int sock, struct http_request *req,
 	const char *method;
 	k_timeout_t req_timeout = (timeout == SYS_FOREVER_MS) ? K_FOREVER : K_MSEC(timeout);
 	k_timepoint_t req_end_timepoint = sys_timepoint_calc(req_timeout);
+	const char *host_open;
+	const char *host_close;
+	struct net_in6_addr addr6;
 
-	if (sock < 0 || req == NULL || req->response == NULL ||
+	if (sock < 0 || req == NULL || req->host == NULL || req->response == NULL ||
 	    req->recv_buf == NULL || req->recv_buf_len == 0) {
 		return -EINVAL;
 	}
@@ -655,6 +656,7 @@ int http_client_req(int sock, struct http_request *req,
 	req->internal.response.recv_buf_len = req->recv_buf_len;
 	req->internal.user_data = user_data;
 	req->internal.sock = sock;
+	req->internal.aborted = false;
 
 	method = http_method_str(req->method);
 
@@ -668,10 +670,13 @@ int http_client_req(int sock, struct http_request *req,
 
 	total_sent += ret;
 
+	host_open = (net_addr_pton(NET_AF_INET6, req->host, &addr6) == 0) ? "[" : "";
+	host_close = (host_open[0] != '\0') ? "]" : "";
+
 	if (req->port) {
-		ret = http_send_data(sock, send_buf, send_buf_max_len,
-					&send_buf_pos, req_end_timepoint, "Host", ": ", req->host,
-					":", req->port, HTTP_CRLF, NULL);
+		ret = http_send_data(sock, send_buf, send_buf_max_len, &send_buf_pos,
+				     req_end_timepoint, "Host", ": ", host_open, req->host,
+				     host_close, ":", req->port, HTTP_CRLF, NULL);
 
 		if (ret < 0) {
 			goto out;
@@ -679,9 +684,9 @@ int http_client_req(int sock, struct http_request *req,
 
 		total_sent += ret;
 	} else {
-		ret = http_send_data(sock, send_buf, send_buf_max_len,
-				     &send_buf_pos, req_end_timepoint, "Host", ": ", req->host,
-				     HTTP_CRLF, NULL);
+		ret = http_send_data(sock, send_buf, send_buf_max_len, &send_buf_pos,
+				     req_end_timepoint, "Host", ": ", host_open, req->host,
+				     host_close, HTTP_CRLF, NULL);
 
 		if (ret < 0) {
 			goto out;

@@ -18,6 +18,7 @@
 		zephyr,flash = &flash0;
 		zephyr,console = &uart0;
 		zephyr,shell-uart = &uart0;
+		zephyr,code-partition = &code_partition;
 	};
 
 	pico_header: connector {
@@ -80,17 +81,42 @@
 };
 
 &flash0 {
-	/* 16MB of flash minus the 0x100 used for
-	 * the second stage bootloader
-	 */
-	reg = <0x10000000 DT_SIZE_M(16)>;
+	reg = <0x10000000 DT_SIZE_M(2)>;
+	ranges = <0x0 0x10000000 DT_SIZE_M(2)>;
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	partitions {
+		ranges;
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		/* Reserved memory for the second stage bootloader */
+		second_stage_bootloader: partition@0 {
+			compatible = "zephyr,mapped-partition";
+			reg = <0x00000000 0x100>;
+			label = "second_stage_bootloader";
+			read-only;
+		};
+
+		/*
+		 * Usable flash. Starts at 0x100, after the bootloader. The partition
+		 * size is 2MB minus the 0x100 bytes taken by the bootloader.
+		 */
+		code_partition: partition@100 {
+			compatible = "zephyr,mapped-partition";
+			reg = <0x100 (DT_SIZE_M(2) - 0x100)>;
+			label = "code-partition";
+			read-only;
+		};
+	};
 };
 
 &uart0 {
 	current-speed = <115200>;
-	status = "okay";
 	pinctrl-0 = <&uart0_default>;
 	pinctrl-names = "default";
+	status = "okay";
 };
 
 &gpio0 {
@@ -99,10 +125,10 @@
 
 &spi0 {
 	clock-frequency = <DT_FREQ_M(8)>;
-	status = "okay";
 	pinctrl-0 = <&spi0_default>;
 	pinctrl-names = "default";
 	cs-gpios = <&gpio0 17 GPIO_ACTIVE_LOW>;
+	status = "okay";
 
 	ethernet: w5500@0 {
 		compatible = "wiznet,w5500";
@@ -142,14 +168,28 @@
 	status = "okay";
 };
 
+&vreg {
+	status = "okay";
+};
+
+&die_temp {
+	status = "okay";
+};
+
 zephyr_udc0: &usbd {
 	status = "okay";
 };
 
 pico_spi: &spi0 {};
 
+pico_spi0: &spi0 {};
+
+pico_i2c: &i2c0 {};
+
 pico_i2c0: &i2c0 {};
 
 pico_i2c1: &i2c1 {};
 
 pico_serial: &uart0 {};
+
+pico_serial0: &uart0 {};

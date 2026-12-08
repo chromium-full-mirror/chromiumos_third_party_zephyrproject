@@ -112,11 +112,15 @@ static inline int phy_tja1103_c45_read(const struct device *dev, uint16_t devad,
 
 static int phy_tja1103_reg_read(const struct device *dev, uint16_t reg_addr, uint32_t *data)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	return phy_tja1103_c22_read(dev, reg_addr, (uint16_t *)data);
 }
 
 static int phy_tja1103_reg_write(const struct device *dev, uint16_t reg_addr, uint32_t data)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	return phy_tja1103_c22_write(dev, reg_addr, (uint16_t)data);
 }
 
@@ -141,6 +145,8 @@ static int phy_tja1103_id(const struct device *dev, uint32_t *phy_id)
 
 static int phy_tja1103_get_link_state(const struct device *dev, struct phy_link_state *state)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct phy_tja1103_data *const data = dev->data;
 
 	state->speed = data->state.speed;
@@ -184,7 +190,7 @@ static void phy_tja1103_ack_irq(const struct device *dev)
 
 	/* Handling Link related Functional IRQs */
 	if (irq & (TJA1103_PHY_FUNC_IRQ_LINK_EVENT | TJA1103_PHY_FUNC_IRQ_LINK_AVAIL)) {
-		/* Ack the assered link related interrupts */
+		/* Ack the asserted link related interrupts */
 		phy_tja1103_c45_write(dev, MDIO_MMD_VENDOR_SPECIFIC1, TJA1103_PHY_FUNC_IRQ_ACK,
 				      irq);
 	}
@@ -210,6 +216,9 @@ static void phy_work_handler(struct k_work *work)
 	struct phy_tja1103_data *const data =
 		CONTAINER_OF(dwork, struct phy_tja1103_data, phy_work);
 	const struct device *dev = data->dev;
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct phy_link_state state = {};
 	int rc;
 	const struct phy_tja1103_config *const cfg = dev->config;
@@ -257,6 +266,13 @@ static void phy_tja1103_cfg_irq_poll(const struct device *dev)
 {
 	struct phy_tja1103_data *const data = dev->data;
 
+	/* The interrupt can fire as soon as its GPIO is enabled. Initialize the
+	 * delayable work before enabling that interrupt so the ISR can always
+	 * reschedule a work item with a valid handler.
+	 */
+	data->timeout = sys_timepoint_calc(K_MSEC(SWITCH_WAIT_RANGE(1000, 3000)));
+	k_work_init_delayable(&data->phy_work, phy_work_handler);
+
 #if DT_ANY_INST_HAS_PROP_STATUS_OKAY(int_gpios)
 	int ret;
 	const struct phy_tja1103_config *const cfg = dev->config;
@@ -298,15 +314,13 @@ static void phy_tja1103_cfg_irq_poll(const struct device *dev)
 	}
 #endif
 
-	data->timeout = sys_timepoint_calc(K_MSEC(SWITCH_WAIT_RANGE(1000, 3000)));
-
-	k_work_init_delayable(&data->phy_work, phy_work_handler);
-
-	phy_work_handler(&data->phy_work.work);
+	(void)k_work_reschedule(&data->phy_work, K_NO_WAIT);
 }
 
 static int phy_tja1103_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct phy_tja1103_config *const cfg = dev->config;
 	struct phy_tja1103_data *const data = dev->data;
 	uint32_t phy_id = 0;
@@ -378,6 +392,8 @@ static int phy_tja1103_init(const struct device *dev)
 
 static int phy_tja1103_link_cb_set(const struct device *dev, phy_callback_t cb, void *user_data)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	int rc = 0;
 	struct phy_tja1103_data *const data = dev->data;
 

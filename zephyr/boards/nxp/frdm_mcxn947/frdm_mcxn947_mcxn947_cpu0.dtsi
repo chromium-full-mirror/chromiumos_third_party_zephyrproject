@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2025 NXP
+ * Copyright 2024-2026 NXP
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -8,9 +8,7 @@
  * This file is included by both the default variant
  * which is run from internal flash and the QSPI variant.
  */
-/dts-v1/;
 
-#include <nxp/nxp_mcxn94x.dtsi>
 #include "frdm_mcxn947.dtsi"
 
 / {
@@ -171,17 +169,22 @@
 	status = "okay";
 };
 
+&ext_flash_ctrl {
+	status = "okay";
+};
+
 &w25q64jvssiq {
 	status = "okay";
 
 	partitions {
-		compatible = "fixed-partitions";
+		ranges;
 		#address-cells = <1>;
 		#size-cells = <1>;
 
 		storage_partition: partition@0 {
-			label = "storage";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x0 DT_SIZE_M(8)>;
+			label = "storage";
 		};
 	};
 };
@@ -190,11 +193,11 @@
 	status = "okay";
 };
 
-&enet {
+&dac2 {
 	status = "okay";
 };
 
-&enet_mac {
+&enet {
 	status = "okay";
 };
 
@@ -241,15 +244,32 @@
 };
 
 zephyr_udc0: &usb1 {
-	status = "okay";
 	phy-handle = <&usbphy1>;
+	status = "okay";
+};
+
+/*
+ * Host role of the USB1 EHCI controller. Shares registers and IRQ with
+ * zephyr_udc0; only one USB1 role can be active at a time.
+ */
+zephyr_uhc0: &usb1_uhc {
+	phy-handle = <&usbphy1>;
+	status = "okay";
+};
+
+/*
+ * Host role of the USB FS/KHCI controller. Shares registers and IRQ with
+ * usb0; applications must use only one role at a time.
+ */
+zephyr_uhc1: &usb0_uhc {
+	status = "okay";
 };
 
 &usbphy1 {
-	status = "okay";
 	tx-d-cal = <4>;
 	tx-cal-45-dp-ohms = <7>;
 	tx-cal-45-dm-ohms = <7>;
+	status = "okay";
 };
 
 &opamp0 {
@@ -287,3 +307,11 @@ zephyr_udc0: &usb1 {
 &sai0 {
 	status = "okay";
 };
+
+&tsi0 {
+	status = "okay";
+};
+
+m2_hci_bt_uart: &flexcomm2_lpuart2 {};
+
+m2_wifi_sdio: &usdhc0 {};

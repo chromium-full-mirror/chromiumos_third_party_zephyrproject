@@ -7,14 +7,14 @@
 
 /dts-v1/;
 
-#include <nxp/nxp_imx8ml_m7.dtsi>
+#include <nxp/imx/nxp_imx8ml_m7.dtsi>
 #include "imx8mp_var_som-pinctrl.dtsi"
 #include <zephyr/dt-bindings/gpio/gpio.h>
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 
 / {
-	model = "Variscite VAR-SOM-MX8M-PLUS M7";
 	compatible = "nxp,imx8mp_var_som";
+	model = "Variscite VAR-SOM-MX8M-PLUS M7";
 
 	chosen {
 		/* TCM */
@@ -50,10 +50,10 @@
 };
 
 &uart4 {
-	status = "okay";
 	current-speed = <115200>;
 	pinctrl-0 = <&uart4_default>;
 	pinctrl-names = "default";
+	status = "okay";
 };
 
 &gpio3 {

@@ -227,7 +227,7 @@
 #define ADXL367_FIFO_HDR_GET_ACCEL_AXIS(x)	(((x) & 0xC000) >> 14)
 #define ADXL367_FIFO_HDR_CHECK_TEMP(x)	((((x) & 0xC000) >> 14) == 0x3)
 
-/* ADXL362 scale factors from specifications */
+/* ADXL367 scale factors from specifications */
 #define ADXL367_ACCEL_2G_LSB_PER_G	4000
 #define ADXL367_ACCEL_4G_LSB_PER_G	2000
 #define ADXL367_ACCEL_8G_LSB_PER_G	1000
@@ -384,6 +384,7 @@ struct adxl367_dev_config {
 
 #ifdef CONFIG_ADXL367_TRIGGER
 	struct gpio_dt_spec interrupt;
+	uint8_t int_map_reg;
 #endif
 
 	enum adxl367_odr odr;
@@ -392,6 +393,7 @@ struct adxl367_dev_config {
 	bool autosleep;
 	bool low_noise;
 	bool temp_en;
+	bool self_test_enable;
 
 	struct adxl367_activity_threshold activity_th;
 	struct adxl367_activity_threshold inactivity_th;

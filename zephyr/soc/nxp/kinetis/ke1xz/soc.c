@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2025 NXP
+ * Copyright 2024-2026 NXP
  * Copyright (c) 2019-2021 Vestas Wind Systems A/S
  *
  * Based on NXP k6x soc.c, which is:
@@ -14,6 +14,7 @@
 #include <zephyr/init.h>
 #include <fsl_clock.h>
 #include <cmsis_core.h>
+#include <fsl_smc.h>
 
 #define ASSERT_WITHIN_RANGE(val, min, max, str) BUILD_ASSERT(val >= min && val <= max, str)
 
@@ -88,10 +89,32 @@ ASSERT_ASYNC_CLK_DIV_VALID(SCG_CLOCK_DIV(soscdiv2_clk), "Invalid SCG SOSC divide
 static const scg_sosc_config_t scg_sosc_config = {
 	.freq = DT_PROP(SCG_CLOCK_NODE(sosc_clk), clock_frequency),
 	.monitorMode = kSCG_SysOscMonitorDisable,
-	.enableMode = kSCG_SysOscEnable | kSCG_SysOscEnableInLowPower,
+	.enableMode = kSCG_SysOscEnable | kSCG_SysOscEnableInLowPower | kSCG_SysOscEnableErClk,
 	.div2 = TO_ASYNC_CLK_DIV(SCG_CLOCK_DIV(soscdiv2_clk)),
 	.workMode = DT_PROP(DT_INST(0, nxp_kinetis_scg), sosc_mode)};
 #endif
+
+#if DT_NODE_HAS_STATUS_OKAY(SCG_CLOCK_NODE(sosc_clk))
+/*
+ * Trim (closed-loop lock) the LPFLL against the system oscillator crystal
+ * whenever the SOSC is available. A free-running LPFLL is an internal reference
+ * with a few-percent tolerance; on boards that time a crystal-accurate signal
+ * with a clock derived from it (e.g. the bus clock that feeds the PWT capture
+ * timer) that tolerance shows up directly as measurement error. Locking the
+ * LPFLL to the crystal makes it, and everything derived from it, as accurate as
+ * the crystal. The trim engine wants its reference predivided to 2 MHz:
+ * trimDiv = (SOSC frequency / 2 MHz) - 1.
+ */
+BUILD_ASSERT(DT_PROP(SCG_CLOCK_NODE(sosc_clk), clock_frequency) % MHZ(2) == 0,
+	     "SOSC frequency must be an integer multiple of 2 MHz for LPFLL trim");
+
+static const scg_lpfll_trim_config_t scg_lpfll_trim_config = {
+	.trimMode = kSCG_LpFllTrimUpdate,
+	.lockMode = kSCG_LpFllLock1Lsb,
+	.trimSrc = kSCG_LpFllTrimSrcSysOsc,
+	.trimDiv = DT_PROP(SCG_CLOCK_NODE(sosc_clk), clock_frequency) / MHZ(2) - 1,
+};
+#endif /* SOSC enabled */
 
 static const scg_lpfll_config_t scg_lpfll_config = {
 	.enableMode = kSCG_LpFllEnable,
@@ -105,7 +128,11 @@ static const scg_lpfll_config_t scg_lpfll_config = {
 #else
 #error Invalid SCG FLL clock frequency
 #endif
+#if DT_NODE_HAS_STATUS_OKAY(SCG_CLOCK_NODE(sosc_clk))
+	.trimConfig = &scg_lpfll_trim_config,
+#else
 	.trimConfig = NULL,
+#endif
 };
 
 static void CLOCK_CONFIG_FircSafeConfig(const scg_firc_config_t *fircConfig)
@@ -158,6 +185,11 @@ __weak void clk_init(void)
 	CLOCK_InitSysOsc(&scg_sosc_config);
 	CLOCK_SetXtal0Freq(scg_sosc_config.freq);
 #endif
+#if DT_NODE_EXISTS(DT_NODELABEL(osc32)) && DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(osc32))
+	/* Init OSC32 according to board configuration. */
+	OSC32_Init(OSC32, kOSC32_CrystalEnableInStop);
+	CLOCK_SetXtal32Freq(32768);
+#endif
 
 	CLOCK_CONFIG_FircSafeConfig(&scg_firc_config);
 	CLOCK_InitSirc(&scg_sirc_config);
@@ -186,6 +218,9 @@ void soc_early_init_hook(void)
 {
 	/* Initialize system clocks and PLL */
 	clk_init();
+#ifdef CONFIG_PM
+	SMC_SetPowerModeProtection(SMC, kSMC_AllowPowerModeAll);
+#endif /* CONFIG_PM */
 }
 
 #ifdef CONFIG_SOC_RESET_HOOK

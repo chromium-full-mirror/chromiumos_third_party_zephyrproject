@@ -18,6 +18,7 @@
 
 #include <zephyr/sys/__assert.h>
 #include <zephyr/sys/clock.h>
+#include <zephyr/sys/div64.h>
 #include <zephyr/sys/timeutil.h>
 
 /** Convert a civil (proleptic Gregorian) date to days relative to
@@ -38,7 +39,7 @@ static int64_t time_days_from_civil(int64_t y,
 {
 	y -= m <= 2;
 
-	int64_t era = ((y >= 0) ? y : (y - 399)) / 400;
+	int64_t era = sys_sdiv64_u32_const((y >= 0) ? y : (y - 399), 400);
 	unsigned int yoe = y - era * 400;
 	unsigned int doy = (153U * (m + ((m > 2) ? -3 : 9)) + 2U) / 5U + d;
 	unsigned int doe = yoe * 365U + yoe / 4U - yoe / 100U + doy;
@@ -52,23 +53,23 @@ int64_t timeutil_timegm64(const struct tm *tm)
 	unsigned int m = tm->tm_mon + 1;
 	unsigned int d = tm->tm_mday - 1;
 	int64_t ndays = time_days_from_civil(y, m, d);
-	int64_t time = tm->tm_sec;
+	int64_t secs = tm->tm_sec;
 
-	time += 60LL * (tm->tm_min + 60LL * tm->tm_hour);
-	time += 86400LL * ndays;
+	secs += 60LL * (tm->tm_min + 60LL * tm->tm_hour);
+	secs += 86400LL * ndays;
 
-	return time;
+	return secs;
 }
 
 time_t timeutil_timegm(const struct tm *tm)
 {
-	int64_t time = timeutil_timegm64(tm);
-	time_t rv = (time_t)time;
+	int64_t secs = timeutil_timegm64(tm);
+	time_t rv = (time_t)secs;
 
 	errno = 0;
 	if ((sizeof(rv) == sizeof(int32_t))
-	    && ((time < (int64_t)INT32_MIN)
-		|| (time > (int64_t)INT32_MAX))) {
+	    && ((secs < (int64_t)INT32_MIN)
+		|| (secs > (int64_t)INT32_MAX))) {
 		errno = ERANGE;
 		rv = -1;
 	}
@@ -87,7 +88,9 @@ int timeutil_sync_state_update(struct timeutil_sync_state *tsp,
 		if (tsp->base.ref == 0) {
 			tsp->base = *inst;
 			tsp->latest = (struct timeutil_sync_instant){};
-			tsp->skew = 1.0f;
+			if (tsp->skew == 0.0f) {
+				tsp->skew = 1.0f;
+			}
 			rv = 0;
 		} else {
 			tsp->latest = *inst;

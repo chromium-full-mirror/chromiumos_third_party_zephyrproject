@@ -46,17 +46,17 @@ Hardware
 The STM32L496AG SoC provides the following hardware capabilities:
 
 - Ultra-low-power with FlexPowerControl (down to 108 nA Standby mode and 91
-  |micro| A/MHz run mode)
-- Core: ARM |reg| 32-bit Cortex |reg| -M4 CPU with FPU, frequency up to 80 MHz,
+  µA/MHz run mode)
+- Core: ARM® 32-bit Cortex®-M4 CPU with FPU, frequency up to 80 MHz,
   100DMIPS/1.25DMIPS/MHz (Dhrystone 2.1)
 - Clock Sources:
 
   - 4 to 48 MHz crystal oscillator
   - 32 kHz crystal oscillator for RTC (LSE)
-  - Internal 16 MHz factory-trimmed RC ( |plusminus| 1%)
-  - Internal low-power 32 kHz RC ( |plusminus| 5%)
+  - Internal 16 MHz factory-trimmed RC (±1%)
+  - Internal low-power 32 kHz RC (±5%)
   - Internal multispeed 100 kHz to 48 MHz oscillator, auto-trimmed by
-    LSE (better than |plusminus| 0.25 % accuracy)
+    LSE (better than ±0.25 % accuracy)
   - Internal 48 MHz with clock recovery
   - 3 PLLs for system clock, USB, audio, ADC
 
@@ -84,7 +84,7 @@ The STM32L496AG SoC provides the following hardware capabilities:
 - Rich analog peripherals (independent supply)
 
   - 3x 12-bit ADC 5 MSPS, up to 16-bit with hardware oversampling, 200
-    |micro| A/MSPS
+    µA/MSPS
   - 2x 12-bit DAC, low-power sample and hold
   - 2x operational amplifiers with built-in PGA
   - 2x ultra-low-power comparators
@@ -137,8 +137,23 @@ Default Zephyr Peripheral Mapping:
 - USB DM/DP/ID : PA11/PA12/PA10
 - I2C_1_SCL : PB8
 - I2C_1_SDA : PB7
+- I2C_2_SCL/SDA : PH4/PB14 (touch panel and MFX expander)
+- FMC (TFT display): NE1/NOE/NWE/A18 on PD7/PD4/PD5/PD13, D0-D15 on PD14-PD15, PD0-PD1,
+  PE7-PE15, PD8-PD10
 - PWM_2_CH1 : PA0
 - LD2 : PB13
+
+Display and Touch
+-----------------
+
+The board has a 1.54 inch 240x240 ST7789V TFT display connected over the FMC parallel
+interface (FMC bank 1, NE1, RS on A18). It is attached through ``st,stm32-fmc-mipi-dbi`` and
+``sitronix,st7789v`` and selected as ``zephyr,display``. Its backlight (PI0) is held on by GPIO
+hog. The display accepts RGB565 pixels only.
+
+The capacitive touch panel is an FT6x36-family controller on I2C2, which it shares with the
+MFX expander. It is attached as ``focaltech,ft6146``, with INT on PG14 and reset on MFX_GPIO1,
+and selected as ``zephyr,touch``.
 
 System Clock
 ------------

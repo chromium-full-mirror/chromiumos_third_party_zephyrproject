@@ -119,6 +119,7 @@ config MMU_PAGE_SIZE
 menuconfig DEMAND_PAGING
 	bool "Demand paging [EXPERIMENTAL]"
 	depends on ARCH_HAS_DEMAND_PAGING
+	select EXPERIMENTAL
 	help
 	  Enable demand paging. Requires architecture support in how the kernel
 	  is linked and the implementation of an eviction algorithm and a
@@ -151,7 +152,6 @@ config DEMAND_PAGING_ALLOW_IRQ
 
 config DEMAND_PAGING_PAGE_FRAMES_RESERVE
 	int "Number of page frames reserved for paging"
-	default 32 if !LINKER_GENERIC_SECTIONS_PRESENT_AT_BOOT
 	default 0
 	help
 	  This sets the number of page frames that will be reserved for

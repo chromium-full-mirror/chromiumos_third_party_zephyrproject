@@ -12,8 +12,8 @@
 #include "pg23_pk2504a-pinctrl.dtsi"
 
 / {
-	model = "Silicon Labs PG23 Pro Kit";
 	compatible = "silabs,pg23_pk2504a", "silabs,efm32pg23";
+	model = "Silicon Labs PG23 Pro Kit";
 
 	chosen {
 		zephyr,code-partition = &slot0_partition;
@@ -109,15 +109,15 @@
 };
 
 &hfxo {
-	status = "okay";
 	ctune = <106>;
 	precision = <50>;
+	status = "okay";
 };
 
 &lfxo {
-	status = "okay";
 	ctune = <38>;
 	precision = <50>;
+	status = "okay";
 };
 
 &hfrcodpll {
@@ -180,8 +180,7 @@
 &gpiob {
 	status = "okay";
 
-	/* VCOM Isolation. Set PB1 to HIGH to enable VCOM_{RX,TX}. */
-	board-controller-enable {
+	vcom_enable: vcom-enable {
 		gpio-hog;
 		gpios = <1 GPIO_ACTIVE_HIGH>;
 		output-high;
@@ -216,12 +215,13 @@
 
 &flash0 {
 	partitions {
-		compatible = "fixed-partitions";
+		ranges;
 		#address-cells = <1>;
 		#size-cells = <1>;
 
 		/* Reserve 48 kB for the bootloader */
 		boot_partition: partition@0 {
+			compatible = "zephyr,mapped-partition";
 			reg = <0x0 DT_SIZE_K(48)>;
 			label = "mcuboot";
 			read-only;
@@ -229,18 +229,21 @@
 
 		/* Reserve 216 kB for the application in slot 0 */
 		slot0_partition: partition@c000 {
+			compatible = "zephyr,mapped-partition";
 			reg = <0x0000c000 DT_SIZE_K(216)>;
 			label = "image-0";
 		};
 
 		/* Reserve 216 kB for the application in slot 1 */
 		slot1_partition: partition@42000 {
+			compatible = "zephyr,mapped-partition";
 			reg = <0x00042000 DT_SIZE_K(216)>;
 			label = "image-1";
 		};
 
 		/* Reserve 32 kB for the storage partition */
 		storage_partition: partition@78000 {
+			compatible = "zephyr,mapped-partition";
 			reg = <0x00078000 DT_SIZE_K(32)>;
 			label = "storage";
 		};

@@ -31,7 +31,11 @@ LOG_MODULE_REGISTER(i2c_bflb, CONFIG_I2C_LOG_LEVEL);
 /* defines */
 
 #define I2C_WAIT_TIMEOUT_MS	200
-#define I2C_MAX_PACKET_LENGTH	0xFF
+#if defined(CONFIG_SOC_SERIES_BL616CL)
+#define I2C_MAX_PACKET_LENGTH	0x400
+#else
+#define I2C_MAX_PACKET_LENGTH	0x100
+#endif
 #define I2C_MAX_FREQ_40M	MHZ(80)
 
 /* Structure declarations */
@@ -46,11 +50,12 @@ struct i2c_bflb_cfg {
 struct i2c_bflb_data {
 	/* Can't be longer than I2C_MAX_PACKET_LENGTH so let's make our life easier */
 	uint8_t transfer_buffer[I2C_MAX_PACKET_LENGTH];
-	uint8_t next_transfer_len;
+	uint16_t next_transfer_len;
 	struct k_mutex lock;
 };
 
-#if defined(CONFIG_SOC_SERIES_BL70X) || defined(CONFIG_SOC_SERIES_BL60X)
+#if defined(CONFIG_SOC_SERIES_BL70X) || defined(CONFIG_SOC_SERIES_BL60X) \
+	|| defined(CONFIG_SOC_SERIES_BL70XL)
 
 static uint32_t i2c_bflb_get_clk(void)
 {
@@ -67,7 +72,8 @@ static uint32_t i2c_bflb_get_clk(void)
 	return uclk / (i2c_divider + 1);
 }
 
-#elif defined(CONFIG_SOC_SERIES_BL61X)
+#elif defined(CONFIG_SOC_SERIES_BL61X) || defined(CONFIG_SOC_SERIES_BL808) \
+	|| defined(CONFIG_SOC_SERIES_BL616CL)
 
 static uint32_t i2c_bflb_get_clk(void)
 {
@@ -116,7 +122,8 @@ static int i2c_bflb_configure_freqs(const struct device *dev, uint32_t frequency
 		return -EINVAL;
 	}
 
-#if defined(CONFIG_SOC_SERIES_BL61X)
+#if defined(CONFIG_SOC_SERIES_BL61X) || defined(CONFIG_SOC_SERIES_BL808) \
+	|| defined(CONFIG_SOC_SERIES_BL616CL)
 	tmp = sys_read32(GLB_BASE + GLB_I2C_CFG0_OFFSET);
 	tmp &= GLB_I2C_CLK_DIV_UMSK;
 	/* select BCLK */
@@ -194,7 +201,7 @@ static int i2c_bflb_configure_freqs(const struct device *dev, uint32_t frequency
 	phase0 = (phase0 >= 256) ? 256 : phase0;
 	phase1 = (phase1 >= 256) ? 256 : phase1;
 	phase2 = (phase2 >= 256) ? 256 : phase2;
-	phase3 = (phase0 >= 256) ? 256 : phase3;
+	phase3 = (phase3 >= 256) ? 256 : phase3;
 
 	/* calculate data phase */
 	tmp = (phase0 - 1) << I2C_CR_I2C_PRD_D_PH_0_SHIFT;
@@ -284,22 +291,40 @@ static void i2c_bflb_clean(const struct device *dev)
 		I2C_CR_I2C_NAK_EN |
 		I2C_CR_I2C_ARB_EN |
 		I2C_CR_I2C_FER_EN);
+#if defined(CONFIG_SOC_SERIES_BL616CL)
+	tmp &= ~(I2C_CR_I2C_M_TO_INT_EN | I2C_CR_I2C_RES_EN);
+#endif
 	/* mask all interrupts */
 	tmp |= (I2C_CR_I2C_NAK_MASK |
 		I2C_CR_I2C_ARB_MASK |
 		I2C_CR_I2C_FER_MASK |
+#if defined(CONFIG_SOC_SERIES_BL616CL)
+		I2C_CR_I2C_M_TO_INT_MASK |
+		I2C_CR_RES_MASK |
+#endif
 		I2C_CR_I2C_TXF_MASK |
 		I2C_CR_I2C_RXF_MASK |
 		I2C_CR_I2C_END_MASK);
 	/* clear all clearable interrupts */
 	tmp |= (I2C_CR_I2C_END_CLR |
 		I2C_CR_I2C_NAK_CLR |
+#if defined(CONFIG_SOC_SERIES_BL616CL)
+		I2C_CR_I2C_RES_CLR |
+		I2C_CR_I2C_M_TO_CLR |
+#endif
 		I2C_CR_I2C_ARB_CLR);
 	sys_write32(tmp, config->base + I2C_INT_STS_OFFSET);
+
+#if defined(CONFIG_SOC_SERIES_BL616CL)
+	tmp &= ~I2C_CR_I2C_M_TO_CLR;
+	sys_write32(tmp, config->base + I2C_INT_STS_OFFSET);
+#endif
 }
 
 static int i2c_bflb_configure(const struct device *dev, uint32_t dev_config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct i2c_bflb_cfg *config = dev->config;
 	struct i2c_bflb_data *data = dev->data;
 	uint32_t speed_freq;
@@ -363,15 +388,16 @@ static void i2c_bflb_set_address(const struct device *dev, uint32_t address, boo
 	/* no sub addresses */
 	tmp &= ~I2C_CR_I2C_SUB_ADDR_EN;
 	tmp &= ~I2C_CR_I2C_SLV_ADDR_MASK;
-#if defined(CONFIG_SOC_SERIES_BL61X)
+#if defined(CONFIG_SOC_SERIES_BL61X) || defined(CONFIG_SOC_SERIES_BL808)
 	if (addr_10b) {
 		tmp |= I2C_CR_I2C_10B_ADDR_EN;
-		tmp |= ((address & 0x3FF) << I2C_CR_I2C_SLV_ADDR_SHIFT);
+		tmp |= ((address & 0x3ff) << I2C_CR_I2C_SLV_ADDR_SHIFT);
 	} else {
-		tmp |= ((address & 0x7F) << I2C_CR_I2C_SLV_ADDR_SHIFT);
+		tmp &= ~I2C_CR_I2C_10B_ADDR_EN;
+		tmp |= ((address & 0x7f) << I2C_CR_I2C_SLV_ADDR_SHIFT);
 	}
 #else
-	tmp |= ((address & 0x7F) << I2C_CR_I2C_SLV_ADDR_SHIFT);
+	tmp |= ((address & 0x7f) << I2C_CR_I2C_SLV_ADDR_SHIFT);
 #endif
 	sys_write32(tmp, config->base + I2C_CONFIG_OFFSET);
 }
@@ -405,15 +431,15 @@ static inline bool i2c_bflb_errored(const struct device *dev)
 	const struct i2c_bflb_cfg *config = dev->config;
 	uint32_t tmp = sys_read32(config->base + I2C_INT_STS_OFFSET);
 
-	return (tmp & I2C_ARB_INT) != 0 || (tmp & I2C_FER_INT) != 0;
+	return (tmp & (I2C_ARB_INT | I2C_FER_INT)) != 0;
 }
 
-static inline int i2c_bflb_write(const struct device *dev, uint8_t *buf, uint8_t len)
+static int i2c_bflb_write(const struct device *dev, uint8_t *buf, uint16_t len)
 {
 	const struct i2c_bflb_cfg *config = dev->config;
 	uint32_t tmp;
-	k_timepoint_t end_timeout;
-	uint8_t j;
+	k_timepoint_t end_timeout = sys_timepoint_calc(K_MSEC(I2C_WAIT_TIMEOUT_MS));
+	uint16_t j;
 
 	tmp = sys_read32(config->base + I2C_CONFIG_OFFSET);
 	tmp &= ~I2C_CR_I2C_PKT_DIR;
@@ -425,7 +451,11 @@ static inline int i2c_bflb_write(const struct device *dev, uint8_t *buf, uint8_t
 	tmp |= ((len - 1) << I2C_CR_I2C_PKT_LEN_SHIFT) & I2C_CR_I2C_PKT_LEN_MASK;
 	sys_write32(tmp, config->base + I2C_CONFIG_OFFSET);
 
-	for (uint8_t i = 0; i < len && !sys_timepoint_expired(end_timeout);) {
+	for (uint16_t i = 0; i < len && !sys_timepoint_expired(end_timeout);) {
+		if (i2c_bflb_nacked(dev) || i2c_bflb_errored(dev)) {
+			LOG_DBG("write: NAK/error after %u/%u bytes", i, len);
+			return -EIO;
+		}
 		tmp = sys_read32(config->base + I2C_FIFO_CONFIG_1_OFFSET);
 		if ((tmp & I2C_TX_FIFO_CNT_MASK) > 0) {
 			end_timeout = sys_timepoint_calc(K_MSEC(I2C_WAIT_TIMEOUT_MS));
@@ -442,15 +472,20 @@ static inline int i2c_bflb_write(const struct device *dev, uint8_t *buf, uint8_t
 		}
 	}
 
+	if (sys_timepoint_expired(end_timeout)) {
+		LOG_DBG("write: timeout after %u bytes", len);
+		return -ETIMEDOUT;
+	}
+
 	return 0;
 }
 
-static inline int i2c_bflb_read(const struct device *dev, uint8_t *buf, uint8_t len)
+static int i2c_bflb_read(const struct device *dev, uint8_t *buf, uint16_t len)
 {
 	const struct i2c_bflb_cfg *config = dev->config;
 	uint32_t tmp;
-	k_timepoint_t end_timeout;
-	uint8_t j;
+	k_timepoint_t end_timeout = sys_timepoint_calc(K_MSEC(I2C_WAIT_TIMEOUT_MS));
+	uint16_t j;
 
 	tmp = sys_read32(config->base + I2C_CONFIG_OFFSET);
 	tmp |= I2C_CR_I2C_PKT_DIR;
@@ -464,23 +499,35 @@ static inline int i2c_bflb_read(const struct device *dev, uint8_t *buf, uint8_t 
 
 	i2c_bflb_trigger(dev);
 
-	for (uint8_t i = 0; i < len && !sys_timepoint_expired(end_timeout);) {
+	for (uint16_t i = 0; i < len && !sys_timepoint_expired(end_timeout);) {
+		if (i2c_bflb_nacked(dev) || i2c_bflb_errored(dev)) {
+			uint32_t sts = sys_read32(config->base + I2C_INT_STS_OFFSET);
+
+			LOG_DBG("read: NAK/error after %u/%u bytes (INT_STS=0x%08x)",
+				i, len, sts);
+			return -EIO;
+		}
 		tmp = sys_read32(config->base + I2C_FIFO_CONFIG_1_OFFSET);
 		if ((tmp & I2C_RX_FIFO_CNT_MASK) > 0) {
 			end_timeout = sys_timepoint_calc(K_MSEC(I2C_WAIT_TIMEOUT_MS));
 			tmp = sys_read32(config->base + I2C_FIFO_RDATA_OFFSET);
 			j = 0;
 			for (; j < 4 && i + j < len; j++) {
-				buf[i + j] = (tmp >> ((j % 4) * 8)) & 0xFF;
+				buf[i + j] = (tmp >> ((j % 4) * 8)) & 0xff;
 			}
 			i += j;
 		}
 	}
 
+	if (sys_timepoint_expired(end_timeout)) {
+		LOG_DBG("read: timeout after %u bytes", len);
+		return -ETIMEDOUT;
+	}
+
 	return 0;
 }
 
-static inline int i2c_bflb_prepare_transfer(const struct device *dev,
+static int i2c_bflb_prepare_transfer(const struct device *dev,
 				     struct i2c_msg *msgs, uint8_t num_msgs)
 {
 	struct i2c_bflb_data *data = dev->data;
@@ -493,7 +540,7 @@ static inline int i2c_bflb_prepare_transfer(const struct device *dev,
 		&& (msgs[i].flags & I2C_MSG_RW_MASK) == (msgs[0].flags & I2C_MSG_RW_MASK)
 		&& (msgs[i].flags & I2C_MSG_STOP) == 0
 		&& (msgs[i].flags & I2C_MSG_RESTART) == 0
-		&& p + msgs[i].len < &(data->transfer_buffer[I2C_MAX_PACKET_LENGTH]); i++) {
+		&& p + msgs[i].len <= &(data->transfer_buffer[I2C_MAX_PACKET_LENGTH]); i++) {
 		if ((msgs[i].flags & I2C_MSG_RW_MASK) == I2C_MSG_WRITE) {
 			memcpy(p, msgs[i].buf, msgs[i].len);
 			p += msgs[i].len;
@@ -505,8 +552,8 @@ static inline int i2c_bflb_prepare_transfer(const struct device *dev,
 		return i - 1;
 	}
 
-	if (p + msgs[i].len >= &(data->transfer_buffer[I2C_MAX_PACKET_LENGTH])) {
-		LOG_ERR("Cannot send packet of length > 255");
+	if (p + msgs[i].len > &(data->transfer_buffer[I2C_MAX_PACKET_LENGTH])) {
+		LOG_ERR("Cannot have packets of length > %d", I2C_MAX_PACKET_LENGTH);
 		return -ENOTSUP;
 	}
 
@@ -526,24 +573,102 @@ static inline int i2c_bflb_prepare_transfer(const struct device *dev,
 	return i;
 }
 
-/* GCC somehow keeps mangling that function into nonfunctionality. Nuke optimization. */
-__no_optimization static int i2c_bflb_transfer(const struct device *dev,
+static int i2c_bflb_check_msgs(struct i2c_msg *msgs, uint8_t num_msgs, bool *addr_10b)
+{
+	for (uint8_t i = 0; i < num_msgs; i++) {
+		if (msgs[i].len > I2C_MAX_PACKET_LENGTH) {
+			LOG_ERR("Cannot have packets of length > %d", I2C_MAX_PACKET_LENGTH);
+			return -ENOTSUP;
+		}
+		if ((msgs[i].flags & I2C_MSG_ADDR_10_BITS) != 0) {
+#if defined(CONFIG_SOC_SERIES_BL61X) || defined(CONFIG_SOC_SERIES_BL808)
+			*addr_10b = true;
+#else
+			LOG_ERR("10 bits addresses not supported");
+			return -ENOTSUP;
+#endif
+		}
+	}
+	return 0;
+}
+
+static int i2c_bflb_wait_idle(const struct device *dev)
+{
+	k_timepoint_t end_timeout = sys_timepoint_calc(K_MSEC(I2C_WAIT_TIMEOUT_MS));
+
+	while (i2c_bflb_busy(dev) && !sys_timepoint_expired(end_timeout)) {
+		k_usleep(1);
+	}
+	if (sys_timepoint_expired(end_timeout)) {
+		return -ETIMEDOUT;
+	}
+	return 0;
+}
+
+static int i2c_bflb_wait_completion(const struct device *dev)
+{
+	k_timepoint_t end_timeout = sys_timepoint_calc(K_MSEC(I2C_WAIT_TIMEOUT_MS));
+
+	while ((i2c_bflb_busy(dev)
+		|| !i2c_bflb_ended(dev))
+		&& !sys_timepoint_expired(end_timeout)
+		&& !i2c_bflb_nacked(dev)
+		&& !i2c_bflb_errored(dev)) {
+	}
+	if (sys_timepoint_expired(end_timeout)) {
+		return -ETIMEDOUT;
+	}
+	if (i2c_bflb_errored(dev) || i2c_bflb_nacked(dev)) {
+		return -EIO;
+	}
+	return 0;
+}
+
+static int i2c_bflb_do_read(const struct device *dev, struct i2c_bflb_data *data,
+			     struct i2c_msg *msgs, uint16_t start, uint16_t count)
+{
+	int ret;
+	uint8_t *p;
+
+	ret = i2c_bflb_read(dev, data->transfer_buffer, data->next_transfer_len);
+	if (ret < 0) {
+		return ret;
+	}
+	p = data->transfer_buffer;
+	for (uint16_t j = start; j < start + count; j++) {
+		memcpy(msgs[j].buf, p, msgs[j].len);
+		p += msgs[j].len;
+	}
+	return 0;
+}
+
+static int i2c_bflb_do_write(const struct device *dev, struct i2c_bflb_data *data)
+{
+	if (data->next_transfer_len == 0) {
+		/* Address-only probe (0-length write): HW needs at least
+		 * 1 data byte, send a dummy byte so the address is clocked
+		 * out and we can check ACK/NAK.
+		 */
+		data->transfer_buffer[0] = 0;
+		data->next_transfer_len = 1;
+	}
+	return i2c_bflb_write(dev, data->transfer_buffer, data->next_transfer_len);
+}
+
+static int i2c_bflb_transfer(const struct device *dev,
 			     struct i2c_msg *msgs,
 			     uint8_t num_msgs,
 			     uint16_t addr)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct i2c_bflb_data *data = dev->data;
-	k_timepoint_t end_timeout = sys_timepoint_calc(K_MSEC(I2C_WAIT_TIMEOUT_MS));
 	bool addr_10b = false;
+	int num_msgs_combined;
 	int ret;
-	uint8_t *p;
 
 	if (msgs == NULL) {
 		return -EINVAL;
-	}
-
-	if (num_msgs <= 0) {
-		return 0;
 	}
 
 	ret = k_mutex_lock(&data->lock, K_FOREVER);
@@ -551,66 +676,38 @@ __no_optimization static int i2c_bflb_transfer(const struct device *dev,
 		return ret;
 	}
 
-	while (i2c_bflb_busy(dev) && !sys_timepoint_expired(end_timeout)) {
-		k_usleep(1);
-	}
-	if (sys_timepoint_expired(end_timeout)) {
-		ret = -ETIMEDOUT;
+	ret = i2c_bflb_wait_idle(dev);
+	if (ret < 0) {
 		goto out;
 	}
 
 	i2c_bflb_clean(dev);
 
-	/* Check spin */
-	for (uint8_t i = 0; i < num_msgs; i++) {
-		if (msgs[i].len > I2C_MAX_PACKET_LENGTH) {
-			LOG_ERR("Cannot send packet of length > 255");
-			ret = -ENOTSUP;
-			goto out;
-		}
-		if ((msgs[i].flags & I2C_MSG_ADDR_10_BITS) != 0) {
-#if defined(CONFIG_SOC_SERIES_BL61X)
-			addr_10b = true;
-#else
-			LOG_ERR("10 bits addresses not supported");
-			ret = -ENOTSUP;
-			goto out;
-#endif
-		}
+	ret = i2c_bflb_check_msgs(msgs, num_msgs, &addr_10b);
+	if (ret < 0) {
+		goto out;
 	}
 
 	i2c_bflb_set_address(dev, addr, addr_10b);
 
 	for (uint8_t i = 0; i < num_msgs; i++) {
-		ret = i2c_bflb_prepare_transfer(dev, &(msgs[i]), num_msgs - i);
-		if (ret < 0) {
+		num_msgs_combined = i2c_bflb_prepare_transfer(dev, &msgs[i], num_msgs - i);
+		if (num_msgs_combined < 0) {
+			ret = num_msgs_combined;
 			goto out;
 		}
 		LOG_DBG("Next transfer %d len: %d", i, data->next_transfer_len);
 		if ((msgs[i].flags & I2C_MSG_RW_MASK) == I2C_MSG_READ) {
-			i2c_bflb_read(dev, data->transfer_buffer, data->next_transfer_len);
-			p = data->transfer_buffer;
-			for (uint8_t j = i; j < i + ret; j++) {
-				memcpy(msgs[j].buf, p, msgs[j].len);
-				p += msgs[j].len;
-			}
+			ret = i2c_bflb_do_read(dev, data, msgs, i, num_msgs_combined);
 		} else {
-			i2c_bflb_write(dev, data->transfer_buffer, data->next_transfer_len);
+			ret = i2c_bflb_do_write(dev, data);
 		}
-		i += ret;
-		end_timeout = sys_timepoint_calc(K_MSEC(I2C_WAIT_TIMEOUT_MS));
-		while ((i2c_bflb_busy(dev)
-			|| !i2c_bflb_ended(dev))
-			&& !sys_timepoint_expired(end_timeout)
-			&& !i2c_bflb_nacked(dev)
-			&& !i2c_bflb_errored(dev)) {
-		}
-		if (sys_timepoint_expired(end_timeout)) {
-			ret = -ETIMEDOUT;
+		if (ret < 0) {
 			goto out;
 		}
-		if (i2c_bflb_errored(dev) || i2c_bflb_nacked(dev)) {
-			ret = -EIO;
+		i += num_msgs_combined;
+		ret = i2c_bflb_wait_completion(dev);
+		if (ret < 0) {
 			goto out;
 		}
 		i2c_bflb_detrigger(dev);
@@ -624,6 +721,8 @@ out:
 
 static int i2c_bflb_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct i2c_bflb_cfg *config = dev->config;
 	struct i2c_bflb_data *data = dev->data;
 	int err;
@@ -645,6 +744,8 @@ static int i2c_bflb_init(const struct device *dev)
 #ifdef CONFIG_DEVICE_DEINIT_SUPPORT
 static int i2c_bflb_deinit(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct i2c_bflb_cfg *config = dev->config;
 	uint32_t tmp;
 
@@ -657,11 +758,16 @@ static int i2c_bflb_deinit(const struct device *dev)
 		I2C_CR_I2C_RXF_EN |
 		I2C_CR_I2C_NAK_EN |
 		I2C_CR_I2C_ARB_EN |
+#if defined(CONFIG_SOC_SERIES_BL616CL)
+		I2C_CR_I2C_M_TO_INT_EN |
+		I2C_CR_I2C_RES_EN |
+#endif
 		I2C_CR_I2C_FER_EN);
 	sys_write32(tmp, config->base + I2C_INT_STS_OFFSET);
 
 	/* disable clocks */
-#if defined(CONFIG_SOC_SERIES_BL61X)
+#if defined(CONFIG_SOC_SERIES_BL61X) || defined(CONFIG_SOC_SERIES_BL808) \
+	|| defined(CONFIG_SOC_SERIES_BL616CL)
 	tmp = sys_read32(GLB_BASE + GLB_I2C_CFG0_OFFSET);
 	tmp &= GLB_I2C_CLK_EN_UMSK;
 	sys_write32(tmp, GLB_BASE + GLB_I2C_CFG0_OFFSET);

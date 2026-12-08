@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <cmsis_core.h>
+#include <zephyr/irq.h>
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/gpio.h>
@@ -57,10 +57,13 @@ bool board_daplink_is_fitted(void)
 	 * level-detect non-interrupt signal to determine if the DAPLink shield
 	 * is fitted.
 	 */
-	return !NVIC_GetPendingIRQ(DT_IRQN(DAPLINK_QSPI_MUX_NODE));
+	return !k_irq_is_pending(DT_IRQN(DAPLINK_QSPI_MUX_NODE));
 }
 
-static int board_init(void)
+/* The board init must take place after the GPIO driver is initialized;
+ * the board late init hook runs after all POST_KERNEL device init.
+ */
+void board_late_init_hook(void)
 {
 
 	/*
@@ -72,9 +75,5 @@ static int board_init(void)
 		board_daplink_qspi_mux_select(
 			BOARD_DAPLINK_QSPI_MUX_MODE_NORMAL);
 	}
-
-	return 0;
 }
-
-SYS_INIT(board_init, POST_KERNEL, CONFIG_BOARD_INIT_PRIORITY);
 #endif /* DT_NODE_HAS_STATUS_OKAY(DAPLINK_QSPI_MUX_NODE) */

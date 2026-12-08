@@ -74,9 +74,6 @@
 /* HFXO config from DT */
 #if DT_ENUM_HAS_VALUE(HFXO_NODE, load_capacitors, internal)
 #define HFXO_CAP_VAL_X2 (DT_PROP(HFXO_NODE, load_capacitance_femtofarad)) * 2U / 1000U
-#elif defined(CONFIG_SOC_HFXO_CAP_INTERNAL)
-/* HFXO config from legacy Kconfig */
-#define HFXO_CAP_VAL_X2 CONFIG_SOC_HFXO_CAP_INT_VALUE_X2
 #endif
 #endif /* CONFIG_SOC_NRF5340_CPUAPP */
 
@@ -334,7 +331,7 @@ void z_arm_on_enter_cpu_idle_prepare(void)
 
 #if defined(CONFIG_SOC_NRF53_ANOMALY_160_WORKAROUND) || \
 	(defined(CONFIG_SOC_NRF53_RTC_PRETICK) && defined(CONFIG_SOC_NRF5340_CPUNET))
-bool z_arm_on_enter_cpu_idle(void)
+bool z_nrf53_on_enter_cpu_idle(void)
 {
 	bool ok_to_sleep = true;
 
@@ -385,6 +382,18 @@ bool z_arm_on_enter_cpu_idle(void)
 	* (CONFIG_SOC_NRF53_RTC_PRETICK && CONFIG_SOC_NRF5340_CPUNET)
 	*/
 
+#if defined(CONFIG_ARM_ON_ENTER_CPU_IDLE_HOOK) && !defined(CONFIG_NRF_CUSTOM_ON_ENTER_CPU_IDLE_HOOK)
+bool z_arm_on_enter_cpu_idle(void)
+{
+#if defined(CONFIG_SOC_NRF53_ANOMALY_160_WORKAROUND) || \
+	(defined(CONFIG_SOC_NRF53_RTC_PRETICK) && defined(CONFIG_SOC_NRF5340_CPUNET))
+	return z_nrf53_on_enter_cpu_idle();
+#endif /* CONFIG_SOC_NRF53_ANOMALY_160_WORKAROUND ||
+	* (CONFIG_SOC_NRF53_RTC_PRETICK && CONFIG_SOC_NRF5340_CPUNET)
+	*/
+}
+#endif
+
 #if CONFIG_SOC_NRF53_RTC_PRETICK
 #ifdef CONFIG_SOC_NRF5340_CPUAPP
 /* RTC pretick - application core part. */
@@ -399,10 +408,14 @@ static int rtc_pretick_cpuapp_init(void)
 	uint32_t task_ipc = nrf_ipc_task_address_get(NRF_IPC, ipc_task);
 	uint32_t evt_ipc = nrf_ipc_event_address_get(NRF_IPC, ipc_event);
 
+	nrf_ipc_publish_clear(NRF_IPC, ipc_event);
+	nrf_ipc_subscribe_clear(NRF_IPC, ipc_task);
+
 	nrf_ipc_receive_config_set(NRF_IPC, CONFIG_SOC_NRF53_RTC_PRETICK_IPC_CH_FROM_NET,
 				   BIT(CONFIG_SOC_NRF53_RTC_PRETICK_IPC_CH_FROM_NET));
 	nrf_ipc_send_config_set(NRF_IPC, CONFIG_SOC_NRF53_RTC_PRETICK_IPC_CH_TO_NET,
 				   BIT(CONFIG_SOC_NRF53_RTC_PRETICK_IPC_CH_TO_NET));
+
 	err = nrfx_gppi_conn_alloc(evt_ipc, task_ipc, &handle);
 	if (err < 0) {
 		return err;
@@ -480,11 +493,10 @@ static int rtc_pretick_init(void)
 void soc_early_init_hook(void)
 {
 #if defined(CONFIG_SOC_NRF5340_CPUAPP) && defined(CONFIG_NRF_ENABLE_CACHE)
-#if !defined(CONFIG_BUILD_WITH_TFM)
+#if !defined(CONFIG_TRUSTED_EXECUTION_NONSECURE)
 	/* Enable the instruction & data cache.
 	 * This can only be done from secure code.
-	 * This is handled by the TF-M platform so we skip it when TF-M is
-	 * enabled.
+	 * The secure firmware handles it for non-secure builds.
 	 */
 	nrf_cache_enable(NRF_CACHE);
 #endif
@@ -495,14 +507,13 @@ void soc_early_init_hook(void)
 #ifdef CONFIG_SOC_NRF5340_CPUAPP
 #if DT_NODE_HAS_STATUS_OKAY(LFXO_NODE)
 	nrf_oscillators_lfxo_cap_set(NRF_OSCILLATORS, LFXO_CAP);
-#if !defined(CONFIG_BUILD_WITH_TFM)
+#if !defined(CONFIG_TRUSTED_EXECUTION_NONSECURE)
 	/* This can only be done from secure code.
-	 * This is handled by the TF-M platform so we skip it when TF-M is
-	 * enabled.
+	 * The secure firmware handles it for non-secure builds.
 	 */
 	nrf_gpio_pin_control_select(PIN_XL1, LFXO_PIN_SEL);
 	nrf_gpio_pin_control_select(PIN_XL2, LFXO_PIN_SEL);
-#endif /* !defined(CONFIG_BUILD_WITH_TFM) */
+#endif /* !defined(CONFIG_TRUSTED_EXECUTION_NONSECURE) */
 #endif /* DT_NODE_HAS_STATUS_OKAY(LFXO_NODE) */
 #if defined(HFXO_CAP_VAL_X2)
 	/* This register is only accessible from secure code. */
@@ -533,36 +544,35 @@ void soc_early_init_hook(void)
 		 + ((offset - 8) << 4) + 32) >> 6;
 
 	nrf_oscillators_hfxo_cap_set(NRF_OSCILLATORS, true, capvalue);
-#elif defined(CONFIG_SOC_HFXO_CAP_EXTERNAL) || \
-	DT_ENUM_HAS_VALUE(HFXO_NODE, load_capacitors, external)
-	nrf_oscillators_hfxo_cap_set(NRF_OSCILLATORS, false, 0);
 #endif
 #endif /* CONFIG_SOC_NRF5340_CPUAPP */
 
-#if defined(CONFIG_SOC_DCDC_NRF53X_APP) || \
-	(DT_PROP(DT_NODELABEL(vregmain), regulator_initial_mode) == NRF5X_REG_MODE_DCDC)
+#if (DT_PROP(DT_NODELABEL(vregmain), regulator_initial_mode) == NRF5X_REG_MODE_DCDC)
 	nrf_regulators_vreg_enable_set(NRF_REGULATORS, NRF_REGULATORS_VREG_MAIN, true);
+#elif (DT_PROP(DT_NODELABEL(vregmain), regulator_initial_mode) == NRF5X_REG_MODE_LDO)
+	if (NRF_ERRATA_DYNAMIC_CHECK(53, 166)) {
+		*((volatile uint32_t *)0x50300C00) = 0x00009375ul;
+		*((volatile uint32_t *)0x503000E4) = 0x0ul;
+		*((volatile uint32_t *)0x50300C00) = 0x00009375ul;
+	}
 #endif
-#if defined(CONFIG_SOC_DCDC_NRF53X_NET) || \
-	(DT_PROP(DT_NODELABEL(vregradio), regulator_initial_mode) == NRF5X_REG_MODE_DCDC)
+#if (DT_PROP(DT_NODELABEL(vregradio), regulator_initial_mode) == NRF5X_REG_MODE_DCDC)
 	nrf_regulators_vreg_enable_set(NRF_REGULATORS, NRF_REGULATORS_VREG_RADIO, true);
 #endif
-#if defined(CONFIG_SOC_DCDC_NRF53X_HV) || DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(vregh))
+#if DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(vregh))
 	nrf_regulators_vreg_enable_set(NRF_REGULATORS, NRF_REGULATORS_VREG_HIGH, true);
 #endif
 
+	__maybe_unused int err;
 #if defined(CONFIG_SOC_NRF53_CPUNET_MGMT)
-	int err = nrf53_cpunet_mgmt_init();
+	err = nrf53_cpunet_mgmt_init();
 
 	__ASSERT_NO_MSG(err == 0);
 	(void)err;
 #endif
-}
 
-void soc_late_init_hook(void)
-{
 #ifdef CONFIG_SOC_NRF53_RTC_PRETICK
-	int err = rtc_pretick_init();
+	err = rtc_pretick_init();
 
 	__ASSERT_NO_MSG(err == 0);
 	(void)err;

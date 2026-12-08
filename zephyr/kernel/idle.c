@@ -48,35 +48,45 @@ void idle(void *unused1, void *unused2, void *unused3)
 		 * unmasked.  It does not take a spinlock or other
 		 * higher level construct.
 		 */
-		(void) arch_irq_lock();
+		unsigned int key = arch_irq_lock();
 
 #ifdef CONFIG_PM
-		_kernel.idle = z_get_next_timeout_expiry();
+		bool system_suspended = false;
 
-		/*
-		 * Call the suspend hook function of the soc interface
-		 * to allow entry into a low power state. The function
-		 * returns false if low power state was not entered, in
-		 * which case, kernel does normal idle processing.
-		 *
-		 * This function is entered with interrupts disabled.
-		 * If a low power state was entered, then the hook
-		 * function should enable interrupts before exiting.
-		 * This is because the kernel does not do its own idle
-		 * processing in those cases i.e. skips k_cpu_idle().
-		 * The kernel's idle processing re-enables interrupts
-		 * which is essential for the kernel's scheduling
-		 * logic.
-		 */
-		if (k_is_pre_kernel() || !pm_system_suspend(_kernel.idle)) {
+		if (!k_is_pre_kernel()) {
+			/* Clamp the next timeout to INT32_MAX since it may go above
+			 * that in systems supporting CONFIG_SYSTEM_CLOCK_LONG_WAIT.
+			 * For the purposes of idle calculation values above INT32_MAX
+			 * will not change the decision path.
+			 */
+			k_ticks_t next_to = z_get_next_timeout_expiry();
+
+			if (next_to != K_TICKS_FOREVER && next_to > INT32_MAX) {
+				next_to = INT32_MAX;
+			}
+			_kernel.idle = (int32_t)next_to;
+
+			/*
+			 * Call the suspend hook function of the soc interface
+			 * to allow entry into a low power state. The function
+			 * returns false if low power state was not entered, in
+			 * which case, kernel does normal idle processing.
+			 */
+			system_suspended = pm_system_suspend(_kernel.idle);
+		}
+
+		if (system_suspended) {
+			arch_irq_unlock(key);
+		} else {
 			k_cpu_idle();
 		}
 #else
+		ARG_UNUSED(key);
 		k_cpu_idle();
 #endif /* CONFIG_PM */
 
 #if !defined(CONFIG_PREEMPT_ENABLED)
-# if !defined(CONFIG_USE_SWITCH) || defined(CONFIG_SPARC)
+# if !defined(CONFIG_USE_SWITCH)
 		/* A legacy mess: the idle thread is by definition
 		 * preemptible as far as the modern scheduler is
 		 * concerned, but older platforms use
@@ -89,14 +99,14 @@ void idle(void *unused1, void *unused2, void *unused3)
 		if (_kernel.ready_q.cache != _current) {
 			z_swap_unlocked();
 		}
-# endif /* !defined(CONFIG_USE_SWITCH) || defined(CONFIG_SPARC) */
+# endif /* !defined(CONFIG_USE_SWITCH) */
 #endif /* !defined(CONFIG_PREEMPT_ENABLED) */
 	}
 }
 
 void __weak arch_spin_relax(void)
 {
-	__ASSERT(!arch_irq_unlocked(arch_irq_lock()),
+	__ASSERT(!arch_cpu_irqs_are_enabled(),
 		 "this is meant to be called with IRQs disabled");
 
 	arch_nop();

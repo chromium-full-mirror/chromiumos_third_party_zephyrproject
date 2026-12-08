@@ -147,7 +147,7 @@ static int dai_ssp_gcd(int a, int b)
 		b = -b;
 	}
 
-	/* Find the greatest power of 2 that devides both a and b */
+	/* Find the greatest power of 2 that divides both a and b */
 	for (k = 0; ((a | b) & 1) == 0; k++) {
 		a >>= 1;
 		b >>= 1;
@@ -859,7 +859,7 @@ static void dai_ssp_pm_runtime_dis_ssp_power(struct dai_intel_ssp *dp, uint32_t 
 static void dai_ssp_program_channel_map(struct dai_intel_ssp *dp,
 		const struct dai_config *cfg, uint32_t ssp_index, const void *spec_config)
 {
-#if defined(CONFIG_SOC_INTEL_ACE20_LNL)
+#if defined(CONFIG_SOC_ACE20_LNL)
 	ARG_UNUSED(spec_config);
 	uint16_t pcmsycm = cfg->link_config;
 	 /* Set upper slot number from configuration */
@@ -918,7 +918,7 @@ static void dai_ssp_program_channel_map(struct dai_intel_ssp *dp,
 	ARG_UNUSED(cfg);
 	ARG_UNUSED(ssp_index);
 	ARG_UNUSED(spec_config);
-#endif /* CONFIG_SOC_INTEL_ACE20_LNL */
+#endif /* CONFIG_SOC_ACE20_LNL */
 }
 
 /* empty SSP transmit FIFO */
@@ -963,7 +963,6 @@ static void dai_ssp_empty_tx_fifo(struct dai_intel_ssp *dp)
 #if SSP_IP_VER > SSP_IP_VER_2_0
 static void ssp_empty_rx_fifo_on_start(struct dai_intel_ssp *dp)
 {
-	uint32_t retry = DAI_INTEL_SSP_RX_FLUSH_RETRY_MAX;
 	uint32_t i, sssr;
 
 	sssr = sys_read32(dai_base(dp) + SSSR);
@@ -983,9 +982,13 @@ static void ssp_empty_rx_fifo_on_start(struct dai_intel_ssp *dp)
 	}
 
 	for (uint32_t idx = 0; idx < I2SIPCMC; ++idx) {
-		while ((sys_read32(dai_base(dp) + SSMIDyCS(idx)) & SSMIDyCS_RNE) && retry--) {
+		uint32_t retry = DAI_INTEL_SSP_RX_FLUSH_RETRY_MAX;
+
+		while (retry && (sys_read32(dai_base(dp) + SSMIDyCS(idx)) & SSMIDyCS_RNE)) {
 			uint32_t entries = SSMIDyCS_RFL_VAL(sys_read32(dai_base(dp) +
 				SSMIDyCS(idx)));
+
+			retry--;
 
 			/* Empty the RX FIFO (the DMA is not running at this point) */
 			for (i = 0; i < entries + 1; i++) {
@@ -1857,6 +1860,7 @@ static int dai_ssp_check_aux_data(struct ssp_intel_aux_tlv *aux_tlv, int aux_len
 	case SSP_DMA_TRANSMISSION_START:
 	case SSP_DMA_TRANSMISSION_STOP:
 		size = sizeof(struct ssp_intel_tr_ctl);
+		break;
 	case SSP_DMA_ALWAYS_RUNNING_MODE:
 		size = sizeof(struct ssp_intel_run_ctl);
 		break;
@@ -1916,7 +1920,7 @@ static int dai_ssp_check_dma_control(const uint8_t *aux_ptr, int aux_len)
 		case SSP_LINK_CLK_SOURCE:
 			break;
 		default:
-			LOG_ERR("incorect config type %u", aux_tlv->type);
+			LOG_ERR("incorrect config type %u", aux_tlv->type);
 			return -EINVAL;
 		}
 
@@ -2066,15 +2070,13 @@ static int dai_ssp_set_clock_control_ver_1_5(struct dai_intel_ssp *dp,
 	return 0;
 }
 
-static int dai_ssp_set_clock_control_ver_1(struct dai_intel_ssp *dp,
+static void dai_ssp_set_clock_control_ver_1(struct dai_intel_ssp *dp,
 					   const struct dai_intel_ipc4_ssp_mclk_config *cc)
 {
 	/* ssp blob is set by pcm_hw_params for ipc4 stream, so enable
 	 * mclk and bclk at this time.
 	 */
 	dai_ssp_mn_set_mclk_blob(dp, cc->mdivc, cc->mdivr);
-
-	return 0;
 }
 
 #if SSP_IP_VER > SSP_IP_VER_2_0
@@ -2195,7 +2197,21 @@ static int dai_ssp_set_config_blob(struct dai_intel_ssp *dp, const struct dai_co
 	int err;
 
 #if SSP_IP_VER > SSP_IP_VER_2_0
+	if (cfg->tdm_slot_group >= MIN(I2SIPCMC, I2SOPCMC)) {
+		LOG_ERR("invalid tdm_slot_group %u", cfg->tdm_slot_group);
+		return -EINVAL;
+	}
+
 	dp->tdm_slot_group = cfg->tdm_slot_group;
+
+	/* slot masks differ per FIFO, the shared plat_data only keeps the first group's */
+	if (blob30->version == SSP_BLOB_VER_3_0) {
+		dp->tx_slots = blob30->i2s_ssp_config.ssmodytsa[dp->tdm_slot_group];
+		dp->rx_slots = blob30->i2s_ssp_config.ssmidytsa[dp->tdm_slot_group];
+	} else {
+		dp->tx_slots = blob->i2s_driver_config.i2s_config.ssmodytsa[dp->tdm_slot_group];
+		dp->rx_slots = blob->i2s_driver_config.i2s_config.ssmidytsa[dp->tdm_slot_group];
+	}
 #endif
 
 	/* set config only once for playback or capture */
@@ -2227,10 +2243,7 @@ static int dai_ssp_set_config_blob(struct dai_intel_ssp *dp, const struct dai_co
 		}
 	} else {
 		dai_ssp_set_reg_config(dp, cfg, (void *)&blob->i2s_driver_config.i2s_config);
-		err = dai_ssp_set_clock_control_ver_1(dp, &blob->i2s_driver_config.mclk_config);
-		if (err) {
-			return err;
-		}
+		dai_ssp_set_clock_control_ver_1(dp, &blob->i2s_driver_config.mclk_config);
 	}
 
 	ssp_plat_data->clk_active |= SSP_CLK_MCLK_ES_REQ;
@@ -2398,7 +2411,7 @@ static void dai_ssp_stop(struct dai_intel_ssp *dp, int direction)
 		break;
 	}
 
-	/* stop Rx if neeed */
+	/* stop Rx if need */
 	if (direction == DAI_DIR_CAPTURE &&
 	    dp->state[DAI_DIR_CAPTURE] != DAI_STATE_PRE_RUNNING) {
 		LOG_INF("SSP%d RX", dp->dai_index);
@@ -2494,11 +2507,17 @@ static int dai_ssp_config_get(const struct device *dev, struct dai_config *cfg, 
 
 	params->rate = ssp_plat_data->params.fsync_rate;
 
+#if SSP_IP_VER > SSP_IP_VER_2_0
+	uint64_t slots = dir == DAI_DIR_PLAYBACK ? dp->tx_slots : dp->rx_slots;
+
+	params->channels = POPCOUNT(slots >> 32) + POPCOUNT(slots & 0xFFFFFFFF);
+#else
 	if (dir == DAI_DIR_PLAYBACK) {
 		params->channels = POPCOUNT(ssp_plat_data->params.tx_slots);
 	} else {
 		params->channels = POPCOUNT(ssp_plat_data->params.rx_slots);
 	}
+#endif
 
 	params->word_size = ssp_plat_data->params.sample_valid_bits;
 
@@ -2524,15 +2543,28 @@ static int dai_ssp_config_set(const struct device *dev, const struct dai_config 
 	return ret;
 }
 
-static const struct dai_properties *dai_ssp_get_properties(const struct device *dev,
-							   enum dai_dir dir, int stream_id)
+static int dai_ssp_get_properties_copy(const struct device *dev,
+				       enum dai_dir dir, int stream_id,
+				       struct dai_properties *prop)
 {
 	struct dai_intel_ssp *dp = (struct dai_intel_ssp *)dev->data;
-	struct dai_intel_ssp_pdata *ssp = dai_get_drvdata(dp);
 	struct dai_intel_ssp_plat_data *ssp_plat_data = dai_get_plat_data(dp);
-	struct dai_properties *prop = &ssp->props;
 	int array_index = SSP_ARRAY_INDEX(dir);
 
+	if (!prop) {
+		return -EINVAL;
+	}
+
+	/* reset unused fields */
+	prop->fifo_depth = 0;
+	prop->stream_id = 0;
+
+	/*
+	 * Fill the caller-provided object directly. When invoked through
+	 * dai_get_properties_copy() the destination is the (private) memory of
+	 * the calling thread, so no shared scratch object is touched and
+	 * concurrent queries from separate TX/RX threads cannot race.
+	 */
 	prop->fifo_address = ssp_plat_data->fifo[array_index].offset;
 	prop->dma_hs_id = ssp_plat_data->fifo[array_index].handshake;
 
@@ -2545,21 +2577,22 @@ static const struct dai_properties *dai_ssp_get_properties(const struct device *
 	LOG_INF("SSP%u: fifo %u, handshake %u, init delay %u", dp->dai_index, prop->fifo_address,
 		prop->dma_hs_id, prop->reg_init_delay);
 
-	return prop;
+	return 0;
 }
 
-static int dai_ssp_get_properties_copy(const struct device *dev,
-				enum dai_dir dir, int stream_id, struct dai_properties *prop)
+static const struct dai_properties *dai_ssp_get_properties(const struct device *dev,
+							   enum dai_dir dir, int stream_id)
 {
-	const struct dai_properties *kernel_prop = dai_ssp_get_properties(dev, dir, stream_id);
+	struct dai_intel_ssp *dp = (struct dai_intel_ssp *)dev->data;
+	struct dai_intel_ssp_pdata *ssp = dai_get_drvdata(dp);
+	int array_index = SSP_ARRAY_INDEX(dir);
+	struct dai_properties *prop = &ssp->props[array_index];
 
-	if (!prop) {
-		return -EINVAL;
+	if (dai_ssp_get_properties_copy(dev, dir, stream_id, prop) < 0) {
+		return NULL;
 	}
 
-	memcpy(prop, kernel_prop, sizeof(*kernel_prop));
-
-	return 0;
+	return prop;
 }
 
 static void ssp_acquire_ip(struct dai_intel_ssp *dp)

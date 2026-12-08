@@ -16,8 +16,10 @@
 #include <zephyr/pm/device.h>
 #include <string.h>
 #include <zephyr/sys/__assert.h>
+#include <zephyr/sys/byteorder.h>
 #include <zephyr/logging/log.h>
 
+#include <zephyr/drivers/sensor/lsm6dsvxxx.h>
 #include <zephyr/dt-bindings/sensor/lsm6dsv16x.h>
 #include "lsm6dsv16x.h"
 #include "lsm6dsv16x_decoder.h"
@@ -282,6 +284,264 @@ static int lsm6dsv16x_accel_wake_duration_set(const struct device *dev,
 	return lsm6dsv16x_act_thresholds_set(ctx, &thresholds);
 }
 
+#ifdef CONFIG_LSM6DSV16X_SELF_TEST
+/* Self test limits. */
+#define MIN_ST_LIMIT_mg		50.0f
+#define MAX_ST_LIMIT_mg		1700.0f
+#define MIN_ST_LIMIT_mdps	150000.0f
+#define MAX_ST_LIMIT_mdps	700000.0f
+
+/*
+ * Accelerometer Self Test
+ */
+static int lsm6dsv16x_accel_self_test(const struct device *dev)
+{
+	const struct lsm6dsv16x_config *cfg = dev->config;
+	stmdev_ctx_t *ctx = (stmdev_ctx_t *)&cfg->ctx;
+	lsm6dsv16x_data_ready_t drdy;
+	int16_t data_raw[3];
+	float_t val_st_off[3];
+	float_t val_st_on[3];
+	float_t test_val[3];
+	uint8_t i, j, st_result;
+
+	/* Set Output Data Rate */
+	lsm6dsv16x_xl_data_rate_set(ctx, LSM6DSV16X_ODR_AT_60Hz);
+
+	/* Set full scale */
+	lsm6dsv16x_xl_full_scale_set(ctx, LSM6DSV16X_4g);
+
+	/* Wait stable output */
+	k_msleep(100);
+
+	/* Check if new value available */
+	do {
+		lsm6dsv16x_flag_data_ready_get(ctx, &drdy);
+	} while (!drdy.drdy_xl);
+
+	/* Read dummy data and discard it */
+	lsm6dsv16x_acceleration_raw_get(ctx, data_raw);
+
+	/* Read 5 sample and get the average vale for each axis */
+	memset(val_st_off, 0x0, 3 * sizeof(float));
+
+	for (i = 0; i < 5; i++) {
+		/* Check if new value available */
+		do {
+			lsm6dsv16x_flag_data_ready_get(ctx, &drdy);
+		} while (!drdy.drdy_xl);
+
+		/* Read data and accumulate the mg value */
+		lsm6dsv16x_acceleration_raw_get(ctx, data_raw);
+
+		for (j = 0; j < 3; j++) {
+			val_st_off[j] += lsm6dsv16x_from_fs4_to_mg(data_raw[j]);
+		}
+	}
+
+	/* Calculate the mg average values */
+	for (i = 0; i < 3; i++) {
+		val_st_off[i] /= 5.0f;
+	}
+
+	/* Enable Self Test negative */
+	lsm6dsv16x_xl_self_test_set(ctx, LSM6DSV16X_XL_ST_NEGATIVE);
+
+	/* Wait stable output */
+	k_msleep(100);
+
+	/* Check if new value available */
+	do {
+		lsm6dsv16x_flag_data_ready_get(ctx, &drdy);
+	} while (!drdy.drdy_xl);
+
+	/* Read dummy data and discard it */
+	lsm6dsv16x_acceleration_raw_get(ctx, data_raw);
+	/* Read 5 sample and get the average vale for each axis */
+	memset(val_st_on, 0x00, 3 * sizeof(float));
+
+	for (i = 0; i < 5; i++) {
+		/* Check if new value available */
+		do {
+			lsm6dsv16x_flag_data_ready_get(ctx, &drdy);
+		} while (!drdy.drdy_xl);
+
+		/* Read data and accumulate the mg value */
+		lsm6dsv16x_acceleration_raw_get(ctx, data_raw);
+
+		for (j = 0; j < 3; j++) {
+			val_st_on[j] += lsm6dsv16x_from_fs4_to_mg(data_raw[j]);
+		}
+	}
+
+	/* Calculate the mg average values */
+	for (i = 0; i < 3; i++) {
+		val_st_on[i] /= 5.0f;
+	}
+
+	/* Calculate the mg values for self test */
+	for (i = 0; i < 3; i++) {
+		test_val[i] = fabsf((val_st_on[i] - val_st_off[i]));
+	}
+
+	/* Check self test limit */
+	st_result = 0;
+	for (i = 0; i < 3; i++) {
+		if ((test_val[i] < MIN_ST_LIMIT_mg) ||
+		    (test_val[i] > MAX_ST_LIMIT_mg)) {
+			st_result = -1;
+			break;
+		}
+	}
+
+	/* Disable Self Test */
+	lsm6dsv16x_xl_self_test_set(ctx, LSM6DSV16X_XL_ST_DISABLE);
+
+	/* Disable sensor. */
+	lsm6dsv16x_xl_data_rate_set(ctx, LSM6DSV16X_ODR_OFF);
+
+	LOG_INF("Accel self-test result: %s", st_result ? "FAIL" : "PASS");
+	return st_result;
+}
+
+/*
+ * Gyroscope Self Test
+ */
+static int lsm6dsv16x_gyro_self_test(const struct device *dev)
+{
+	const struct lsm6dsv16x_config *cfg = dev->config;
+	stmdev_ctx_t *ctx = (stmdev_ctx_t *)&cfg->ctx;
+	lsm6dsv16x_data_ready_t drdy;
+	int16_t data_raw[3];
+	float_t val_st_off[3];
+	float_t val_st_on[3];
+	float_t test_val[3];
+	uint8_t i, j, st_result;
+
+	/* Set Output Data Rate */
+	lsm6dsv16x_gy_data_rate_set(ctx, LSM6DSV16X_ODR_AT_240Hz);
+
+	/* Set full scale */
+	lsm6dsv16x_gy_full_scale_set(ctx, LSM6DSV16X_2000dps);
+
+	/* Wait stable output */
+	k_msleep(100);
+
+	/* Check if new value available */
+	do {
+		lsm6dsv16x_flag_data_ready_get(ctx, &drdy);
+	} while (!drdy.drdy_gy);
+
+	/* Read dummy data and discard it */
+	lsm6dsv16x_angular_rate_raw_get(ctx, data_raw);
+	/* Read 5 sample and get the average vale for each axis */
+	memset(val_st_off, 0x00, 3 * sizeof(float));
+
+	for (i = 0; i < 5; i++) {
+		/* Check if new value available */
+		do {
+			lsm6dsv16x_flag_data_ready_get(ctx, &drdy);
+		} while (!drdy.drdy_gy);
+		/* Read data and accumulate the mg value */
+		lsm6dsv16x_angular_rate_raw_get(ctx, data_raw);
+
+		for (j = 0; j < 3; j++) {
+			val_st_off[j] += lsm6dsv16x_from_fs2000_to_mdps(data_raw[j]);
+		}
+	}
+
+	/* Calculate the mg average values */
+	for (i = 0; i < 3; i++) {
+		val_st_off[i] /= 5.0f;
+	}
+
+	/* Enable Self Test positive (or negative) */
+	lsm6dsv16x_gy_self_test_set(ctx, LSM6DSV16X_GY_ST_POSITIVE);
+
+	/* Wait stable output */
+	k_msleep(100);
+
+	/* Read 5 sample and get the average vale for each axis */
+	memset(val_st_on, 0x00, 3 * sizeof(float));
+
+	for (i = 0; i < 5; i++) {
+		/* Check if new value available */
+		do {
+			lsm6dsv16x_flag_data_ready_get(ctx, &drdy);
+		} while (!drdy.drdy_gy);
+
+		/* Read data and accumulate the mg value */
+		lsm6dsv16x_angular_rate_raw_get(ctx, data_raw);
+
+		for (j = 0; j < 3; j++) {
+			val_st_on[j] += lsm6dsv16x_from_fs2000_to_mdps(data_raw[j]);
+		}
+	}
+
+	/* Calculate the mg average values */
+	for (i = 0; i < 3; i++) {
+		val_st_on[i] /= 5.0f;
+	}
+
+	/* Calculate the mg values for self test */
+	for (i = 0; i < 3; i++) {
+		test_val[i] = fabsf((val_st_on[i] - val_st_off[i]));
+	}
+
+	/* Check self test limit */
+	st_result = 0;
+	for (i = 0; i < 3; i++) {
+		if ((test_val[i] < MIN_ST_LIMIT_mdps) ||
+		    (test_val[i] > MAX_ST_LIMIT_mdps)) {
+			st_result = -1;
+			break;
+		}
+	}
+
+	/* Disable Self Test */
+	lsm6dsv16x_gy_self_test_set(ctx, LSM6DSV16X_GY_ST_DISABLE);
+
+	/* Disable sensor. */
+	lsm6dsv16x_gy_data_rate_set(ctx, LSM6DSV16X_ODR_OFF);
+
+	LOG_INF("Gyro self-test result: %s", st_result ? "FAIL" : "PASS");
+	return st_result;
+}
+#endif
+
+static int lsm6dsv16x_config(const struct device *dev,
+				enum sensor_channel chan,
+				enum sensor_attribute attr,
+				const struct sensor_value *val)
+{
+#ifdef CONFIG_LSM6DSV16X_STREAM
+	struct lsm6dsv16x_data *lsm6dsv16x = dev->data;
+#endif
+
+	switch (attr) {
+#ifdef CONFIG_LSM6DSV16X_STREAM
+	case SENSOR_ATTR_FIFO_WATERMARK:
+		/*
+		 * FIFO watermark can be changed dynamically, but must be done before
+		 * starting a new stream request.
+		 */
+
+		if ((val->val1 < 0) ||
+		    (val->val1 > 255)) {
+			return -EINVAL;
+		}
+
+		lsm6dsv16x->fifo_watermark = val->val1;
+		break;
+#endif
+	default:
+		LOG_DBG("Attribute not supported.");
+		return -ENOTSUP;
+	}
+
+	return 0;
+}
+
 static int lsm6dsv16x_accel_config(const struct device *dev,
 				enum sensor_channel chan,
 				enum sensor_attribute attr,
@@ -446,6 +706,8 @@ static int lsm6dsv16x_attr_set(const struct device *dev,
 	case SENSOR_CHAN_GBIAS_XYZ:
 		return lsm6dsv16x_gbias_config(dev, chan, attr, val);
 #endif /* CONFIG_LSM6DSV16X_STREAM */
+	case SENSOR_CHAN_ALL:
+		return lsm6dsv16x_config(dev, chan, attr, val);
 	default:
 		LOG_WRN("attr_set() not supported on this channel.");
 		return -ENOTSUP;
@@ -491,6 +753,30 @@ static int lsm6dsv16x_accel_wake_duration_get(const struct device *dev, struct s
 	return 0;
 }
 
+static int lsm6dsv16x_get_config(const struct device *dev,
+				enum sensor_channel chan,
+				enum sensor_attribute attr,
+				struct sensor_value *val)
+{
+#ifdef CONFIG_LSM6DSV16X_STREAM
+	struct lsm6dsv16x_data *lsm6dsv16x = dev->data;
+#endif
+
+	switch (attr) {
+#ifdef CONFIG_LSM6DSV16X_STREAM
+	case SENSOR_ATTR_FIFO_WATERMARK:
+		val->val1 = lsm6dsv16x->fifo_watermark;
+		val->val2 = 0;
+		break;
+#endif
+	default:
+		LOG_DBG("Attribute not supported.");
+		return -ENOTSUP;
+	}
+
+	return 0;
+}
+
 static int lsm6dsv16x_accel_get_config(const struct device *dev,
 				       enum sensor_channel chan,
 				       enum sensor_attribute attr,
@@ -501,6 +787,12 @@ static int lsm6dsv16x_accel_get_config(const struct device *dev,
 	struct lsm6dsv16x_data *data = dev->data;
 
 	switch (attr) {
+#ifdef CONFIG_LSM6DSV16X_SELF_TEST
+	case SENSOR_ATTR_GET_SELF_TEST_RESULT:
+		val->val1 = (data->xl_st_result == 0) ? LSM6DSVXXX_ST_OK : LSM6DSVXXX_ST_FAIL;
+		val->val2 = 0;
+		break;
+#endif
 	case SENSOR_ATTR_FULL_SCALE:
 		sensor_g_to_ms2(cfg->accel_fs_map[data->accel_fs], val);
 		break;
@@ -514,7 +806,7 @@ static int lsm6dsv16x_accel_get_config(const struct device *dev,
 
 		mode = (odr >> 4) & 0xf;
 
-		val->val1 = lsm6dsv16x_odr_map[mode][data->accel_freq];
+		val->val1 = lsm6dsv16x_odr_map[mode][data->accel_freq & 0x0f];
 		val->val2 = 0;
 		break;
 	}
@@ -573,6 +865,12 @@ static int lsm6dsv16x_gyro_get_config(const struct device *dev,
 	struct lsm6dsv16x_data *data = dev->data;
 
 	switch (attr) {
+#ifdef CONFIG_LSM6DSV16X_SELF_TEST
+	case SENSOR_ATTR_GET_SELF_TEST_RESULT:
+		val->val1 = (data->gy_st_result == 0) ? 0 : 1;
+		val->val2 = 0;
+		break;
+#endif
 	case SENSOR_ATTR_FULL_SCALE:
 		sensor_degrees_to_rad(lsm6dsv16x_gyro_fs_map[data->gyro_fs], val);
 		break;
@@ -586,7 +884,7 @@ static int lsm6dsv16x_gyro_get_config(const struct device *dev,
 
 		mode = (odr >> 4) & 0xf;
 
-		val->val1 = lsm6dsv16x_odr_map[mode][data->gyro_freq];
+		val->val1 = lsm6dsv16x_odr_map[mode][data->gyro_freq & 0x0f];
 		val->val2 = 0;
 		break;
 	}
@@ -634,6 +932,8 @@ static int lsm6dsv16x_attr_get(const struct device *dev, enum sensor_channel cha
 	case SENSOR_CHAN_GBIAS_XYZ:
 		return lsm6dsv16x_gbias_get_config(dev, chan, attr, val);
 #endif /* CONFIG_LSM6DSV16X_STREAM */
+	case SENSOR_CHAN_ALL:
+		return lsm6dsv16x_get_config(dev, chan, attr, val);
 	default:
 		LOG_WRN("attr_get() not supported on this channel.");
 		return -ENOTSUP;
@@ -686,6 +986,46 @@ static int lsm6dsv16x_sample_fetch_temp(const struct device *dev)
 }
 #endif
 
+/*
+ * OUT_TEMP (0x20-0x21), the gyro outputs (0x22-0x27) and the accel outputs (0x28-0x2D) are
+ * contiguous, so read them all in one bus transfer. temp is only written when
+ * CONFIG_LSM6DSV16X_ENABLE_TEMP is set.
+ */
+int lsm6dsv16x_sample_fetch_all_raw(const struct device *dev, int16_t acc[3], int16_t gyro[3],
+				    int16_t *temp)
+{
+	const struct lsm6dsv16x_config *cfg = dev->config;
+	stmdev_ctx_t *ctx = (stmdev_ctx_t *)&cfg->ctx;
+#if defined(CONFIG_LSM6DSV16X_ENABLE_TEMP)
+	uint8_t buf[14];
+	const uint8_t reg = LSM6DSV16X_OUT_TEMP_L;
+#else
+	uint8_t buf[12];
+	const uint8_t reg = LSM6DSV16X_OUTX_L_G;
+#endif
+	const uint8_t *out = buf;
+	int ret;
+
+	ret = lsm6dsv16x_read_reg(ctx, reg, buf, sizeof(buf));
+	if (ret < 0) {
+		LOG_DBG("Failed to read sample");
+		return ret;
+	}
+
+#if defined(CONFIG_LSM6DSV16X_ENABLE_TEMP)
+	*temp = (int16_t)sys_get_le16(out);
+	out += sizeof(uint16_t);
+#else
+	ARG_UNUSED(temp);
+#endif
+	for (size_t i = 0; i < 3; i++) {
+		gyro[i] = (int16_t)sys_get_le16(&out[2 * i]);
+		acc[i] = (int16_t)sys_get_le16(&out[6 + 2 * i]);
+	}
+
+	return 0;
+}
+
 #if defined(CONFIG_LSM6DSV16X_SENSORHUB)
 static int lsm6dsv16x_sample_fetch_shub(const struct device *dev)
 {
@@ -701,31 +1041,34 @@ static int lsm6dsv16x_sample_fetch_shub(const struct device *dev)
 static int lsm6dsv16x_sample_fetch(const struct device *dev,
 				enum sensor_channel chan)
 {
-#if defined(CONFIG_LSM6DSV16X_SENSORHUB)
 	struct lsm6dsv16x_data *data = dev->data;
-#endif /* CONFIG_LSM6DSV16X_SENSORHUB */
+	int ret = 0;
 
 	switch (chan) {
 	case SENSOR_CHAN_ACCEL_XYZ:
-		lsm6dsv16x_sample_fetch_accel(dev);
+		ret = lsm6dsv16x_sample_fetch_accel(dev);
 		break;
 	case SENSOR_CHAN_GYRO_XYZ:
-		lsm6dsv16x_sample_fetch_gyro(dev);
+		ret = lsm6dsv16x_sample_fetch_gyro(dev);
 		break;
 #if defined(CONFIG_LSM6DSV16X_ENABLE_TEMP)
 	case SENSOR_CHAN_DIE_TEMP:
-		lsm6dsv16x_sample_fetch_temp(dev);
+		ret = lsm6dsv16x_sample_fetch_temp(dev);
 		break;
 #endif
 	case SENSOR_CHAN_ALL:
-		lsm6dsv16x_sample_fetch_accel(dev);
-		lsm6dsv16x_sample_fetch_gyro(dev);
 #if defined(CONFIG_LSM6DSV16X_ENABLE_TEMP)
-		lsm6dsv16x_sample_fetch_temp(dev);
+		ret = lsm6dsv16x_sample_fetch_all_raw(dev, data->acc, data->gyro,
+						      &data->temp_sample);
+#else
+		ret = lsm6dsv16x_sample_fetch_all_raw(dev, data->acc, data->gyro, NULL);
 #endif
+		if (ret != 0) {
+			break;
+		}
 #if defined(CONFIG_LSM6DSV16X_SENSORHUB)
 		if (data->shub_inited) {
-			lsm6dsv16x_sample_fetch_shub(dev);
+			ret = lsm6dsv16x_sample_fetch_shub(dev);
 		}
 #endif
 		break;
@@ -733,7 +1076,7 @@ static int lsm6dsv16x_sample_fetch(const struct device *dev,
 		return -ENOTSUP;
 	}
 
-	return 0;
+	return ret;
 }
 
 static inline void lsm6dsv16x_accel_convert(struct sensor_value *val, int raw_val,
@@ -922,8 +1265,8 @@ static inline void lsm6dsv16x_hum_convert(struct sensor_value *val,
 	rh /= (ht->x1 - ht->x0);
 
 	/* convert humidity to integer and fractional part */
-	val->val1 = rh;
-	val->val2 = rh * 1000000;
+	val->val1 = (int32_t)rh;
+	val->val2 = (rh - (int32_t)rh) * 1000000;
 }
 
 static inline void lsm6dsv16x_press_convert(struct sensor_value *val,
@@ -1120,6 +1463,15 @@ static int lsm6dsv16x_init_chip(const struct device *dev)
 		k_sleep(K_MSEC(30));
 	}
 
+#ifdef CONFIG_LSM6DSV16X_SELF_TEST
+	lsm6dsv16x->xl_st_result = 0;
+	lsm6dsv16x->gy_st_result = 0;
+	if (cfg->self_test_en) {
+		lsm6dsv16x->xl_st_result = lsm6dsv16x_accel_self_test(dev);
+		lsm6dsv16x->gy_st_result = lsm6dsv16x_gyro_self_test(dev);
+	}
+#endif
+
 	fs = cfg->accel_range;
 	LOG_DBG("accel range is %d", fs);
 	if (lsm6dsv16x_accel_set_fs_raw(dev, fs) < 0) {
@@ -1149,6 +1501,14 @@ static int lsm6dsv16x_init_chip(const struct device *dev)
 		LOG_ERR("failed to set gyroscope odr %d", odr);
 		return -EIO;
 	}
+
+#ifdef CONFIG_LSM6DSV16X_STREAM
+	/*
+	 * At this stage just save the FIFO watermark defined in DT.
+	 * It can be changed dynamically later on.
+	 */
+	lsm6dsv16x->fifo_watermark = cfg->fifo_wtm;
+#endif
 
 #if LSM6DSVXXX_ANY_INST_ON_BUS_STATUS_OKAY(i3c)
 	if (IS_ENABLED(CONFIG_LSM6DSV16X_STREAM) && (ON_I3C_BUS(cfg))) {
@@ -1232,11 +1592,11 @@ static int lsm6dsv16x_pm_action(const struct device *dev, enum pm_device_action 
 		}
 		break;
 	case PM_DEVICE_ACTION_SUSPEND:
-		if (lsm6dsv16x_xl_data_rate_set(ctx, LSM6DSV16X_DT_ODR_OFF) < 0) {
+		if (lsm6dsv16x_xl_data_rate_set(ctx, LSM6DSVXXX_DT_ODR_OFF) < 0) {
 			LOG_ERR("failed to disable accelerometer");
 			ret = -EIO;
 		}
-		if (lsm6dsv16x_gy_data_rate_set(ctx, LSM6DSV16X_DT_ODR_OFF) < 0) {
+		if (lsm6dsv16x_gy_data_rate_set(ctx, LSM6DSVXXX_DT_ODR_OFF) < 0) {
 			LOG_ERR("failed to disable gyroscope");
 			ret = -EIO;
 		}
@@ -1274,6 +1634,7 @@ static int lsm6dsv16x_pm_action(const struct device *dev, enum pm_device_action 
 	.trig_enabled = true,						\
 	.int1_gpio = GPIO_DT_SPEC_INST_GET_OR(inst, int1_gpios, { 0 }),	\
 	.int2_gpio = GPIO_DT_SPEC_INST_GET_OR(inst, int2_gpios, { 0 }),	\
+	.int_mode = DT_INST_PROP(inst, int_gpio_config),		\
 	.drdy_pulsed = DT_INST_PROP(inst, drdy_pulsed),                 \
 	.drdy_pin = DT_INST_PROP(inst, drdy_pin)
 #else
@@ -1281,6 +1642,8 @@ static int lsm6dsv16x_pm_action(const struct device *dev, enum pm_device_action 
 #endif /* CONFIG_LSM6DSV16X_TRIGGER */
 
 #define LSM6DSV16X_CONFIG_COMMON(inst, prefix)					\
+	IF_ENABLED(CONFIG_LSM6DSV16X_SELF_TEST,					\
+		(.self_test_en = DT_INST_PROP(inst, self_test),))		\
 	.accel_odr = DT_INST_PROP(inst, accel_odr),				\
 	.accel_range = DT_INST_ENUM_IDX(inst, accel_range),			\
 	.accel_fs_map = prefix##_accel_fs_map,					\
@@ -1302,7 +1665,7 @@ static int lsm6dsv16x_pm_action(const struct device *dev, enum pm_device_action 
  */
 
 #define LSM6DSV16X_SPI_OP  (SPI_WORD_SET(8) |				\
-			 SPI_OP_MODE_MASTER |				\
+			 SPI_OP_MODE_CONTROLLER |			\
 			 SPI_MODE_CPOL |				\
 			 SPI_MODE_CPHA)					\
 
@@ -1393,8 +1756,8 @@ static int lsm6dsv16x_pm_action(const struct device *dev, enum pm_device_action 
 			    CONFIG_I3C_RTIO),				\
 		   (LSM6DSV16X_I3C_RTIO_DEFINE(inst, prefix)));		\
 	static struct lsm6dsv16x_data prefix##_data_##inst = {		\
-		IF_ENABLED(UNTIL_AND(CONFIG_LSM6DSV16X_STREAM,		\
-				     CONFIG_I3C_RTIO),			\
+		IF_ENABLED(UTIL_AND(CONFIG_LSM6DSV16X_STREAM,		\
+				    CONFIG_I3C_RTIO),			\
 			(.rtio_ctx = &prefix##_rtio_ctx_##inst,		\
 			 .iodev = &prefix##_i3c_iodev_##inst,		\
 			 .bus_type = RTIO_BUS_I3C,))			\

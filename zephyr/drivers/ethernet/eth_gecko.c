@@ -263,6 +263,8 @@ static void eth_rx(const struct device *dev)
 
 static int eth_tx(const struct device *dev, struct net_pkt *pkt)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_gecko_dev_data *const dev_data = dev->data;
 	const struct eth_gecko_dev_cfg *const cfg = dev->config;
 	ETH_TypeDef *eth = cfg->regs;
@@ -326,6 +328,9 @@ error:
 static void rx_thread(void *arg1, void *unused1, void *unused2)
 {
 	const struct device *dev = (const struct device *)arg1;
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_gecko_dev_data *const dev_data = dev->data;
 	const struct eth_gecko_dev_cfg *const cfg = dev->config;
 	int res;
@@ -342,7 +347,6 @@ static void rx_thread(void *arg1, void *unused1, void *unused2)
 		if (res == 0) {
 			if (dev_data->link_up != true) {
 				dev_data->link_up = true;
-				LOG_INF("Link up");
 				eth_gecko_setup_mac(dev);
 				net_eth_carrier_on(dev_data->iface);
 			}
@@ -353,14 +357,12 @@ static void rx_thread(void *arg1, void *unused1, void *unused2)
 			if (phy_gecko_is_linked(&cfg->phy)) {
 				if (dev_data->link_up != true) {
 					dev_data->link_up = true;
-					LOG_INF("Link up");
 					eth_gecko_setup_mac(dev);
 					net_eth_carrier_on(dev_data->iface);
 				}
 			} else   {
 				if (dev_data->link_up != false) {
 					dev_data->link_up = false;
-					LOG_INF("Link down");
 					net_eth_carrier_off(dev_data->iface);
 				}
 			}
@@ -370,6 +372,8 @@ static void rx_thread(void *arg1, void *unused1, void *unused2)
 
 static void eth_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_gecko_dev_data *const dev_data = dev->data;
 	const struct eth_gecko_dev_cfg *const cfg = dev->config;
 	ETH_TypeDef *eth = cfg->regs;
@@ -466,6 +470,8 @@ static void eth_init_pins(const struct device *dev)
 
 static int eth_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_gecko_dev_cfg *const cfg = dev->config;
 	ETH_TypeDef *eth = cfg->regs;
 
@@ -508,6 +514,9 @@ static void generate_mac(uint8_t mac_addr[6])
 static void eth_iface_init(struct net_if *iface)
 {
 	const struct device *dev = net_if_get_device(iface);
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_gecko_dev_data *const dev_data = dev->data;
 	const struct eth_gecko_dev_cfg *const cfg = dev->config;
 	ETH_TypeDef *eth = cfg->regs;
@@ -627,14 +636,13 @@ static void eth_iface_init(struct net_if *iface)
 			0, K_NO_WAIT);
 }
 
-static enum ethernet_hw_caps eth_gecko_get_capabilities(const struct device *dev)
+static enum ethernet_hw_caps eth_gecko_get_capabilities(const struct device *dev __unused,
+						      struct net_if *iface __unused)
 {
-	ARG_UNUSED(dev);
-
-	return (ETHERNET_LINK_10BASE | ETHERNET_LINK_100BASE);
+	return ETHERNET_LINK_10BASE | ETHERNET_LINK_100BASE;
 }
 
-static const struct ethernet_api eth_api = {
+static DEVICE_API(ethernet, eth_api) = {
 	.iface_api.init = eth_iface_init,
 	.get_capabilities = eth_gecko_get_capabilities,
 	.send = eth_tx,

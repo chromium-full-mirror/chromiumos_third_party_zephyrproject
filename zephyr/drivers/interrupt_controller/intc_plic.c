@@ -24,9 +24,12 @@
 #include <zephyr/devicetree/interrupt_controller.h>
 #include <zephyr/shell/shell.h>
 
+#include <zephyr/logging/log.h>
 #include <zephyr/sw_isr_table.h>
 #include <zephyr/drivers/interrupt_controller/riscv_plic.h>
 #include <zephyr/irq.h>
+
+LOG_MODULE_REGISTER(intc_plic, CONFIG_LOG_DEFAULT_LEVEL);
 
 #define PLIC_BASE_ADDR(n) DT_INST_REG_ADDR(n)
 /*
@@ -214,7 +217,7 @@ static inline mem_addr_t get_pending_reg(const struct device *dev, uint32_t loca
  */
 static inline const struct device *get_plic_dev_from_irq(uint32_t irq)
 {
-#ifdef CONFIG_DYNAMIC_INTERRUPTS
+#if DT_NUM_INST_STATUS_OKAY(DT_DRV_COMPAT) > 1
 	return z_get_sw_isr_device_from_irq(irq);
 #else
 	return DEVICE_DT_INST_GET(0);
@@ -259,6 +262,23 @@ static void plic_irq_enable_set_state(uint32_t irq, bool enable)
 			  enable ? (get_irq_cpumask(dev, local_irq) & BIT(cpu_num)) != 0 : false);
 		sys_write32(en_value, en_addr);
 	}
+}
+
+/**
+ * @brief Clear a riscv PLIC-specific interrupt line
+ *
+ * This routine clear a RISCV PLIC-specific interrupt line.
+ * riscv_plic_irq_complete is called by RISCV_PRIVILEGED
+ *
+ * @param irq IRQ number to enable
+ */
+void riscv_plic_irq_complete(uint32_t irq)
+{
+	const struct device *dev = get_plic_dev_from_irq(irq);
+	const uint32_t local_irq = irq_from_level_2(irq);
+	mem_addr_t claim_complete_addr = get_claim_complete_addr(dev);
+
+	sys_write32(local_irq, claim_complete_addr);
 }
 
 /**
@@ -376,10 +396,13 @@ void riscv_plic_irq_set_pending(uint32_t irq)
 	const struct device *dev = get_plic_dev_from_irq(irq);
 	const uint32_t local_irq = irq_from_level_2(irq);
 	mem_addr_t pend_addr = get_pending_reg(dev, local_irq);
-	uint32_t pend_value = sys_read32(pend_addr);
 
-	WRITE_BIT(pend_value, local_irq & PLIC_REG_MASK, true);
-	sys_write32(pend_value, pend_addr);
+	/*
+	 * The Andes NCEPLIC100 pending registers are write-1-to-set, and writing 0
+	 * doesn't clear a pending bit, so write the pending register directly
+	 * instead of a read-modify-write.
+	 */
+	sys_write32(BIT(local_irq & PLIC_REG_MASK), pend_addr);
 }
 #endif /* CONFIG_PLIC_SUPPORTS_SOFT_INTERRUPT */
 
@@ -408,6 +431,16 @@ unsigned int riscv_plic_get_irq(void)
 const struct device *riscv_plic_get_dev(void)
 {
 	return save_dev[arch_curr_cpu()->id];
+}
+
+void z_riscv_log_saved_info(unsigned long cause)
+{
+	if (cause == (IS_ENABLED(CONFIG_RISCV_S_MODE) ? RISCV_IRQ_SEXT : RISCV_IRQ_MEXT)) {
+		unsigned int irq = riscv_plic_get_irq();
+		const struct device *dev = riscv_plic_get_dev();
+
+		LOG_ERR("PLIC interrupt line causing the IRQ: %u (%p)", irq, dev);
+	}
 }
 
 #ifdef CONFIG_PLIC_IRQ_AFFINITY
@@ -526,6 +559,11 @@ static void plic_irq_handler(const struct device *dev)
 	 * as IRQ number held by the claim_complete register is
 	 * cleared upon read.
 	 */
+#ifdef CONFIG_RISCV_NESTED_INTERRUPTS
+	const uint32_t outer_irq = save_irq[cpu_id];
+	const struct device *outer_dev = save_dev[cpu_id];
+#endif /* CONFIG_RISCV_NESTED_INTERRUPTS */
+
 	save_irq[cpu_id] = local_irq;
 	save_dev[cpu_id] = dev;
 
@@ -548,9 +586,30 @@ static void plic_irq_handler(const struct device *dev)
 	}
 #endif /* CONFIG_PLIC_SUPPORTS_TRIG_EDGE */
 
+#ifdef CONFIG_RISCV_NESTED_INTERRUPTS
+	const mem_addr_t thres_addr = get_threshold_priority_addr(dev, cpu_id);
+	const uint32_t outer_thres = sys_read32(thres_addr);
+
+	/*
+	 * The PLIC only takes a source above the threshold, so raising it to
+	 * this source's priority lets only higher priority sources preempt.
+	 */
+	sys_write32(sys_read32(config->prio + local_irq * sizeof(uint32_t)), thres_addr);
+	arch_irq_unlock(RV_STATUS_IE);
+#endif /* CONFIG_RISCV_NESTED_INTERRUPTS */
+
 	/* Call the corresponding IRQ handler in _sw_isr_table */
 	ite = &config->isr_table[local_irq];
 	ite->isr(ite->arg);
+
+#ifdef CONFIG_RISCV_NESTED_INTERRUPTS
+	/* Undo the above before completing, in the opposite order */
+	(void)arch_irq_lock();
+	sys_write32(outer_thres, thres_addr);
+
+	save_irq[cpu_id] = outer_irq;
+	save_dev[cpu_id] = outer_dev;
+#endif /* CONFIG_RISCV_NESTED_INTERRUPTS */
 
 	/*
 	 * Write to claim_complete register to indicate to
@@ -578,7 +637,9 @@ static int plic_init(const struct device *dev)
 {
 	const struct plic_config *config = dev->config;
 	mem_addr_t en_addr, thres_prio_addr;
+#if !defined(CONFIG_PLIC_WARM_BOOT)
 	mem_addr_t prio_addr = config->prio;
+#endif
 
 	/* Iterate through each of the contexts, HART + PRIV */
 	for (uint32_t cpu_num = 0; cpu_num < arch_num_cpus(); cpu_num++) {
@@ -594,10 +655,12 @@ static int plic_init(const struct device *dev)
 		sys_write32(0U, thres_prio_addr);
 	}
 
+#if !defined(CONFIG_PLIC_WARM_BOOT)
 	/* Set priority of each interrupt line to 0 initially */
 	for (uint32_t i = 0; i < config->nr_irqs; i++) {
 		sys_write32(0U, prio_addr + (i * sizeof(uint32_t)));
 	}
+#endif
 
 	/* Configure IRQ for PLIC driver */
 	config->irq_config_func();
@@ -756,7 +819,7 @@ static int cmd_affinity_set(const struct shell *sh, size_t argc, char **argv)
 		riscv_plic_irq_set_affinity(irq, mask);
 		shell_print(sh, "IRQ %d affinity set to 0x%X", local_irq, mask);
 	} else {
-		for (local_irq = 1; local_irq <= config->nr_irqs; local_irq++) {
+		for (local_irq = 1; local_irq < config->nr_irqs; local_irq++) {
 			irq = local_irq_to_irq(dev, local_irq);
 			riscv_plic_irq_set_affinity(irq, mask);
 		}
@@ -856,7 +919,10 @@ SHELL_STATIC_SUBCMD_SET_CREATE(plic_cmds,
 SHELL_CMD_REGISTER(plic, &plic_cmds, "PLIC shell commands", NULL);
 #endif /* CONFIG_PLIC_SHELL */
 
-#define PLIC_MIN_IRQ_NUM(n) MIN(DT_INST_PROP(n, riscv_ndev), CONFIG_MAX_IRQ_PER_AGGREGATOR)
+/* IRQ ID 0 is reserved, so valid local IRQs are 1..riscv,ndev (ndev + 1 IDs) */
+#define PLIC_NR_IRQS(n)     (DT_INST_PROP(n, riscv_ndev) + 1)
+#define PLIC_MIN_IRQ_NUM(n) MIN(PLIC_NR_IRQS(n),                                                   \
+	    Z_MAX_IRQ_PER_AGGREGATOR_BY_LEVEL(DT_INST_INTC_GET_AGGREGATOR_LEVEL(n)))
 
 #ifdef CONFIG_PLIC_SHELL_IRQ_COUNT
 #define PLIC_INTC_IRQ_COUNT_BUF_DEFINE(n)                                                          \

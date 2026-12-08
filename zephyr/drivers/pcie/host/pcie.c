@@ -52,10 +52,15 @@ void pcie_set_cmd(pcie_bdf_t bdf, uint32_t bits, bool on)
 	pcie_conf_write(bdf, PCIE_CONF_CMDSTAT, cmdstat);
 }
 
+/* Maximum number of DWORD-aligned capability slots in each configuration-space region. */
+#define PCIE_CAP_MAX_ENTRIES 48U
+#define PCIE_EXT_CAP_MAX_ENTRIES 960U
+
 uint32_t pcie_get_cap(pcie_bdf_t bdf, uint32_t cap_id)
 {
 	uint32_t reg = 0U;
 	uint32_t data;
+	unsigned int ttl = PCIE_CAP_MAX_ENTRIES;
 
 	data = pcie_conf_read(bdf, PCIE_CONF_CMDSTAT);
 	if ((data & PCIE_CONF_CMDSTAT_CAPS) != 0U) {
@@ -63,32 +68,33 @@ uint32_t pcie_get_cap(pcie_bdf_t bdf, uint32_t cap_id)
 		reg = PCIE_CONF_CAPPTR_FIRST(data);
 	}
 
-	while (reg != 0U) {
+	while ((reg != 0U) && (ttl-- > 0U)) {
 		data = pcie_conf_read(bdf, reg);
 
 		if (PCIE_CONF_CAP_ID(data) == cap_id) {
-			break;
+			return reg;
 		}
 
 		reg = PCIE_CONF_CAP_NEXT(data);
 	}
 
-	return reg;
+	return 0U;
 }
 
 uint32_t pcie_get_ext_cap(pcie_bdf_t bdf, uint32_t cap_id)
 {
 	unsigned int reg = PCIE_CONF_EXT_CAPPTR; /* Start at end of the PCI configuration space */
+	unsigned int ttl = PCIE_EXT_CAP_MAX_ENTRIES;
 	uint32_t data;
 
-	while (reg != 0U) {
+	while ((reg != 0U) && (ttl-- > 0U)) {
 		data = pcie_conf_read(bdf, reg);
 		if (!data || data == 0xffffffffU) {
 			return 0;
 		}
 
 		if (PCIE_CONF_EXT_CAP_ID(data) == cap_id) {
-			break;
+			return reg;
 		}
 
 		reg = PCIE_CONF_EXT_CAP_NEXT(data) >> 2;
@@ -98,7 +104,7 @@ uint32_t pcie_get_ext_cap(pcie_bdf_t bdf, uint32_t cap_id)
 		}
 	}
 
-	return reg;
+	return 0U;
 }
 
 /**
@@ -376,13 +382,33 @@ static bool scan_flag(const struct pcie_scan_opt *opt, uint32_t flag)
 /* Forward declaration needed since scanning a device may reveal a bridge */
 static bool scan_bus(uint8_t bus, const struct pcie_scan_opt *opt);
 
+static inline bool should_skip_masked_bdf(pcie_bdf_t bdf, uint8_t func,
+					  const struct pcie_scan_opt *opt)
+{
+	ARG_UNUSED(func);
+
+	if (opt != NULL && opt->scan_masking_fn != NULL) {
+		return opt->scan_masking_fn(bdf);
+	}
+
+	return false;
+}
+
 static bool scan_dev(uint8_t bus, uint8_t dev, const struct pcie_scan_opt *opt)
 {
+	uint8_t deferred_buses[PCIE_MAX_FUNC + 1];
+	uint8_t deferred_count = 0;
+	uint8_t secondary = 0;
+
 	for (uint8_t func = 0; func <= PCIE_MAX_FUNC; func++) {
 		pcie_bdf_t bdf = PCIE_BDF(bus, dev, func);
-		uint32_t secondary = 0;
 		uint32_t id, type;
 		bool do_cb;
+
+		/* Skip the scan loops if this BDF is registered in the mask */
+		if (should_skip_masked_bdf(bdf, func, opt)) {
+			continue;
+		}
 
 		id = pcie_conf_read(bdf, PCIE_CONF_ID);
 		if (!PCIE_ID_IS_VALID(id)) {
@@ -395,12 +421,8 @@ static bool scan_dev(uint8_t bus, uint8_t dev, const struct pcie_scan_opt *opt)
 			do_cb = true;
 			break;
 		case PCIE_CONF_TYPE_PCI_BRIDGE:
-			if (scan_flag(opt, PCIE_SCAN_RECURSIVE)) {
-				uint32_t num = pcie_conf_read(bdf,
-							      PCIE_BUS_NUMBER);
-				secondary = PCIE_BUS_SECONDARY_NUMBER(num);
-			}
-			__fallthrough;
+			do_cb = scan_flag(opt, PCIE_SCAN_CB_ALL);
+			break;
 		default:
 			do_cb = scan_flag(opt, PCIE_SCAN_CB_ALL);
 			break;
@@ -410,15 +432,26 @@ static bool scan_dev(uint8_t bus, uint8_t dev, const struct pcie_scan_opt *opt)
 			return false;
 		}
 
-		if (scan_flag(opt, PCIE_SCAN_RECURSIVE) && secondary != 0) {
-			if (!scan_bus(secondary, opt)) {
-				return false;
+		if (PCIE_CONF_TYPE_GET(type) == PCIE_CONF_TYPE_PCI_BRIDGE &&
+		    scan_flag(opt, PCIE_SCAN_RECURSIVE)) {
+			uint32_t num = pcie_conf_read(bdf, PCIE_BUS_NUMBER);
+
+			secondary = PCIE_BUS_SECONDARY_NUMBER(num);
+
+			if (secondary != 0 && deferred_count <= PCIE_MAX_FUNC) {
+				deferred_buses[deferred_count++] = secondary;
 			}
 		}
 
 		/* Only function 0 is valid for non-multifunction devices */
 		if (func == 0 && !PCIE_CONF_MULTIFUNCTION(type)) {
 			break;
+		}
+	}
+
+	for (uint8_t idx = 0; idx < deferred_count; idx++) {
+		if (!scan_bus(deferred_buses[idx], opt)) {
+			return false;
 		}
 	}
 
@@ -500,6 +533,12 @@ static bool pcie_dev_cb(pcie_bdf_t bdf, pcie_id_t id, void *cb_data)
 	return (data->found != data->max_dev);
 }
 
+#define PCIE_SCAN_EXTRA_BUS(node_id, prop, idx)                                \
+	if (data.found != data.max_dev) {                                          \
+		opt.bus = DT_PROP_BY_IDX(node_id, prop, idx);                     \
+		pcie_scan(&opt);                                                   \
+	}
+
 static int pcie_init(void)
 {
 	struct scan_data data;
@@ -533,7 +572,13 @@ static int pcie_init(void)
 
 	data.found = 0;
 
+	/* Scan default bus 0 */
 	pcie_scan(&opt);
+
+	/* Scan additional buses defined in devicetree scan-buses property */
+#if DT_INST_NODE_HAS_PROP(0, scan_buses)
+	DT_INST_FOREACH_PROP_ELEM(0, scan_buses, PCIE_SCAN_EXTRA_BUS)
+#endif
 
 	return 0;
 }

@@ -14,7 +14,7 @@ LOG_MODULE_REGISTER(spi_silabs_usart);
 #include <zephyr/sys/sys_io.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/spi.h>
-#include <zephyr/drivers/spi/rtio.h>
+#include "spi_rtio.h"
 #include <soc.h>
 
 #include "em_cmu.h"
@@ -165,8 +165,8 @@ static int spi_config(const struct device *dev,
 		sys_set_bit(ctrl_reg, _USART_CTRL_MSBF_SHIFT);
 	}
 
-	if (config->operation & SPI_OP_MODE_SLAVE) {
-		LOG_ERR("Slave mode not supported");
+	if (config->operation & SPI_OP_MODE_PERIPHERAL) {
+		LOG_ERR("Peripheral mode not supported");
 		return -ENOTSUP;
 	}
 
@@ -405,7 +405,8 @@ static int spi_silabs_usart_transceive_async(const struct device *dev,
 				      const struct spi_config *config,
 				      const struct spi_buf_set *tx_bufs,
 				      const struct spi_buf_set *rx_bufs,
-				      struct k_poll_signal *async)
+				      spi_callback_t cb,
+				      void *userdata)
 {
 	return -ENOTSUP;
 }

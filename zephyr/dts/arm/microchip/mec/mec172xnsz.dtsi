@@ -23,9 +23,9 @@
 		#size-cells = <0>;
 
 		cpu0: cpu@0 {
-			device_type = "cpu";
 			compatible = "arm,cortex-m4";
 			reg = <0>;
+			device_type = "cpu";
 			clock-frequency = <96000000>;
 			cpu-power-states = <&idle &suspend_to_ram>;
 		};
@@ -45,27 +45,27 @@
 		};
 	};
 
-	flash0: flash@c0000 {
-		reg = <0x000C0000 0x58000>;
-	};
-
-	sram0: memory@118000 {
-		compatible = "mmio-sram";
-		reg = <0x00118000 0x10000>;
-	};
-
 	soc {
-		#include "mec172x_common.dtsi"
+#include "mec172x_common.dtsi"
 
 		eeprom: eeprom@40002c00 {
 			compatible = "microchip,xec-eeprom";
 			reg = <0x40002c00 0x400>;
 			interrupts = <155 2>;
 			size = <2048>;
-			girqs = <18 13>;
-			pcrs = <4 14>;
+			girqs = <MCHP_XEC_ECIA_GIRQ_ENC(18, 13)>;
+			pcr-scr = <MCHP_XEC_SCR_ENCODE(4, 14)>;
 			status = "disabled";
 		};
+	};
+
+	flash0: flash@c0000 {
+		reg = <0x000c0000 0x58000>;
+	};
+
+	sram0: memory@118000 {
+		compatible = "mmio-sram";
+		reg = <0x00118000 0x10000>;
 	};
 };
 

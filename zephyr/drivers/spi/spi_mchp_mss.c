@@ -7,8 +7,9 @@
 #define DT_DRV_COMPAT microchip_mpfs_spi
 
 #include <zephyr/device.h>
+#include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/spi.h>
-#include <zephyr/drivers/spi/rtio.h>
+#include "spi_rtio.h"
 #include <zephyr/sys/sys_io.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/logging/log.h>
@@ -70,8 +71,8 @@ LOG_MODULE_REGISTER(mss_spi, CONFIG_SPI_LOG_LEVEL);
 #define MSS_SPI_SSEL_MASK (0xff)
 #define MSS_SPI_DIRECT    (0x100)
 #define MSS_SPI_SSELOUT   (0x200)
-#define MSS_SPI_MIN_SLAVE (0)
-#define MSS_SPI_MAX_SLAVE (7)
+#define MSS_SPI_MIN_PERIPHERAL (0)
+#define MSS_SPI_MAX_PERIPHERAL (7)
 
 /* SPIST bit definitions */
 #define MSS_SPI_STATUS_ACTIVE                 BIT(14)
@@ -108,7 +109,9 @@ LOG_MODULE_REGISTER(mss_spi, CONFIG_SPI_LOG_LEVEL);
 struct mss_spi_config {
 	mm_reg_t base;
 	uint8_t clk_gen;
-	int clock_freq;
+	uint32_t clock_freq;
+	const struct device *clock_dev;
+	clock_control_subsys_t clock_subsys;
 #if MSS_SPI_RESET_ENABLED
 	struct reset_dt_spec reset_spec;
 #endif
@@ -191,7 +194,6 @@ static inline void mss_spi_readwr_fifo(const struct device *dev)
 	const struct mss_spi_config *cfg = dev->config;
 	struct mss_spi_data *data = dev->data;
 	struct spi_context *ctx = &data->ctx;
-	struct mss_spi_transfer *xfer = &data->xfer;
 	uint32_t rx_raw = 0;
 	uint32_t data8, transfer_idx = 0;
 	int count;
@@ -224,14 +226,14 @@ static inline void mss_spi_readwr_fifo(const struct device *dev)
 	}
 }
 
-static inline int mss_spi_select_slave(const struct mss_spi_config *cfg, int cs)
+static inline int mss_spi_select_peripheral(const struct mss_spi_config *cfg, int cs)
 {
-	uint32_t slave;
+	uint32_t peripheral;
 	uint32_t reg = mss_spi_read(cfg, MSS_SPI_REG_SS);
 
-	slave = (cs >= MSS_SPI_MIN_SLAVE && cs <= MSS_SPI_MAX_SLAVE) ? (1 << cs) : 0;
+	peripheral = (cs >= MSS_SPI_MIN_PERIPHERAL && cs <= MSS_SPI_MAX_PERIPHERAL) ? (1 << cs) : 0;
 	reg &= ~MSS_SPI_SSEL_MASK;
-	reg |= slave;
+	reg |= peripheral;
 
 	mss_spi_write(cfg, MSS_SPI_REG_SS, reg);
 
@@ -257,14 +259,22 @@ static inline void mss_spi_deactivate_cs(const struct mss_spi_config *cfg)
 static inline int mss_spi_clk_gen_set(const struct mss_spi_config *cfg,
 				      const struct spi_config *spi_cfg)
 {
-	uint32_t idx, clkrate, val = 0, speed;
+	uint32_t idx, clkrate, val = 0, speed, pclk = 0;
 
-	if (spi_cfg->frequency > cfg->clock_freq) {
-		speed = cfg->clock_freq / 2;
+	if (cfg->clock_freq != 0U) {
+		pclk = cfg->clock_freq;
+	} else {
+		if (device_is_ready(cfg->clock_dev)) {
+			clock_control_get_rate(cfg->clock_dev, cfg->clock_subsys, &pclk);
+		}
+	}
+
+	if (spi_cfg->frequency > pclk) {
+		speed = pclk / 2;
 	}
 
 	for (idx = 1; idx < 16; idx++) {
-		clkrate = cfg->clock_freq / (2 * idx);
+		clkrate = pclk / (2 * idx);
 		if (clkrate <= spi_cfg->frequency) {
 			val = idx;
 			break;
@@ -335,7 +345,7 @@ static int mss_spi_configure(const struct device *dev, const struct spi_config *
 	struct mss_spi_transfer *xfer = &data->xfer;
 	uint32_t control;
 
-	if (spi_cfg->operation & (SPI_TRANSFER_LSB | SPI_OP_MODE_SLAVE | SPI_MODE_LOOP)) {
+	if (spi_cfg->operation & (SPI_TRANSFER_LSB | SPI_OP_MODE_PERIPHERAL | SPI_MODE_LOOP)) {
 		LOG_WRN("not supported operation\n\r");
 		return -ENOTSUP;
 	}
@@ -345,12 +355,12 @@ static int mss_spi_configure(const struct device *dev, const struct spi_config *
 	}
 
 	ctx->config = spi_cfg;
-	mss_spi_select_slave(cfg, spi_cfg->slave);
+	mss_spi_select_peripheral(cfg, spi_cfg->peripheral);
 	control = mss_spi_read(cfg, MSS_SPI_REG_CONTROL);
 
 	/*
 	 * Fill up the default values
-	 * Slave select behaviour set
+	 * Chip select behaviour set
 	 * Fifo depth greater than 4 frames
 	 * Methodology to calculate SPI Clock:
 	 *	0:	SPICLK = 1 / (2 CLK_GEN + 1) , CLK_GEN is from 0 to 15
@@ -440,7 +450,7 @@ static int mss_spi_init(const struct device *dev)
 	control &= ~MSS_SPI_CONTROL_RESET;
 	mss_spi_write(cfg, MSS_SPI_REG_CONTROL, control);
 
-	/* Set master mode */
+	/* Set controller mode */
 	mss_spi_disable_controller(cfg);
 	xfer->control = (MSS_SPI_CONTROL_SPS | MSS_SPI_CONTROL_BIGFIFO | MSS_SPI_CONTROL_MASTER |
 			 MSS_SPI_CONTROL_CLKMODE);
@@ -478,7 +488,17 @@ static DEVICE_API(spi, mss_spi_driver_api) = {
                                                                                                    \
 	static const struct mss_spi_config mss_spi_config_##n = {                                  \
 		.base = DT_INST_REG_ADDR(n),                                                       \
-		.clock_freq = DT_INST_PROP(n, clock_frequency),                                    \
+		COND_CODE_1(DT_INST_NODE_HAS_PROP(n, clock_frequency), (                           \
+				.clock_freq = DT_INST_PROP(n, clock_frequency),                    \
+				.clock_dev = NULL,                                                 \
+				.clock_subsys = NULL,                                              \
+			), (                                                                       \
+				.clock_freq = 0,                                                   \
+				.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(n)),                \
+				.clock_subsys = (clock_control_subsys_t) DT_INST_PHA(              \
+								n, clocks, clkid),                 \
+			)                                                                          \
+		)                                                                                  \
 		IF_ENABLED(DT_INST_NODE_HAS_PROP(n, resets),                                       \
 			(.reset_spec = RESET_DT_SPEC_INST_GET(n),))                                \
 	};                                                                                         \

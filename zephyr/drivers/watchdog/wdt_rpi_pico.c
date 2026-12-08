@@ -11,7 +11,7 @@
 #include <hardware/structs/psm.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/watchdog.h>
-#include <zephyr/sys_clock.h>
+#include <zephyr/sys/clock.h>
 
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(wdt_rpi_pico, CONFIG_WDT_LOG_LEVEL);
@@ -109,7 +109,12 @@ static int wdt_rpi_pico_disable(const struct device *dev)
 {
 	struct wdt_rpi_pico_data *data = dev->data;
 
-	if (data->enabled == false) {
+	/*
+	 * The watchdog block is not reset by a core reset (e.g. sys_reboot()),
+	 * so it can still be running from before this boot while the driver
+	 * state says it is disabled. Go by the hardware as well.
+	 */
+	if (!data->enabled && !(watchdog_hw->ctrl & WATCHDOG_CTRL_ENABLE_BITS)) {
 		return -EFAULT;
 	}
 
@@ -163,21 +168,24 @@ static int wdt_rpi_pico_feed(const struct device *dev, int channel_id)
 	return 0;
 }
 
-static int wdt_rpi_pico_init(const struct device *dev)
-{
-#ifndef CONFIG_WDT_DISABLE_AT_BOOT
-	return wdt_rpi_pico_setup(dev, WDT_OPT_PAUSE_HALTED_BY_DBG);
-#endif
-
-	return 0;
-}
-
 static DEVICE_API(wdt, wdt_rpi_pico_driver_api) = {
 	.setup = wdt_rpi_pico_setup,
 	.disable = wdt_rpi_pico_disable,
 	.install_timeout = wdt_rpi_pico_install_timeout,
 	.feed = wdt_rpi_pico_feed,
 };
+
+static int wdt_rpi_pico_init(const struct device *dev)
+{
+	ARG_UNUSED(dev);
+
+	/* A watchdog armed before a core reset keeps counting into this boot. */
+	if (IS_ENABLED(CONFIG_WDT_DISABLE_AT_BOOT)) {
+		hw_clear_bits(&watchdog_hw->ctrl, WATCHDOG_CTRL_ENABLE_BITS);
+	}
+
+	return 0;
+}
 
 #define WDT_RPI_PICO_WDT_DEVICE(idx)                                                               \
 	static const struct wdt_rpi_pico_config wdt_##idx##_config = {                             \
@@ -186,8 +194,7 @@ static DEVICE_API(wdt, wdt_rpi_pico_driver_api) = {
 	};                                                                                         \
 	static struct wdt_rpi_pico_data wdt_##idx##_data = {                                       \
 		.reset_type = WDT_FLAG_RESET_SOC,                                                  \
-		.load = (CONFIG_WDT_RPI_PICO_INITIAL_TIMEOUT *                                     \
-			 RPI_PICO_WDT_TIME_MULTIPLICATION_FACTOR),                                 \
+		.load = 0,                                                                         \
 		.enabled = false                                                                   \
 	};                                                                                         \
 	DEVICE_DT_DEFINE(DT_NODELABEL(wdt##idx), wdt_rpi_pico_init, NULL, &wdt_##idx##_data,       \

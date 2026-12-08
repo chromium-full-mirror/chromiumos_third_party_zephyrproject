@@ -11,8 +11,12 @@
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 
 / {
-	model = "Nuvoton NuMaker M2L31KI board";
 	compatible = "nuvoton,numaker-m2l31ki";
+	model = "Nuvoton NuMaker M2L31KI board";
+
+	cpus {
+		timebase-frequency = <DT_FREQ_M(72)>;
+	};
 
 	aliases {
 		led0 = &red_led;
@@ -42,28 +46,32 @@
 
 &flash0 {
 	partitions {
-		compatible = "fixed-partitions";
+		ranges;
 		#address-cells = <1>;
 		#size-cells = <1>;
 
 		boot_partition: partition@0 {
+			compatible = "zephyr,mapped-partition";
+			reg = <0x0 0xfe00>;
 			label = "mcuboot";
-			reg = <0x00000000 0x00008000>;
 		};
 
-		slot0_partition: partition@8000 {
+		slot0_partition: partition@fe00 {
+			compatible = "zephyr,mapped-partition";
+			reg = <0xfe00 0x34100>;
 			label = "image-0";
-			reg = <0x00008000 0x00038000>;
 		};
 
-		slot1_partition: partition@40000 {
+		slot1_partition: partition@43f00 {
+			compatible = "zephyr,mapped-partition";
+			reg = <0x00043f00 0x34100>;
 			label = "image-1";
-			reg = <0x00040000 0x00038000>;
 		};
 
 		storage_partition: partition@78000 {
-			label = "storage";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x00078000 0x00008000>;
+			label = "storage";
 		};
 	};
 };
@@ -83,5 +91,6 @@
 zephyr_udc0: &usbd {
 	pinctrl-0 = <&usbd_default>;
 	pinctrl-names = "default";
+	disable-vbus-detect;
 	status = "okay";
 };

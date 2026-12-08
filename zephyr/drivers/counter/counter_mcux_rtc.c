@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2018 blik GmbH
- * Copyright (c) 2018,2024 NXP
+ * Copyright (c) 2018,2024,2026 NXP
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -10,9 +10,18 @@
 #include <zephyr/drivers/counter.h>
 #include <zephyr/irq.h>
 #include <zephyr/kernel.h>
-#include <zephyr/sys_clock.h>
+#include <zephyr/sys/clock.h>
 #include <fsl_rtc.h>
 #include <zephyr/logging/log.h>
+
+#if defined(FSL_FEATURE_SOC_OSC32_COUNT) && FSL_FEATURE_SOC_OSC32_COUNT > 0
+#include <fsl_clock.h>
+#endif
+
+#define MCUX_RTC_OSC_STARTUP_TIME_MS DT_INST_PROP(0, oscillator_startup_time_ms)
+
+BUILD_ASSERT(MCUX_RTC_OSC_STARTUP_TIME_MS > 0 && MCUX_RTC_OSC_STARTUP_TIME_MS <= INT32_MAX,
+	     "RTC oscillator startup time must be a positive number of milliseconds");
 
 /*
  * FSL_FEATURE_* is defined with paranethesis
@@ -123,12 +132,19 @@ static int mcux_rtc_set_alarm(const struct device *dev, uint8_t chan_id,
 	}
 
 	if ((alarm_cfg->flags & COUNTER_ALARM_CFG_ABSOLUTE) == 0) {
+		/*
+		 * A relative alarm cannot be late by definition, so the
+		 * late check below only applies to absolute alarms.
+		 */
 		ticks += current;
-	}
-
-	if (ticks < current) {
-		LOG_ERR("Alarm cannot be earlier than current time");
-		return -EINVAL;
+	} else if (ticks <= current) {
+		/*
+		 * The Kinetis RTC raises TAF when TSR increments to equal
+		 * TAR, so arming TAR == the current TSR never matches until
+		 * the 32-bit wrap. Treat ticks == current as already late.
+		 */
+		LOG_ERR("Absolute alarm was set too late");
+		return -ETIME;
 	}
 
 	data->alarm_callback = alarm_cfg->callback;
@@ -236,6 +252,139 @@ static void mcux_rtc_isr(const struct device *dev)
 	RTC_StartTimer(config->base);
 }
 
+#if defined(CONFIG_COUNTER_CALIBRATION)
+
+/*
+ * Calibration maps the signed parts-per-billion value onto the RTC Time
+ * Compensation Register (TCR). TCR[7:0] configures the number of 32.768 kHz
+ * source clock cycles per second as (32768 - value), with value a
+ * two's-complement -128..+127, so a positive value shortens the second and
+ * speeds the counter up, matching the counter API sign convention. TCR[15:8]
+ * (CIR) holds the compensation interval in seconds minus one; it is kept at 0
+ * (compensate every second), giving ppb = value * 1e9 / 32768, ~30518 ppb per
+ * LSB over a range of roughly -3.9M..+3.9M ppb. The register is double
+ * buffered and safe to write while the counter is running; writing 0 disables
+ * compensation. Compensation counts 32.768 kHz oscillator cycles, so it is
+ * not supported when the prescaler runs from the LPO clock.
+ */
+#define MCUX_RTC_OSC_CYCLES_PER_SEC 32768
+#define MCUX_RTC_PPB_PER_HZ         1000000000LL
+#define MCUX_RTC_COMP_VALUE_MIN     (-128)
+#define MCUX_RTC_COMP_VALUE_MAX     (127)
+
+static int mcux_rtc_set_calibration(const struct device *dev, int32_t calibration)
+{
+	const struct counter_config_info *info = dev->config;
+	const struct mcux_rtc_config *config = CONTAINER_OF(info, struct mcux_rtc_config, info);
+	int64_t value;
+
+	if (DT_INST_ENUM_IDX(0, clock_source) == 1) {
+		return -ENOTSUP;
+	}
+
+	/*
+	 * value = round(calibration * 32768 / 1e9); get_calibration() reports
+	 * the programmed value so a set()/get() round-trips at the hardware
+	 * resolution.
+	 */
+	value = ((int64_t)calibration * MCUX_RTC_OSC_CYCLES_PER_SEC +
+		 ((calibration >= 0 ? MCUX_RTC_PPB_PER_HZ : -MCUX_RTC_PPB_PER_HZ) / 2)) /
+		MCUX_RTC_PPB_PER_HZ;
+
+	if (value < MCUX_RTC_COMP_VALUE_MIN || value > MCUX_RTC_COMP_VALUE_MAX) {
+		return -EINVAL;
+	}
+
+	config->base->TCR = RTC_TCR_CIR(0U) | RTC_TCR_TCR((uint8_t)value);
+
+	return 0;
+}
+
+static int mcux_rtc_get_calibration(const struct device *dev, int32_t *calibration)
+{
+	const struct counter_config_info *info = dev->config;
+	const struct mcux_rtc_config *config = CONTAINER_OF(info, struct mcux_rtc_config, info);
+	uint32_t reg;
+	int8_t value;
+	uint8_t interval;
+
+	if (DT_INST_ENUM_IDX(0, clock_source) == 1) {
+		return -ENOTSUP;
+	}
+
+	reg = config->base->TCR;
+
+	/* Read back the programmed TCR/CIR fields, not the read-only TCV/CIC. */
+	value = (int8_t)((reg & RTC_TCR_TCR_MASK) >> RTC_TCR_TCR_SHIFT);
+	interval = (uint8_t)((reg & RTC_TCR_CIR_MASK) >> RTC_TCR_CIR_SHIFT);
+
+	*calibration = (int32_t)(((int64_t)value * MCUX_RTC_PPB_PER_HZ) /
+				 ((int64_t)MCUX_RTC_OSC_CYCLES_PER_SEC * ((int64_t)interval + 1)));
+
+	return 0;
+}
+
+#endif /* CONFIG_COUNTER_CALIBRATION */
+
+#if !(defined(FSL_FEATURE_RTC_HAS_NO_CR_OSCE) && FSL_FEATURE_RTC_HAS_NO_CR_OSCE)
+static int mcux_rtc_wait_for_oscillator(const struct device *dev)
+{
+#if defined(CONFIG_SYS_CLOCK_EXISTS)
+	k_timepoint_t deadline = sys_timepoint_calc(K_MSEC(MCUX_RTC_OSC_STARTUP_TIME_MS));
+#endif
+
+#if defined(FSL_FEATURE_SOC_OSC32_COUNT) && FSL_FEATURE_SOC_OSC32_COUNT > 0
+#if !defined(CONFIG_SYS_CLOCK_EXISTS)
+	uint32_t remaining_ms = MCUX_RTC_OSC_STARTUP_TIME_MS;
+#endif
+
+	while (true) {
+		bool ready = (OSC32->CR & OSC32_CR_ROSCSTB_MASK) != 0;
+
+		/* Check time after sampling readiness in case the thread was delayed. */
+#if defined(CONFIG_SYS_CLOCK_EXISTS)
+		bool expired = sys_timepoint_expired(deadline);
+#else
+		bool expired = remaining_ms == 0;
+#endif
+
+		if (expired) {
+			LOG_ERR("%s: oscillator did not stabilize within %d ms",
+				dev->name, MCUX_RTC_OSC_STARTUP_TIME_MS);
+			return -ETIMEDOUT;
+		}
+		if (ready) {
+			break;
+		}
+#if defined(CONFIG_SYS_CLOCK_EXISTS)
+		k_msleep(1);
+#else
+		/* Timepoints cannot expire without the system timer. */
+		k_busy_wait(USEC_PER_MSEC);
+		remaining_ms--;
+#endif
+	}
+#else
+	ARG_UNUSED(dev);
+
+	/* No ready flag is available; use the board's startup budget. */
+#if defined(CONFIG_SYS_CLOCK_EXISTS)
+	while (!sys_timepoint_expired(deadline)) {
+		k_sleep(sys_timepoint_timeout(deadline));
+	}
+#else
+	/* Millisecond chunks also avoid overflowing a microsecond timeout. */
+	for (uint32_t remaining_ms = MCUX_RTC_OSC_STARTUP_TIME_MS; remaining_ms > 0;
+	     remaining_ms--) {
+		k_busy_wait(USEC_PER_MSEC);
+	}
+#endif
+#endif
+
+	return 0;
+}
+#endif
+
 static int mcux_rtc_init(const struct device *dev)
 {
 	const struct counter_config_info *info = dev->config;
@@ -256,16 +405,41 @@ static int mcux_rtc_init(const struct device *dev)
 		"Cannot choose the LPO clock for that instance of the RTC");
 
 #if (defined(FSL_FEATURE_RTC_HAS_LPO_ADJUST) && FSL_FEATURE_RTC_HAS_LPO_ADJUST)
-	/* The RTC prescaler increments using the LPO 1 kHz clock
-	 * instead of the RTC clock
-	 */
+	/* Select the dedicated LPO input where supported. */
 	RTC_EnableLPOClock(config->base, DT_INST_ENUM_IDX(0, clock_source));
 #endif
 
 #if !(defined(FSL_FEATURE_RTC_HAS_NO_CR_OSCE) && FSL_FEATURE_RTC_HAS_NO_CR_OSCE)
-	/* Enable 32kHz oscillator and wait for 1ms to settle */
-	RTC_SetClockSource(config->base);
-	k_busy_wait(USEC_PER_MSEC);
+	bool use_oscillator = DT_INST_ENUM_IDX(0, clock_source) == 0;
+
+	/*
+	 * HAL has no feature describing these SIM mux layouts. Keep the register
+	 * guards: OSC32 presence alone does not identify the input selector.
+	 */
+#if defined(SIM_CHIPCTL_RTC32KCLKSEL_MASK)
+	uint32_t rtc_input = (SIM->CHIPCTL & SIM_CHIPCTL_RTC32KCLKSEL_MASK) >>
+			     SIM_CHIPCTL_RTC32KCLKSEL_SHIFT;
+#elif defined(SIM_CHIPCTL_RTC_CLKSEL_MASK)
+	uint32_t rtc_input = (SIM->CHIPCTL & SIM_CHIPCTL_RTC_CLKSEL_MASK) >>
+			     SIM_CHIPCTL_RTC_CLKSEL_SHIFT;
+#endif
+
+#if defined(SIM_CHIPCTL_RTC32KCLKSEL_MASK) || defined(SIM_CHIPCTL_RTC_CLKSEL_MASK)
+	use_oscillator &= rtc_input == 0;
+#endif
+
+	if (use_oscillator) {
+		int ret;
+
+#if defined(FSL_FEATURE_SOC_OSC32_COUNT) && FSL_FEATURE_SOC_OSC32_COUNT > 0
+		CLOCK_EnableClock(kCLOCK_RtcOsc0);
+#endif
+		RTC_EnableOscillatorClock(config->base, true);
+		ret = mcux_rtc_wait_for_oscillator(dev);
+		if (ret < 0) {
+			return ret;
+		}
+	}
 #endif /* !FSL_FEATURE_RTC_HAS_NO_CR_OSCE */
 
 	config->irq_config_func(dev);
@@ -282,6 +456,10 @@ static DEVICE_API(counter, mcux_rtc_driver_api) = {
 	.set_top_value = mcux_rtc_set_top_value,
 	.get_pending_int = mcux_rtc_get_pending_int,
 	.get_top_value = mcux_rtc_get_top_value,
+#if defined(CONFIG_COUNTER_CALIBRATION)
+	.set_calibration = mcux_rtc_set_calibration,
+	.get_calibration = mcux_rtc_get_calibration,
+#endif /* CONFIG_COUNTER_CALIBRATION */
 };
 
 static struct mcux_rtc_data mcux_rtc_data_0;

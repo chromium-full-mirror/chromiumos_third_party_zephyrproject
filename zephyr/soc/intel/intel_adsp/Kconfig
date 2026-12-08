@@ -9,9 +9,10 @@ config SOC_FAMILY_INTEL_ADSP
 	select CPU_HAS_DCACHE
 	select CPU_HAS_ICACHE
 	select CPU_CACHE_INCOHERENT
-	select CACHE_CAN_SAY_MEM_COHERENCE
+	select CACHE_CAN_SAY_MEM_COHERENCE if CACHE_MANAGEMENT
 	select SOC_HAS_CACHE_FUNCTIONS
 	select IPC_SERVICE if DT_HAS_INTEL_ADSP_HOST_IPC_ENABLED
+	imply XTENSA_ENABLE_BACKTRACE
 
 if SOC_FAMILY_INTEL_ADSP
 
@@ -30,20 +31,25 @@ config INTEL_ADSP_FWREADY_MSG
 	  Send a firmware ready message to the host once the system is up
 	  and running.
 
-config INTEL_ADSP_IPC
-	bool "Driver for the host IPC interrupt delivery"
-	select DEPRECATED
-	help
-	  Deprecated config for IPC. Will be removed in the future.
-
 config INTEL_ADSP_IPC_OLD_INTERFACE
 	bool "Expose old interface for the IPC"
 	depends on IPC_SERVICE_BACKEND_INTEL_ADSP_HOST_IPC
 	default y
-	select INTEL_ADSP_IPC
 	help
 	  Expose the old IPC interface (intel_adsp_ipc_* functions) to
 	  maintain backward compatibility.
+
+config INTEL_ADSP_HIFI_64BIT_MMIO
+	bool "HiFi AE 64-bit load/store MMIO access"
+	depends on XTENSA_EAGER_HIFI_SHARING
+	# Only xt-clang provides the headers to support this option.
+	depends on "$(ZEPHYR_TOOLCHAIN_VARIANT)" = "xt-clang"
+	select XTENSA_SOC_HAS_CUSTOM_SYS_IO
+	help
+	  Alter the functions performing 64-bit MMIO accesses to use the 64-bit
+	  load/store assembly instructions that are part of an ISA extension of the
+	  Xtensa HiFi core family. Without this option, the compiler translates a
+	  64-bit access into two 32-bit operations.
 
 config MEMORY_WIN_0_SIZE
 	int "Size of memory window 0"
@@ -132,7 +138,6 @@ config ADSP_DISABLE_L2CACHE_AT_BOOT
 
 config ADSP_IMR_CONTEXT_SAVE
 	bool "Saves FW context into IMR before core is shut down"
-	default n
 	help
 	  When true, FW will store its entire context into IMR before
 	  entering D3 state. Later this context can be used to FW restore
@@ -168,6 +173,7 @@ config INTEL_ADSP_MEMORY_IS_MIRRORED
 
 config INTEL_ADSP_CACHED_REGION
 	int "Cached RPO mapping"
+	depends on INTEL_ADSP_MEMORY_IS_MIRRORED
 	range 0 7
 	help
 	  This specifies which 512M region (0-7, as defined by the Xtensa
@@ -175,9 +181,20 @@ config INTEL_ADSP_CACHED_REGION
 
 config INTEL_ADSP_UNCACHED_REGION
 	int "Uncached RPO mapping"
+	depends on INTEL_ADSP_MEMORY_IS_MIRRORED
 	range 0 7
 	help
 	  As for INTEL_ADSP_CACHED_REGION, this specifies which 512M
 	  region (0-7) contains the "uncached" mapping.
+
+config SOC_FAMILY_INTEL_ADSP_TRIPLE_FAULT_BREADCRUMB
+	bool "Record triple fault breadcrumbs in HP-SRAM window0"
+	default y
+	help
+	  When a double exception escalates to a triple fault (escaping the
+	  CPU), record the EPC1, double-exception EXCCAUSE, and DEPC into
+	  HP-SRAM window0 via its uncached alias. This is a lightweight
+	  tracing aid that can be enabled in production builds to diagnose
+	  fatal CPU locks and double faults.
 
 endif # SOC_FAMILY_INTEL_ADSP

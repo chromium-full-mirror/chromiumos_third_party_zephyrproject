@@ -45,6 +45,7 @@ struct mcux_flexcomm_config {
 #ifdef CONFIG_I2C_MCUX_FLEXCOMM_BUS_RECOVERY
 	struct gpio_dt_spec scl;
 	struct gpio_dt_spec sda;
+	bool recover_bus_on_init;
 #endif /* CONFIG_I2C_MCUX_FLEXCOMM_BUS_RECOVERY */
 };
 
@@ -74,6 +75,8 @@ struct mcux_flexcomm_data {
 static int mcux_flexcomm_configure(const struct device *dev,
 				   uint32_t dev_config_raw)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct mcux_flexcomm_config *config = dev->config;
 	struct mcux_flexcomm_data *data = dev->data;
 	I2C_Type *base = config->base;
@@ -115,10 +118,10 @@ static int mcux_flexcomm_configure(const struct device *dev,
 	return 0;
 }
 
-static void mcux_flexcomm_master_transfer_callback(I2C_Type *base,
-						   i2c_master_handle_t *handle,
-						   status_t status,
-						   void *userData)
+static void mcux_flexcomm_controller_transfer_callback(I2C_Type *base,
+						       i2c_master_handle_t *handle,
+						       status_t status,
+						       void *userData)
 {
 	struct mcux_flexcomm_data *data = userData;
 
@@ -144,10 +147,35 @@ static uint32_t mcux_flexcomm_convert_flags(int msg_flags)
 	return flags;
 }
 
+static int mcux_flexcomm_status_to_errno(status_t status)
+{
+	switch (status) {
+	case kStatus_Success:
+		return 0;
+	case kStatus_I2C_Addr_Nak:
+		return -ENXIO;
+	case kStatus_I2C_ArbitrationLost:
+		return -EAGAIN;
+	case kStatus_I2C_StartStopError:
+	case kStatus_I2C_BitError:
+		return -EPROTO;
+	case kStatus_I2C_Timeout:
+	case kStatus_I2C_EventTimeout:
+	case kStatus_I2C_SclLowTimeout:
+		return -ETIMEDOUT;
+	case kStatus_I2C_Busy:
+		return -EBUSY;
+	default:
+		return -EIO;
+	}
+}
+
 static int mcux_flexcomm_transfer(const struct device *dev,
 				  struct i2c_msg *msgs,
 				  uint8_t num_msgs, uint16_t addr)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct mcux_flexcomm_config *config = dev->config;
 	struct mcux_flexcomm_data *data = dev->data;
 	I2C_Type *base = config->base;
@@ -191,9 +219,9 @@ static int mcux_flexcomm_transfer(const struct device *dev,
 		/* Return an error if the transfer didn't start successfully
 		 * e.g., if the bus was busy
 		 */
-		if (status != kStatus_Success) {
+		ret = mcux_flexcomm_status_to_errno(status);
+		if (ret != 0) {
 			I2C_MasterTransferAbort(base, &data->handle);
-			ret = -EIO;
 			break;
 		}
 
@@ -203,9 +231,9 @@ static int mcux_flexcomm_transfer(const struct device *dev,
 		/* Return an error if the transfer didn't complete
 		 * successfully. e.g., nak, timeout, lost arbitration
 		 */
-		if (data->callback_status != kStatus_Success) {
+		ret = mcux_flexcomm_status_to_errno(data->callback_status);
+		if (ret != 0) {
 			I2C_MasterTransferAbort(base, &data->handle);
-			ret = -EIO;
 			break;
 		}
 
@@ -244,6 +272,8 @@ static int mcux_flexcomm_bitbang_get_sda(void *io_context)
 
 static int mcux_flexcomm_recover_bus(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct mcux_flexcomm_config *config = dev->config;
 	struct mcux_flexcomm_data *data = dev->data;
 	struct i2c_bitbang bitbang_ctx;
@@ -254,6 +284,7 @@ static int mcux_flexcomm_recover_bus(const struct device *dev)
 	};
 	uint32_t bitrate_cfg;
 	int error = 0;
+	I2C_Type *base = config->base;
 
 	if (!gpio_is_ready_dt(&config->scl)) {
 		LOG_ERR("SCL GPIO device not ready");
@@ -264,6 +295,13 @@ static int mcux_flexcomm_recover_bus(const struct device *dev)
 		LOG_ERR("SDA GPIO device not ready");
 		return -EIO;
 	}
+
+	/* If a glitch on the bus looks like a start condition, the i2c block will be stuck
+	 * waiting forever for a stop. This resets the I2C block to clear this condition before
+	 * the bitbang recovery procedure which should clear any other devices on the bus.
+	 */
+	I2C_MasterEnable(base, false);
+	I2C_MasterEnable(base, true);
 
 	k_sem_take(&data->lock, K_FOREVER);
 
@@ -447,7 +485,7 @@ static void i2c_target_transfer_callback(I2C_Type *base,
 	}
 }
 
-static int mcux_flexcomm_setup_slave_config(const struct device *dev)
+static int mcux_flexcomm_setup_target_config(const struct device *dev)
 {
 	const struct mcux_flexcomm_config *config = dev->config;
 	struct mcux_flexcomm_data *data = dev->data;
@@ -473,6 +511,8 @@ static int mcux_flexcomm_setup_slave_config(const struct device *dev)
 int mcux_flexcomm_target_register(const struct device *dev,
 			     struct i2c_target_config *target_config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct mcux_flexcomm_config *config = dev->config;
 	struct mcux_flexcomm_data *data = dev->data;
 	struct mcux_flexcomm_target_data *target;
@@ -502,7 +542,7 @@ int mcux_flexcomm_target_register(const struct device *dev,
 		return -EINVAL;
 	}
 
-	if (mcux_flexcomm_setup_slave_config(dev) < 0) {
+	if (mcux_flexcomm_setup_target_config(dev) < 0) {
 		return -EINVAL;
 	}
 
@@ -513,6 +553,8 @@ int mcux_flexcomm_target_register(const struct device *dev,
 int mcux_flexcomm_target_unregister(const struct device *dev,
 			       struct i2c_target_config *target_config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct mcux_flexcomm_config *config = dev->config;
 	struct mcux_flexcomm_data *data = dev->data;
 	struct mcux_flexcomm_target_data *target;
@@ -533,8 +575,8 @@ int mcux_flexcomm_target_unregister(const struct device *dev,
 	data->nr_targets_attached--;
 
 	if (data->nr_targets_attached > 0) {
-		/* still slaves attached, reconfigure the I2C peripheral after address removal */
-		if (mcux_flexcomm_setup_slave_config(dev) < 0) {
+		/* still targets attached, reconfigure the I2C peripheral after address removal */
+		if (mcux_flexcomm_setup_target_config(dev) < 0) {
 			return -EINVAL;
 		}
 
@@ -548,6 +590,8 @@ int mcux_flexcomm_target_unregister(const struct device *dev,
 
 static void mcux_flexcomm_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct mcux_flexcomm_config *config = dev->config;
 	struct mcux_flexcomm_data *data = dev->data;
 	I2C_Type *base = config->base;
@@ -568,7 +612,7 @@ static int mcux_flexcomm_init_common(const struct device *dev)
 	struct mcux_flexcomm_data *data = dev->data;
 	I2C_Type *base = config->base;
 	uint32_t clock_freq, bitrate_cfg;
-	i2c_master_config_t master_config;
+	i2c_master_config_t controller_config;
 	int error;
 
 	if (!device_is_ready(config->reset.dev)) {
@@ -586,6 +630,15 @@ static int mcux_flexcomm_init_common(const struct device *dev)
 		return error;
 	}
 
+#ifdef CONFIG_I2C_MCUX_FLEXCOMM_BUS_RECOVERY
+	if (config->recover_bus_on_init) {
+		error = mcux_flexcomm_recover_bus(dev);
+		if (error != 0) {
+			return error;
+		}
+	}
+#endif /* CONFIG_I2C_MCUX_FLEXCOMM_BUS_RECOVERY */
+
 	if (!device_is_ready(config->clock_dev)) {
 		LOG_ERR("clock control device not ready");
 		return -ENODEV;
@@ -597,10 +650,11 @@ static int mcux_flexcomm_init_common(const struct device *dev)
 		return -EINVAL;
 	}
 
-	I2C_MasterGetDefaultConfig(&master_config);
-	I2C_MasterInit(base, &master_config, clock_freq);
+	I2C_MasterGetDefaultConfig(&controller_config);
+	controller_config.enableMaster = false;
+	I2C_MasterInit(base, &controller_config, clock_freq);
 	I2C_MasterTransferCreateHandle(base, &data->handle,
-				       mcux_flexcomm_master_transfer_callback,
+				       mcux_flexcomm_controller_transfer_callback,
 				       data);
 
 	bitrate_cfg = i2c_map_dt_bitrate(config->bitrate);
@@ -617,10 +671,23 @@ static int mcux_flexcomm_init_common(const struct device *dev)
 
 static int i2c_mcux_flexcomm_pm_action(const struct device *dev, enum pm_device_action action)
 {
+	const struct mcux_flexcomm_config *config = dev->config;
+	int error;
+
 	switch (action) {
 	case PM_DEVICE_ACTION_RESUME:
+		error = pinctrl_apply_state(config->pincfg, PINCTRL_STATE_DEFAULT);
+		if (error < 0 && error != -ENOENT) {
+			return error;
+		}
+		I2C_MasterEnable(config->base, true);
 		break;
 	case PM_DEVICE_ACTION_SUSPEND:
+		I2C_MasterEnable(config->base, false);
+		error = pinctrl_apply_state(config->pincfg, PINCTRL_STATE_SLEEP);
+		if (error < 0 && error != -ENOENT) {
+			return error;
+		}
 		break;
 	case PM_DEVICE_ACTION_TURN_OFF:
 		return 0;
@@ -635,6 +702,8 @@ static int i2c_mcux_flexcomm_pm_action(const struct device *dev, enum pm_device_
 
 static int mcux_flexcomm_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct mcux_flexcomm_data *data = dev->data;
 
 	k_sem_init(&data->lock, 1, 1);
@@ -664,24 +733,37 @@ static DEVICE_API(i2c, mcux_flexcomm_driver_api) = {
 #if CONFIG_I2C_MCUX_FLEXCOMM_BUS_RECOVERY
 #define I2C_MCUX_FLEXCOMM_SCL_INIT(n) .scl = GPIO_DT_SPEC_INST_GET_OR(n, scl_gpios, {0}),
 #define I2C_MCUX_FLEXCOMM_SDA_INIT(n) .sda = GPIO_DT_SPEC_INST_GET_OR(n, sda_gpios, {0}),
+#define I2C_MCUX_FLEXCOMM_RECOVER_BUS_ON_INIT(n) \
+	.recover_bus_on_init = DT_INST_PROP(n, recover_bus_on_init),
+#define I2C_MCUX_FLEXCOMM_RECOVER_CHECK(n)					\
+	BUILD_ASSERT(!DT_INST_PROP(n, recover_bus_on_init) ||			\
+		     (DT_INST_NODE_HAS_PROP(n, scl_gpios) &&			\
+		      DT_INST_NODE_HAS_PROP(n, sda_gpios)),			\
+		     "I2C node " DT_NODE_FULL_NAME(DT_DRV_INST(n))		\
+		     " has recover-bus-on-init but is missing scl-gpios or sda-gpios");
 #else
 #define I2C_MCUX_FLEXCOMM_SCL_INIT(n)
 #define I2C_MCUX_FLEXCOMM_SDA_INIT(n)
+#define I2C_MCUX_FLEXCOMM_RECOVER_BUS_ON_INIT(n)
+#define I2C_MCUX_FLEXCOMM_RECOVER_CHECK(n)
 #endif /* CONFIG_I2C_MCUX_FLEXCOMM_BUS_RECOVERY */
 
 #define I2C_MCUX_FLEXCOMM_DEVICE(id)					\
 	PINCTRL_DT_INST_DEFINE(id);					\
+	I2C_MCUX_FLEXCOMM_RECOVER_CHECK(id)				\
 	static void mcux_flexcomm_config_func_##id(const struct device *dev); \
 	static const struct mcux_flexcomm_config mcux_flexcomm_config_##id = {	\
 		.base = (I2C_Type *) DT_INST_REG_ADDR(id),		\
 		.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(id)),	\
-		.clock_subsys =				\
-		(clock_control_subsys_t)DT_INST_CLOCKS_CELL(id, name),\
+		.clock_subsys = (clock_control_subsys_t)COND_CODE_1(	\
+			DT_PHA_HAS_CELL(DT_DRV_INST(id), clocks, name),	\
+			(DT_INST_CLOCKS_CELL(id, name)), (0U)),		\
 		.irq_config_func = mcux_flexcomm_config_func_##id,	\
 		.bitrate = DT_INST_PROP(id, clock_frequency),		\
 		.pincfg = PINCTRL_DT_INST_DEV_CONFIG_GET(id),		\
 		I2C_MCUX_FLEXCOMM_SCL_INIT(id)				\
 		I2C_MCUX_FLEXCOMM_SDA_INIT(id)				\
+		I2C_MCUX_FLEXCOMM_RECOVER_BUS_ON_INIT(id)		\
 		.reset = RESET_DT_SPEC_INST_GET(id),			\
 	};								\
 	static struct mcux_flexcomm_data mcux_flexcomm_data_##id;	\

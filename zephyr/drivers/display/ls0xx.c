@@ -42,6 +42,7 @@ LOG_MODULE_REGISTER(ls0xx, CONFIG_DISPLAY_LOG_LEVEL);
 #define LS0XX_BIT_WRITECMD    0x01
 #define LS0XX_BIT_VCOM        0x02
 #define LS0XX_BIT_CLEAR       0x04
+#define LS0XX_VCOM_PRIO       CONFIG_LS0XX_VCOM_THREAD_PRIO
 
 /* These timings are based on:
  * - A view that 1 frame dropped at 10fps is more than any reasonable wait.
@@ -148,14 +149,14 @@ static void ls0xx_vcom_toggle(void *a, void *b, void *c)
 		}
 		/* Sleep before giving semaphore based on errors in testing */
 		k_sleep(K_TICKS(LS0XX_BUS_RETURN_DELAY_TICKS));
-	    k_sem_give(&ls0xx_bus_sem);
 		spi_release_dt(&config->bus);
+		k_sem_give(&ls0xx_bus_sem);
 		k_msleep(config->serial_vcom_int);
 #endif /* DT_INST_NODE_HAS_PROP(0, extcomin_gpios) */
 	}
 }
 
-K_THREAD_STACK_DEFINE(vcom_toggle_stack, 512);
+K_KERNEL_STACK_DEFINE(vcom_toggle_stack, 512);
 struct k_thread vcom_toggle_thread;
 #endif /* USE_VCOM_THREAD */
 
@@ -172,8 +173,8 @@ static int ls0xx_clear(const struct device *dev)
 		err = -EBUSY;
 	}
 	k_sleep(K_TICKS(LS0XX_BUS_RETURN_DELAY_TICKS));
-	k_sem_give(&ls0xx_bus_sem);
 	spi_release_dt(&config->bus);
+	k_sem_give(&ls0xx_bus_sem);
 
 	return err;
 }
@@ -229,8 +230,8 @@ static int ls0xx_update_display(const struct device *dev,
 		err = -EBUSY;
 	}
 	k_sleep(K_TICKS(LS0XX_BUS_RETURN_DELAY_TICKS));
-	k_sem_give(&ls0xx_bus_sem);
 	spi_release_dt(&config->bus);
+	k_sem_give(&ls0xx_bus_sem);
 
 	return err;
 }
@@ -272,19 +273,23 @@ static int ls0xx_write(const struct device *dev, const uint16_t x,
 	return ls0xx_update_display(dev, y + 1, desc->height, buf);
 }
 
+static const pixel_format_t ls0xx_supported_pixel_formats[] = {
+	PIXEL_FORMAT_MONO01,
+	0,
+};
+
 static void ls0xx_get_capabilities(const struct device *dev,
 				   struct display_capabilities *caps)
 {
-	memset(caps, 0, sizeof(struct display_capabilities));
 	caps->x_resolution = LS0XX_PANEL_WIDTH;
 	caps->y_resolution = LS0XX_PANEL_HEIGHT;
-	caps->supported_pixel_formats = PIXEL_FORMAT_MONO01;
+	caps->supported_pixel_formats = ls0xx_supported_pixel_formats;
 	caps->current_pixel_format = PIXEL_FORMAT_MONO01;
 	caps->screen_info = SCREEN_INFO_X_ALIGNMENT_WIDTH;
 }
 
 static int ls0xx_set_pixel_format(const struct device *dev,
-				  const enum display_pixel_format pf)
+				  const pixel_format_t pf)
 {
 	if (pf == PIXEL_FORMAT_MONO01) {
 		return 0;
@@ -328,8 +333,8 @@ static int ls0xx_init(const struct device *dev)
 #ifdef USE_VCOM_THREAD
 	/* Start thread for toggling VCOM */
 	k_tid_t vcom_toggle_tid = k_thread_create(
-		&vcom_toggle_thread, vcom_toggle_stack, K_THREAD_STACK_SIZEOF(vcom_toggle_stack),
-		ls0xx_vcom_toggle, (void *)dev, NULL, NULL, 3, 0, K_NO_WAIT);
+		&vcom_toggle_thread, vcom_toggle_stack, K_KERNEL_STACK_SIZEOF(vcom_toggle_stack),
+		ls0xx_vcom_toggle, (void *)dev, NULL, NULL, LS0XX_VCOM_PRIO, 0, K_NO_WAIT);
 	k_thread_name_set(vcom_toggle_tid, "ls0xx_vcom");
 #endif /* USE_VCOM_THREAD */
 
@@ -341,7 +346,7 @@ static struct ls0xx_data ls0xx_dev_data;
 
 static const struct ls0xx_config ls0xx_config = {
 	.bus = SPI_DT_SPEC_INST_GET(
-		0, SPI_OP_MODE_MASTER | SPI_WORD_SET(8) |
+		0, SPI_OP_MODE_CONTROLLER | SPI_WORD_SET(8) |
 		SPI_TRANSFER_LSB | SPI_CS_ACTIVE_HIGH |
 		SPI_HOLD_ON_CS | SPI_LOCK_ON),
 #if DT_INST_NODE_HAS_PROP(0, disp_en_gpios)

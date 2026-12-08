@@ -26,18 +26,14 @@
 #endif
 #define RAMABLE_REGION RAM
 
-/* Region of the irq vectors and boot-vector SP/PC */
-#if defined(CONFIG_ROMSTART_RELOCATION_ROM)
+/* Region of the exception vector */
+#if defined(CONFIG_ROMSTART_DEPRECATED_SET) && defined(CONFIG_ROMSTART_RELOCATION_ROM)
  #define ROMSTART_ADDR CONFIG_ROMSTART_REGION_ADDRESS
  #define ROMSTART_SIZE (CONFIG_ROMSTART_REGION_SIZE * 1K)
+#elif DT_CHOSEN_ROMSTART_EXISTS && defined(CONFIG_ROMSTART_RELOCATION_ROM)
+ #define ROMSTART_REGION DT_ROMSTART_REGION
 #else
  #define ROMSTART_REGION ROMABLE_REGION
-#endif
-
-#if !defined(CONFIG_XIP) && (CONFIG_FLASH_SIZE == 0)
-  #define ROM_ADDR RAM_ADDR
-#else
-  #define ROM_ADDR (CONFIG_FLASH_BASE_ADDRESS + CONFIG_FLASH_LOAD_OFFSET)
 #endif
 
 #if defined(CONFIG_ROM_END_OFFSET)
@@ -46,15 +42,34 @@
 #define ROM_END_OFFSET 0
 #endif
 
+#if defined(CONFIG_FLASH_USES_MAPPED_PARTITION)
+#if defined(CONFIG_XIP)
+#define ROM_ADDR (DT_REG_ADDR(DT_CHOSEN(zephyr_code_partition)))
+#else
+#define ROM_ADDR RAM_ADDR
+#endif
+#define ROM_SIZE (DT_REG_SIZE(DT_CHOSEN(zephyr_code_partition)) - ROM_END_OFFSET)
+#else
+#if !defined(CONFIG_XIP) && (CONFIG_FLASH_SIZE == 0)
+#define ROM_ADDR RAM_ADDR
+#else
+#define ROM_ADDR (CONFIG_FLASH_BASE_ADDRESS + CONFIG_FLASH_LOAD_OFFSET)
+#endif
+
 #if CONFIG_FLASH_LOAD_SIZE > 0
   #define ROM_SIZE (CONFIG_FLASH_LOAD_SIZE - ROM_END_OFFSET)
 #else
   #define ROM_SIZE (CONFIG_FLASH_SIZE*1K - CONFIG_FLASH_LOAD_OFFSET - ROM_END_OFFSET)
 #endif
+#endif /* defined(CONFIG_FLASH_USES_MAPPED_PARTITION) */
 
-#define RAM_SIZE (CONFIG_SRAM_SIZE * 1K)
-#define RAM_ADDR CONFIG_SRAM_BASE_ADDRESS
+#define RAM_ADDR DT_CHOSEN_SRAM_ADDR
+#define RAM_SIZE DT_CHOSEN_SRAM_SIZE
 
+
+#if defined(CONFIG_CUSTOM_SECTION_ALIGN)
+_region_min_align = CONFIG_CUSTOM_SECTION_MIN_ALIGN_SIZE;
+#else
 /* Set alignment to CONFIG_ARM_MPU_REGION_MIN_ALIGN_AND_SIZE
  * to make linker section alignment comply with MPU granularity.
  */
@@ -66,8 +81,9 @@ _region_min_align = CONFIG_MMU_PAGE_SIZE;
 /* If building without MPU/MMU support, use default 4-byte alignment. */
 _region_min_align = 4;
 #endif
+#endif
 
-#if defined(CONFIG_MPU_REQUIRES_POWER_OF_TWO_ALIGNMENT)
+#if defined(CONFIG_MPU_REQUIRES_POWER_OF_TWO_ALIGNMENT) && !defined(CONFIG_CUSTOM_SECTION_ALIGN)
   #define MPU_ALIGN(region_size) \
     . = ALIGN(_region_min_align); \
     . = ALIGN(1 << LOG2CEIL(region_size))
@@ -82,7 +98,7 @@ _region_min_align = 4;
 
 MEMORY
 {
-#if defined(CONFIG_ROMSTART_RELOCATION_ROM)
+#if defined(CONFIG_ROMSTART_DEPRECATED_SET) && defined(CONFIG_ROMSTART_RELOCATION_ROM)
     ROMSTART_REGION (rx) : ORIGIN = ROMSTART_ADDR, LENGTH = ROMSTART_SIZE
 #endif
     FLASH    (rx) : ORIGIN = ROM_ADDR, LENGTH = ROM_SIZE
@@ -123,6 +139,14 @@ SECTIONS
 
     SECTION_PROLOGUE(rom_start,,)
     {
+#if !defined(CONFIG_XIP) && !defined(CONFIG_ROMSTART_RELOCATION_ROM)
+        /* Start of boot-mapped kernel image. Placed before rom_start contents
+         * so that the vector table page is included in the mapped + pinned range
+         * tracked by z_mem_manage_init(), preventing it from being added to
+         * the free page list.
+         */
+        z_mapped_start = .;
+#endif
 
 /* Located in generated directory. This file is populated by calling
  * zephyr_linker_sources(ROM_START ...). This typically contains the vector
@@ -142,7 +166,10 @@ SECTIONS
     {
         . = ALIGN(_region_min_align);
         __text_region_start = .;
-#ifndef CONFIG_XIP
+#if !defined(CONFIG_XIP) && defined(CONFIG_ROMSTART_RELOCATION_ROM)
+        /* rom_start is in a separate memory region; the vector table is not
+         * in SRAM, so z_mapped_start can begin at .text.
+         */
         z_mapped_start = .;
 #endif
 
@@ -171,7 +198,7 @@ SECTIONS
         __rodata_region_start = .;
     } GROUP_LINK_IN(ROMABLE_REGION)
 
-#if defined (CONFIG_CPP)
+#if defined (CONFIG_CPP) || defined(CONFIG_ARCH_STACKWALK)
     SECTION_PROLOGUE(.ARM.extab,,)
     {
         /*
@@ -190,7 +217,7 @@ SECTIONS
          * section overlap.
          */
         __exidx_start = .;
-#if defined (__GCC_LINKER_CMD__)
+#if defined (__GCC_LINKER_CMD__) || defined (__LLD_LINKER_CMD__) || defined(__ELD_LINKER_CMD__)
         *(.ARM.exidx* gnu.linkonce.armexidx.*)
 #endif
         __exidx_end = .;
@@ -332,7 +359,7 @@ GROUP_START(OCM)
 		*(.ocm_bss)
 		*(".ocm_bss.*")
 		__ocm_bss_end = .;
-	} GROUP_LINK_IN(LINKER_DT_NODE_REGION_NAME(DT_CHOSEN(zephyr_ocm)))
+	} GROUP_LINK_IN(LINKER_DT_NODE_REGION_NAME_TOKEN(DT_CHOSEN(zephyr_ocm)))
 
 	SECTION_PROLOGUE(_OCM_DATA_SECTION_NAME,,SUBALIGN(4))
 	{
@@ -340,7 +367,7 @@ GROUP_START(OCM)
 		*(.ocm_data)
 		*(".ocm_data.*")
 		__ocm_data_end = .;
-	} GROUP_LINK_IN(LINKER_DT_NODE_REGION_NAME(DT_CHOSEN(zephyr_ocm)))
+	} GROUP_LINK_IN(LINKER_DT_NODE_REGION_NAME_TOKEN(DT_CHOSEN(zephyr_ocm)))
 
   __ocm_end = .;
   __ocm_size = __ocm_end - __ocm_start;
@@ -360,6 +387,15 @@ GROUP_END(OCM)
         KEEP(*(.ARM.attributes))
         KEEP(*(.gnu.attributes))
     }
+
+/* Output section descriptions are needed for these sections to suppress
+ * warnings when "--orphan-handling=warn" is set for lld.
+ */
+#if defined(CONFIG_LLVM_USE_LLD) || defined(__LLD_LINKER_CMD__)
+    SECTION_PROLOGUE(.symtab, 0,) { *(.symtab) }
+    SECTION_PROLOGUE(.strtab, 0,) { *(.strtab) }
+    SECTION_PROLOGUE(.shstrtab, 0,) { *(.shstrtab) }
+#endif
 
     /* Sections generated from 'zephyr,memory-region' nodes */
     LINKER_DT_SECTIONS()
@@ -384,6 +420,11 @@ GROUP_END(OCM)
          */
         . = ALIGN(4);
         __bss_start = .;
+
+/* Located in generated directory. This file is populated by the
+ * zephyr_linker_sources() Cmake function.
+ */
+#include <snippets-bss.ld>
 
         *(.bss)
         *(".bss.*")

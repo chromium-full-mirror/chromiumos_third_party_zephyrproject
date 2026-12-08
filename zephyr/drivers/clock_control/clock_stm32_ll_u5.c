@@ -21,17 +21,10 @@
 #include <stm32_backup_domain.h>
 
 /* Macros to fill up prescaler values */
-#define z_ahb_prescaler(v) LL_RCC_SYSCLK_DIV_ ## v
-#define ahb_prescaler(v) z_ahb_prescaler(v)
-
-#define z_apb1_prescaler(v) LL_RCC_APB1_DIV_ ## v
-#define apb1_prescaler(v) z_apb1_prescaler(v)
-
-#define z_apb2_prescaler(v) LL_RCC_APB2_DIV_ ## v
-#define apb2_prescaler(v) z_apb2_prescaler(v)
-
-#define z_apb3_prescaler(v) LL_RCC_APB3_DIV_ ## v
-#define apb3_prescaler(v) z_apb3_prescaler(v)
+#define ahb_prescaler(v) CONCAT(LL_RCC_SYSCLK_DIV_, v)
+#define apb1_prescaler(v) CONCAT(LL_RCC_APB1_DIV_, v)
+#define apb2_prescaler(v) CONCAT(LL_RCC_APB2_DIV_, v)
+#define apb3_prescaler(v) CONCAT(LL_RCC_APB3_DIV_, v)
 
 #define PLL1_ID		1
 #define PLL2_ID		2
@@ -156,6 +149,7 @@ int enabled_clock(uint32_t src_clk)
 	    ((src_clk == STM32_SRC_LSI) && IS_ENABLED(STM32_LSI_ENABLED)) ||
 	    ((src_clk == STM32_SRC_MSIS) && IS_ENABLED(STM32_MSIS_ENABLED)) ||
 	    ((src_clk == STM32_SRC_MSIK) && IS_ENABLED(STM32_MSIK_ENABLED)) ||
+	    ((src_clk == STM32_SRC_SHSI) && IS_ENABLED(STM32_SHSI_ENABLED)) ||
 	    ((src_clk == STM32_SRC_PLL1_P) && IS_ENABLED(STM32_PLL_P_ENABLED)) ||
 	    ((src_clk == STM32_SRC_PLL1_Q) && IS_ENABLED(STM32_PLL_Q_ENABLED)) ||
 	    ((src_clk == STM32_SRC_PLL1_R) && IS_ENABLED(STM32_PLL_R_ENABLED)) ||
@@ -172,23 +166,24 @@ int enabled_clock(uint32_t src_clk)
 	return -ENOTSUP;
 }
 
+static int stm32_clock_control_configure(const struct device *dev,
+					 clock_control_subsys_t sub_system, void *data);
+
 static int stm32_clock_control_on(const struct device *dev, clock_control_subsys_t sub_system)
 {
 	struct stm32_pclken *pclken = (struct stm32_pclken *)(sub_system);
 	volatile int temp;
 
-	ARG_UNUSED(dev);
-
 	if (!IN_RANGE(pclken->bus, STM32_PERIPH_BUS_MIN, STM32_PERIPH_BUS_MAX)) {
-		/* Attempt to toggle a wrong periph clock bit */
-		return -ENOTSUP;
+		/* Source selection entry: apply it instead of toggling a gate */
+		return stm32_clock_control_configure(dev, sub_system, NULL);
 	}
 
 	sys_set_bits(DT_REG_ADDR(DT_NODELABEL(rcc)) + pclken->bus,
 		     pclken->enr);
 	/* Delay after enabling the clock, to allow it to become active */
 	temp = sys_read32(DT_REG_ADDR(DT_NODELABEL(rcc)) + pclken->bus);
-	UNUSED(temp);
+	(void)temp;
 
 	return 0;
 }
@@ -215,6 +210,9 @@ static int stm32_clock_control_configure(const struct device *dev,
 					 void *data)
 {
 	struct stm32_pclken *pclken = (struct stm32_pclken *)(sub_system);
+	uint32_t enr = pclken->enr;
+	uint32_t reg = STM32_DT_CLKSEL_REG_GET(enr);
+	uint32_t shift = STM32_DT_CLKSEL_SHIFT_GET(enr);
 	int err;
 
 	ARG_UNUSED(dev);
@@ -231,12 +229,9 @@ static int stm32_clock_control_configure(const struct device *dev,
 		return 0;
 	}
 
-	sys_clear_bits(DT_REG_ADDR(DT_NODELABEL(rcc)) + STM32_DT_CLKSEL_REG_GET(pclken->enr),
-		       STM32_DT_CLKSEL_MASK_GET(pclken->enr) <<
-			STM32_DT_CLKSEL_SHIFT_GET(pclken->enr));
-	sys_set_bits(DT_REG_ADDR(DT_NODELABEL(rcc)) + STM32_DT_CLKSEL_REG_GET(pclken->enr),
-		     STM32_DT_CLKSEL_VAL_GET(pclken->enr) <<
-			STM32_DT_CLKSEL_SHIFT_GET(pclken->enr));
+	stm32_reg_modify_bits((uint32_t *)(DT_REG_ADDR(DT_NODELABEL(rcc)) + reg),
+			      STM32_DT_CLKSEL_MASK_GET(enr) << shift,
+			      STM32_DT_CLKSEL_VAL_GET(enr) << shift);
 
 	return 0;
 }
@@ -320,6 +315,11 @@ static int stm32_clock_control_get_subsys_rate(const struct device *dev,
 		*rate = STM32_HSI48_FREQ;
 		break;
 #endif /* STM32_HSI48_ENABLED */
+#if defined(STM32_SHSI_ENABLED)
+	case STM32_SRC_SHSI:
+		*rate = STM32_SHSI_FREQ;
+		break;
+#endif /* STM32_SHSI_ENABLED */
 #if defined(STM32_PLL_ENABLED)
 	case STM32_SRC_PLL1_P:
 		*rate = get_pllout_frequency(get_pllsrc_frequency(PLL1_ID),
@@ -496,9 +496,7 @@ static void set_regu_voltage(uint32_t hclk_freq, uint32_t wanted_scale)
  * Enable the Booster mode before enabling then PLL for sysclock above 55MHz
  * The goal of this function is to set the epod prescaler, so that epod clock freq
  * is between 4MHz and 16MHz.
- * Up to now only MSI as PLL1 source clock can be > 16MHz, requiring a epod prescaler > 1
- * For HSI16, epod prescaler is default (div1, not divided).
- * Once HSE is > 16MHz, the epod prescaler would also be also required.
+ * The booster is needed whatever the PLL1 source clock.
  */
 static void set_epod_booster(void)
 {
@@ -511,13 +509,12 @@ static void set_epod_booster(void)
 
 	if (MHZ(55) <= CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC) {
 		/*
-		 * Set EPOD clock prescaler based on PLL1 input freq
-		 * (MSI/PLLM  or HSE/PLLM when HSE is > 16MHz
+		 * Set EPOD clock prescaler based on PLL1 source freq
+		 * (MSIS, HSI16 or HSE), taken before PLLM
 		 * Booster clock frequency should be between 4 and 16MHz
 		 * This is done in following steps:
-		 * Read MSI Frequency or HSE oscillaor freq
-		 * Divide PLL1 input freq (MSI/PLL or HSE/PLLM)
-		 * by the targeted freq (8MHz).
+		 * Read MSIS, HSI16 or HSE oscillator freq
+		 * Divide it by the targeted freq (8MHz).
 		 * Make sure value is not higher than 16
 		 * Shift in the register space (/2)
 		 */
@@ -526,13 +523,13 @@ static void set_epod_booster(void)
 		if (IS_ENABLED(STM32_PLL_SRC_MSIS)) {
 			tmp = __LL_RCC_CALC_MSIS_FREQ(LL_RCC_MSIRANGESEL_RUN,
 			 STM32_MSIS_RANGE << RCC_ICSCR1_MSISRANGE_Pos);
-		} else if (IS_ENABLED(STM32_PLL_SRC_HSE) && (MHZ(16) < STM32_HSE_FREQ)) {
+		} else if (IS_ENABLED(STM32_PLL_SRC_HSE)) {
 			tmp = STM32_HSE_FREQ;
 		} else {
-			return;
+			tmp = STM32_HSI_FREQ;
 		}
 
-		tmp = MIN(tmp / STM32_PLL_M_DIVISOR / 8000000, 16);
+		tmp = MIN(tmp / MHZ(8), 16);
 		tmp = tmp / 2;
 
 		/* Configure the epod clock frequency between 4 and 16 MHz */
@@ -759,6 +756,27 @@ static int set_up_plls(void)
 	return 0;
 }
 
+/*
+ * MSIS and MSIK in PLL mode depends on LSE at 32768Hz (mandatory if present)
+ * If both MSIS and MSIK are in PLL mode, they must use the same MSIRC source,
+ * that is both in one of ranges [0 3] ([12MHz 48MHz]), [4 7] ([1MHz 4MHz]),
+ * [8 11] ([0.768MHz 3.072Mz]) and [12 15] ([100kHz 400kHz]).
+ *
+ * Note: STM32_LSE_FREQ is 0 when LSE clock is disable.
+ * Use two asserts for more precise error messages.
+ */
+#define MSI_PLL_SOURCE_CLOCK_IS_VALID	(STM32_LSE_FREQ == 32768)
+
+BUILD_ASSERT(MSI_PLL_SOURCE_CLOCK_IS_VALID || !STM32_MSIS_PLL_MODE,
+	     "MSIS Hardware auto calibration needs LSE clock activation");
+
+BUILD_ASSERT(MSI_PLL_SOURCE_CLOCK_IS_VALID || !STM32_MSIK_PLL_MODE,
+	     "MSIK Hardware auto calibration needs LSE clock activation");
+
+BUILD_ASSERT(!(STM32_MSIS_PLL_MODE && STM32_MSIK_PLL_MODE) ||
+	     ((STM32_MSIS_RANGE / 4) == (STM32_MSIK_RANGE / 4)),
+	     "Inconsistent MSIRC source for MSIS and MSIK PLL mode");
+
 static void set_up_fixed_clock_sources(void)
 {
 
@@ -824,8 +842,6 @@ static void set_up_fixed_clock_sources(void)
 		LL_RCC_MSIS_SetRange(STM32_MSIS_RANGE << RCC_ICSCR1_MSISRANGE_Pos);
 
 		if (IS_ENABLED(STM32_MSIS_PLL_MODE)) {
-			__ASSERT(STM32_LSE_ENABLED,
-				"MSIS Hardware auto calibration needs LSE clock activation");
 			/* Enable MSI hardware auto calibration */
 			LL_RCC_SetMSIPLLMode(LL_RCC_PLLMODE_MSIS);
 			LL_RCC_MSI_EnablePLLMode();
@@ -846,16 +862,9 @@ static void set_up_fixed_clock_sources(void)
 		LL_RCC_MSIK_SetRange(STM32_MSIK_RANGE << RCC_ICSCR1_MSIKRANGE_Pos);
 
 		if (IS_ENABLED(STM32_MSIK_PLL_MODE)) {
-			__ASSERT(STM32_LSE_ENABLED,
-				"MSIK Hardware auto calibration needs LSE clock activation");
 			/* Enable MSI hardware auto calibration */
 			LL_RCC_SetMSIPLLMode(LL_RCC_PLLMODE_MSIK);
 			LL_RCC_MSI_EnablePLLMode();
-		}
-
-		if (IS_ENABLED(STM32_MSIS_ENABLED)) {
-			__ASSERT((STM32_MSIK_PLL_MODE == STM32_MSIS_PLL_MODE),
-				"Please check MSIS/MSIK config consistency");
 		}
 
 		/* Enable MSIK */
@@ -887,6 +896,12 @@ static void set_up_fixed_clock_sources(void)
 		while (LL_RCC_HSI48_IsReady() != 1) {
 		}
 	}
+
+	if (IS_ENABLED(STM32_SHSI_ENABLED)) {
+		LL_RCC_SHSI_Enable();
+		while (LL_RCC_SHSI_IsReady() != 1) {
+		}
+	}
 }
 
 int stm32_clock_control_init(const struct device *dev)
@@ -914,6 +929,7 @@ int stm32_clock_control_init(const struct device *dev)
 	/* Set up PLLs */
 	r = set_up_plls();
 	if (r < 0) {
+		__ASSERT(0, "PLL setup failed");
 		return r;
 	}
 
@@ -944,6 +960,7 @@ int stm32_clock_control_init(const struct device *dev)
 		while (LL_RCC_GetSysClkSource() != LL_RCC_SYS_CLKSOURCE_STATUS_HSI) {
 		}
 	} else {
+		__ASSERT(0, "Invalid SYSCLK source selected");
 		return -ENOTSUP;
 	}
 

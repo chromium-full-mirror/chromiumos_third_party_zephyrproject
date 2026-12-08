@@ -137,14 +137,13 @@ static void simplelink_scan_work_handler(struct k_work *work)
 	}
 }
 
-static int simplelink_mgmt_scan(const struct device *dev,
-				struct wifi_scan_params *params,
+static int simplelink_mgmt_scan(const struct device *dev __unused,
+				struct net_if *iface __unused,
+				struct wifi_scan_params *params __unused,
 				scan_result_cb_t cb)
 {
 	int err;
 	int status;
-
-	ARG_UNUSED(params);
 
 	/* Cancel any previous scan processing in progress: */
 	k_work_cancel_delayable(&simplelink_data.work);
@@ -173,7 +172,8 @@ static int simplelink_mgmt_scan(const struct device *dev,
 	return status;
 }
 
-static int simplelink_mgmt_connect(const struct device *dev,
+static int simplelink_mgmt_connect(const struct device *dev __unused,
+				   struct net_if *iface __unused,
 				   struct wifi_connect_req_params *params)
 {
 	int ret;
@@ -183,7 +183,8 @@ static int simplelink_mgmt_connect(const struct device *dev,
 	return ret ? -EIO : ret;
 }
 
-static int simplelink_mgmt_disconnect(const struct device *dev)
+static int simplelink_mgmt_disconnect(const struct device *dev __unused,
+				      struct net_if *iface __unused)
 {
 	int ret;
 
@@ -229,7 +230,7 @@ static void simplelink_iface_init(struct net_if *iface)
 		SIMPLELINK_IPV6 : 0;
 
 	/* Direct socket offload used instead of net offload: */
-	iface->if_dev->offload = &simplelink_offload;
+	net_if_offload_set(iface, &simplelink_offload);
 
 	/* Initialize and configure NWP to defaults: */
 	ret = z_simplelink_init(simplelink_wifi_cb);
@@ -279,7 +280,7 @@ static const struct wifi_mgmt_ops simplelink_mgmt = {
 	.disconnect	= simplelink_mgmt_disconnect,
 };
 
-static const struct net_wifi_mgmt_offload simplelink_api = {
+static DEVICE_API(wifi_offload, simplelink_api) = {
 	.wifi_iface.iface_api.init = simplelink_iface_init,
 	.wifi_iface.get_type = simplelink_get_type,
 	.wifi_mgmt_api = &simplelink_mgmt,

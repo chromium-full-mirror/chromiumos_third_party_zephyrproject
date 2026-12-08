@@ -1,7 +1,7 @@
 /*
  * Audio Video Distribution Protocol
  *
- * Copyright 2024 - 2025 NXP
+ * Copyright 2024-2025 NXP
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -13,7 +13,6 @@
 #include <errno.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/byteorder.h>
-#include <zephyr/sys/check.h>
 #include <zephyr/sys/util.h>
 
 #include <zephyr/bluetooth/hci.h>
@@ -21,8 +20,8 @@
 #include <zephyr/bluetooth/l2cap.h>
 #include <zephyr/bluetooth/classic/avdtp.h>
 
-#include "host/hci_core.h"
-#include "host/conn_internal.h"
+#include <host/hci_core.h>
+#include <host/conn_internal.h>
 #include "l2cap_br_internal.h"
 #include "avdtp_internal.h"
 
@@ -192,10 +191,17 @@ static bool avdtp_media_chan_valid(struct bt_avdtp_sep *sep)
 	return false;
 }
 
+static void avdtp_endpoint_established(struct bt_avdtp_sep *sep)
+{
+	if (sep->ops != NULL && sep->ops->connected != NULL) {
+		sep->ops->connected(sep);
+	}
+}
+
 static void avdtp_endpoint_released(struct bt_avdtp_sep *sep)
 {
-	if (sep->endpoint_released != NULL) {
-		sep->endpoint_released(sep);
+	if (sep->ops != NULL && sep->ops->disconnected != NULL) {
+		sep->ops->disconnected(sep);
 	}
 }
 
@@ -279,6 +285,8 @@ void bt_avdtp_media_l2cap_connected(struct bt_l2cap_chan *chan)
 			req->func(req, NULL);
 		}
 	}
+
+	avdtp_endpoint_established(sep);
 }
 
 void bt_avdtp_media_l2cap_disconnected(struct bt_l2cap_chan *chan)
@@ -292,7 +300,7 @@ void bt_avdtp_media_l2cap_disconnected(struct bt_l2cap_chan *chan)
 	}
 
 	LOG_DBG("chan %p", chan);
-	chan->conn = NULL;
+
 	avdtp_cancel_media_disconnect_work(sep);
 
 	avdtp_sep_lock(sep);
@@ -324,8 +332,8 @@ int bt_avdtp_media_l2cap_recv(struct bt_l2cap_chan *chan, struct net_buf *buf)
 	/* media data is received */
 	struct bt_avdtp_sep *sep = CONTAINER_OF(chan, struct bt_avdtp_sep, chan.chan);
 
-	if (sep->media_data_cb != NULL) {
-		sep->media_data_cb(sep, buf);
+	if (sep->ops != NULL && sep->ops->media_data_cb != NULL) {
+		sep->ops->media_data_cb(sep, buf);
 	}
 	return 0;
 }
@@ -346,19 +354,22 @@ static int avdtp_media_connect(struct bt_avdtp *session, struct bt_avdtp_sep *se
 	sep->chan.rx.mtu = BT_L2CAP_RX_MTU;
 	sep->chan.chan.ops = &stream_chan_ops;
 	sep->chan.required_sec_level = BT_SECURITY_L2;
+	/* Media a sink can no longer play may be discarded */
+	sep->chan.flushable = (sep->sep_info.tsep == BT_AVDTP_SOURCE);
 
 	return bt_l2cap_chan_connect(session->br_chan.chan.conn, &sep->chan.chan,
 				     BT_L2CAP_PSM_AVDTP);
 }
 
-static struct net_buf *avdtp_create_pdu(uint8_t msg_type, uint8_t sig_id, uint8_t tid)
+static struct net_buf *avdtp_create_pdu_timeout(uint8_t msg_type, uint8_t sig_id, uint8_t tid,
+						k_timeout_t timeout)
 {
 	struct net_buf *buf;
 	struct bt_avdtp_single_sig_hdr *hdr;
 
 	LOG_DBG("");
 
-	buf = bt_l2cap_create_pdu(&avdtp_pool, 0);
+	buf = bt_l2cap_create_pdu_timeout(&avdtp_pool, 0, timeout);
 	if (!buf) {
 		LOG_ERR("Error: No Buff available");
 		return NULL;
@@ -375,11 +386,27 @@ static struct net_buf *avdtp_create_pdu(uint8_t msg_type, uint8_t sig_id, uint8_
 	return buf;
 }
 
+static struct net_buf *avdtp_create_pdu(uint8_t msg_type, uint8_t sig_id, uint8_t tid)
+{
+	return avdtp_create_pdu_timeout(msg_type, sig_id, tid, K_FOREVER);
+}
+
+static struct net_buf *avdtp_create_rsp(uint8_t msg_type, uint8_t sig_id, uint8_t tid)
+{
+	/* Responses are built in the Bluetooth workqueue context, which is also
+	 * the context that returns the transmitted buffers to the same pool, and
+	 * some of the command handlers do this while holding the endpoint lock.
+	 * Waiting for a buffer here would therefore block the workqueue instead
+	 * of making progress. Let the remote side time out instead.
+	 */
+	return avdtp_create_pdu_timeout(msg_type, sig_id, tid, K_NO_WAIT);
+}
+
 static void avdtp_tx_raise(void)
 {
 	if (!sys_slist_is_empty(&avdtp_tx_list)) {
 		LOG_DBG("kick TX");
-		k_work_submit(&avdtp_tx_work);
+		bt_work_submit(&avdtp_tx_work);
 	}
 }
 
@@ -404,7 +431,7 @@ static void avdtp_tx_rel_buf(struct net_buf *buf, struct net_buf *frag)
 	avdtp_tx_raise();
 }
 
-static void avdtp_tx_signal(struct bt_avdtp *session, struct net_buf *buf)
+static void avdtp_tx_single(struct bt_avdtp *session, struct net_buf *buf)
 {
 	int err;
 
@@ -417,7 +444,7 @@ static void avdtp_tx_signal(struct bt_avdtp *session, struct net_buf *buf)
 	}
 }
 
-static void avdtp_tx_frags(struct bt_avdtp *session, struct net_buf *buf,
+static void avdtp_tx_multi(struct bt_avdtp *session, struct net_buf *buf,
 			   struct avdtp_buf_user_data *user_data)
 {
 	struct net_buf *frag;
@@ -436,6 +463,17 @@ static void avdtp_tx_frags(struct bt_avdtp *session, struct net_buf *buf,
 
 		if (frag == NULL) {
 			LOG_DBG("No Buff available, wait tx cb to trigger this work again");
+			/* Do NOT call `avdtp_tx_raise` here.
+			 * When there is no idle net_buf available while AVDTP TX is still pending,
+			 * the worker cannot proceed. If `avdtp_tx_raise` is invoked here, it will
+			 * immediately reschedule the worker again, causing it to spin and occupy
+			 * the CPU continuously because TX is pending but no idle net_buf exists.
+			 *
+			 * `avdtp_tx_raise` should only be triggered when at least one idle net_buf
+			 * is available. After the previously transmitted avdtp net_buf is released,
+			 * `avdtp_tx_cb` will run, and that callback will safely trigger
+			 * `avdtp_tx_raise` again.
+			 */
 			return;
 		}
 
@@ -506,6 +544,8 @@ static void avdtp_tx_frags(struct bt_avdtp *session, struct net_buf *buf,
 		avdtp_tx_remove(buf);
 		net_buf_unref(buf);
 	}
+
+	avdtp_tx_raise();
 }
 
 static void avdtp_tx_processor(struct k_work *item)
@@ -532,14 +572,12 @@ static void avdtp_tx_processor(struct k_work *item)
 
 	/* The buf can be sent directly */
 	if (user_data->frag_count == 1) {
-		avdtp_tx_signal(session, buf);
+		avdtp_tx_single(session, buf);
 		avdtp_tx_raise();
 		return;
 	}
 
-	avdtp_tx_frags(session, buf, user_data);
-
-	avdtp_tx_raise();
+	avdtp_tx_multi(session, buf, user_data);
 }
 
 static void avdtp_buf_init_user_data(struct bt_avdtp *session, struct net_buf *buf)
@@ -647,7 +685,7 @@ static void avdtp_discover_cmd(struct bt_avdtp *session, struct net_buf *buf, ui
 		err = session->ops->discovery_ind(session, &avdtp_err_code);
 	}
 
-	rsp_buf = avdtp_create_pdu(err ? BT_AVDTP_REJECT : BT_AVDTP_ACCEPT, BT_AVDTP_DISCOVER, tid);
+	rsp_buf = avdtp_create_rsp(err ? BT_AVDTP_REJECT : BT_AVDTP_ACCEPT, BT_AVDTP_DISCOVER, tid);
 	if (!rsp_buf) {
 		return;
 	}
@@ -699,15 +737,14 @@ static void avdtp_discover_rsp(struct bt_avdtp *session, struct net_buf *buf, ui
 
 static struct bt_avdtp_sep *avdtp_get_sep(uint8_t stream_endpoint_id)
 {
-	struct bt_avdtp_sep *sep = NULL;
+	struct bt_avdtp_sep *sep;
 
 	SYS_SLIST_FOR_EACH_CONTAINER(&seps, sep, _node) {
 		if (sep->sep_info.id == stream_endpoint_id) {
-			break;
+			return sep;
 		}
 	}
-
-	return sep;
+	return NULL;
 }
 
 static struct bt_avdtp_sep *avdtp_get_cmd_sep(struct net_buf *buf, uint8_t *error_code,
@@ -752,7 +789,7 @@ static void avdtp_get_caps_cmd_internal(struct bt_avdtp *session, struct net_buf
 	} else if (session->ops->get_capabilities_ind == NULL) {
 		err = -ENOTSUP;
 	} else {
-		rsp_buf = avdtp_create_pdu(BT_AVDTP_ACCEPT, get_all_caps ?
+		rsp_buf = avdtp_create_rsp(BT_AVDTP_ACCEPT, get_all_caps ?
 					   BT_AVDTP_GET_ALL_CAPABILITIES :
 					   BT_AVDTP_GET_CAPABILITIES, tid);
 		if (!rsp_buf) {
@@ -767,7 +804,7 @@ static void avdtp_get_caps_cmd_internal(struct bt_avdtp *session, struct net_buf
 	}
 
 	if (err) {
-		rsp_buf = avdtp_create_pdu(BT_AVDTP_REJECT, get_all_caps ?
+		rsp_buf = avdtp_create_rsp(BT_AVDTP_REJECT, get_all_caps ?
 					   BT_AVDTP_GET_ALL_CAPABILITIES :
 					   BT_AVDTP_GET_CAPABILITIES, tid);
 		if (!rsp_buf) {
@@ -972,7 +1009,7 @@ static void avdtp_process_configuration_cmd(struct bt_avdtp *session, struct net
 		}
 	}
 
-	rsp_buf = avdtp_create_pdu(err ? BT_AVDTP_REJECT : BT_AVDTP_ACCEPT, reconfig ?
+	rsp_buf = avdtp_create_rsp(err ? BT_AVDTP_REJECT : BT_AVDTP_ACCEPT, reconfig ?
 				   BT_AVDTP_RECONFIGURE : BT_AVDTP_SET_CONFIGURATION, tid);
 	if (!rsp_buf) {
 		avdtp_sep_unlock(sep);
@@ -1087,7 +1124,7 @@ static void avdtp_open_cmd(struct bt_avdtp *session, struct net_buf *buf, uint8_
 		}
 	}
 
-	rsp_buf = avdtp_create_pdu(err ? BT_AVDTP_REJECT : BT_AVDTP_ACCEPT, BT_AVDTP_OPEN, tid);
+	rsp_buf = avdtp_create_rsp(err ? BT_AVDTP_REJECT : BT_AVDTP_ACCEPT, BT_AVDTP_OPEN, tid);
 	if (!rsp_buf) {
 		avdtp_sep_unlock(sep);
 		return;
@@ -1183,7 +1220,7 @@ static void avdtp_start_cmd(struct bt_avdtp *session, struct net_buf *buf, uint8
 		}
 	}
 
-	rsp_buf = avdtp_create_pdu(err ? BT_AVDTP_REJECT : BT_AVDTP_ACCEPT, BT_AVDTP_START, tid);
+	rsp_buf = avdtp_create_rsp(err ? BT_AVDTP_REJECT : BT_AVDTP_ACCEPT, BT_AVDTP_START, tid);
 	if (!rsp_buf) {
 		avdtp_sep_unlock(sep);
 		return;
@@ -1270,7 +1307,7 @@ static void avdtp_close_cmd(struct bt_avdtp *session, struct net_buf *buf, uint8
 		}
 	}
 
-	rsp_buf = avdtp_create_pdu(err ? BT_AVDTP_REJECT : BT_AVDTP_ACCEPT, BT_AVDTP_CLOSE, tid);
+	rsp_buf = avdtp_create_rsp(err ? BT_AVDTP_REJECT : BT_AVDTP_ACCEPT, BT_AVDTP_CLOSE, tid);
 	if (!rsp_buf) {
 		avdtp_sep_unlock(sep);
 		return;
@@ -1291,7 +1328,7 @@ static void avdtp_close_cmd(struct bt_avdtp *session, struct net_buf *buf, uint8
 
 	err = avdtp_send_rsp(session, rsp_buf);
 
-	/* From AVDTP spec, endpoint state should be idle after responsing CLOSE.
+	/* From AVDTP spec, endpoint state should be idle after responding CLOSE.
 	 * But before the sep->chan is released, the sep can't be used from stack
 	 * perspective, so waiting the stream chan released.
 	 */
@@ -1384,7 +1421,7 @@ static void avdtp_suspend_cmd(struct bt_avdtp *session, struct net_buf *buf, uin
 		}
 	}
 
-	rsp_buf = avdtp_create_pdu(err ? BT_AVDTP_REJECT : BT_AVDTP_ACCEPT, BT_AVDTP_SUSPEND, tid);
+	rsp_buf = avdtp_create_rsp(err ? BT_AVDTP_REJECT : BT_AVDTP_ACCEPT, BT_AVDTP_SUSPEND, tid);
 	if (!rsp_buf) {
 		avdtp_sep_unlock(sep);
 		return;
@@ -1460,7 +1497,7 @@ static void avdtp_abort_cmd(struct bt_avdtp *session, struct net_buf *buf, uint8
 		err = session->ops->abort_ind(session, sep, &avdtp_err_code);
 	}
 
-	rsp_buf = avdtp_create_pdu(err ? BT_AVDTP_REJECT : BT_AVDTP_ACCEPT, BT_AVDTP_ABORT, tid);
+	rsp_buf = avdtp_create_rsp(err ? BT_AVDTP_REJECT : BT_AVDTP_ACCEPT, BT_AVDTP_ABORT, tid);
 	if (!rsp_buf) {
 		avdtp_sep_unlock(sep);
 		return;
@@ -1568,7 +1605,7 @@ static void avdtp_delay_report_cmd(struct bt_avdtp *session, struct net_buf *buf
 		}
 	}
 
-	rsp_buf = avdtp_create_pdu(err ? BT_AVDTP_REJECT : BT_AVDTP_ACCEPT, BT_AVDTP_DELAYREPORT,
+	rsp_buf = avdtp_create_rsp(err ? BT_AVDTP_REJECT : BT_AVDTP_ACCEPT, BT_AVDTP_DELAYREPORT,
 				   tid);
 	if (rsp_buf == NULL) {
 		return;
@@ -1624,7 +1661,7 @@ static void avdtp_get_configuration_cmd(struct bt_avdtp *session, struct net_buf
 		 */
 		err = -EACCES;
 	} else {
-		rsp_buf = avdtp_create_pdu(BT_AVDTP_ACCEPT, BT_AVDTP_GET_CONFIGURATION, tid);
+		rsp_buf = avdtp_create_rsp(BT_AVDTP_ACCEPT, BT_AVDTP_GET_CONFIGURATION, tid);
 		if (rsp_buf == NULL) {
 			return;
 		}
@@ -1636,7 +1673,7 @@ static void avdtp_get_configuration_cmd(struct bt_avdtp *session, struct net_buf
 	}
 
 	if (err != 0) {
-		rsp_buf = avdtp_create_pdu(BT_AVDTP_REJECT, BT_AVDTP_GET_CONFIGURATION, tid);
+		rsp_buf = avdtp_create_rsp(BT_AVDTP_REJECT, BT_AVDTP_GET_CONFIGURATION, tid);
 		if (rsp_buf == NULL) {
 			return;
 		}
@@ -1728,10 +1765,8 @@ static int avdtp_send_cmd(struct bt_avdtp *session, struct net_buf *buf, struct 
 
 	avdtp_send_common(session, buf);
 
-	/* Initialize and start timeout timer */
-	k_work_init_delayable(&session->timeout_work, avdtp_timeout);
 	/* Start timeout work */
-	k_work_reschedule(&session->timeout_work, AVDTP_TIMEOUT);
+	bt_work_reschedule(&session->timeout_work, AVDTP_TIMEOUT);
 
 	return 0;
 }
@@ -1801,7 +1836,9 @@ void bt_avdtp_l2cap_disconnected(struct bt_l2cap_chan *chan)
 	struct bt_avdtp *session = AVDTP_CHAN(chan);
 
 	LOG_DBG("chan %p session %p", chan, session);
-	session->br_chan.chan.conn = NULL;
+
+	k_work_cancel_delayable(&session->timeout_work);
+
 	/* Clear the Pending req if set*/
 	if (session->req) {
 		struct bt_avdtp_req *req = session->req;
@@ -1814,10 +1851,7 @@ void bt_avdtp_l2cap_disconnected(struct bt_l2cap_chan *chan)
 		}
 	}
 
-	if (session->reasm_buf != NULL) {
-		net_buf_unref(session->reasm_buf);
-		session->reasm_buf = NULL;
-	}
+	net_buf_drop(&session->reasm_buf);
 
 	k_sem_take(&avdtp_sem_lock, K_FOREVER);
 	bt_avdtp_clear_tx(session);
@@ -1863,10 +1897,7 @@ void (*rsp_handler[])(struct bt_avdtp *session, struct net_buf *buf, uint8_t msg
 
 static int avdtp_rel_and_return(struct bt_avdtp *session)
 {
-	if (session->reasm_buf != NULL) {
-		net_buf_unref(session->reasm_buf);
-		session->reasm_buf = NULL;
-	}
+	net_buf_drop(&session->reasm_buf);
 
 	return 0;
 }
@@ -1912,8 +1943,7 @@ static int bt_avdtp_l2cap_frags_recv(struct bt_avdtp *session, struct net_buf *b
 
 		if (session->reasm_buf != NULL) {
 			LOG_ERR("get start packet during reassembly");
-			net_buf_unref(session->reasm_buf);
-			session->reasm_buf = NULL;
+			net_buf_drop(&session->reasm_buf);
 		}
 
 		if ((AVDTP_MSG_GET(start_hdr->hdr) != BT_AVDTP_CMD) &&
@@ -1930,7 +1960,7 @@ static int bt_avdtp_l2cap_frags_recv(struct bt_avdtp *session, struct net_buf *b
 			return avdtp_rel_and_return(session);
 		}
 
-		session->reasm_buf = net_buf_alloc(&avdtp_pool, K_FOREVER);
+		session->reasm_buf = net_buf_alloc(&avdtp_pool, K_NO_WAIT);
 		if (session->reasm_buf == NULL) {
 			LOG_ERR("fail to alloc reasm buf");
 			return 0;
@@ -2025,12 +2055,9 @@ static int avdtp_rel_and_rej(struct bt_avdtp *session, uint8_t sigid, uint8_t ti
 	struct net_buf *rsp_buf;
 	int err;
 
-	if (session->reasm_buf != NULL) {
-		net_buf_unref(session->reasm_buf);
-		session->reasm_buf = NULL;
-	}
+	net_buf_drop(&session->reasm_buf);
 
-	rsp_buf = avdtp_create_pdu(BT_AVDTP_GEN_REJECT, sigid, tid);
+	rsp_buf = avdtp_create_rsp(BT_AVDTP_GEN_REJECT, sigid, tid);
 	if (!rsp_buf) {
 		LOG_ERR("Error: No Buff available");
 		return 0;
@@ -2078,8 +2105,7 @@ int bt_avdtp_l2cap_recv(struct bt_l2cap_chan *chan, struct net_buf *buf)
 		if (session->reasm_buf != NULL) {
 			LOG_DBG("get single packet during reassembly");
 
-			net_buf_unref(session->reasm_buf);
-			session->reasm_buf = NULL;
+			net_buf_drop(&session->reasm_buf);
 		}
 
 		if (buf->len < sizeof(*single_hdr)) {
@@ -2121,6 +2147,8 @@ static const struct bt_l2cap_chan_ops signal_chan_ops = {
 /*A2DP Layer interface */
 int bt_avdtp_connect(struct bt_conn *conn, struct bt_avdtp *session)
 {
+	int err;
+
 	if (!session) {
 		return -EINVAL;
 	}
@@ -2137,18 +2165,50 @@ int bt_avdtp_connect(struct bt_conn *conn, struct bt_avdtp *session)
 		return -ENOMEM;
 	}
 
+	/* The release work submitted when the previous connection was
+	 * disconnected may still be pending. Re-initializing a queued work
+	 * item would corrupt the work queue, so reject the session reuse
+	 * until the release work has completed.
+	 */
+	if (k_work_busy_get(&session->_release_work) != 0) {
+		k_sem_give(&avdtp_sem_lock);
+		return -EBUSY;
+	}
+
+	/* Locking semaphore initialized to 1 (unlocked). It has to be
+	 * initialized before the session is published, since the session
+	 * memory is owned and cleared by the upper layer.
+	 */
+	k_sem_init(&session->sem_lock, 1, 1);
 	session->br_chan.chan.conn = conn;
 	bt_avdtp_clear_tx(session);
 	k_sem_give(&avdtp_sem_lock);
 
-	/* Locking semaphore initialized to 1 (unlocked) */
-	k_sem_init(&session->sem_lock, 1, 1);
 	k_work_init(&session->_release_work, avdtp_release_work);
+	k_work_init_delayable(&session->timeout_work, avdtp_timeout);
 	session->br_chan.rx.mtu = BT_L2CAP_RX_MTU;
 	session->br_chan.chan.ops = &signal_chan_ops;
 	session->br_chan.required_sec_level = BT_SECURITY_L2;
 
-	return bt_l2cap_chan_connect(conn, &session->br_chan.chan, BT_L2CAP_PSM_AVDTP);
+	err = bt_l2cap_chan_connect(conn, &session->br_chan.chan, BT_L2CAP_PSM_AVDTP);
+	if (err != 0) {
+		/* If the L2CAP connection creation failed before the channel
+		 * was added to the connection, no disconnected callback will
+		 * ever run to clear the connection marker set above, which
+		 * would prevent the session from ever being used again. Clear
+		 * the marker so that the session can be reused. If the
+		 * failure happened after the channel was added, the marker
+		 * has already been cleared by bt_l2cap_br_chan_del(), so only
+		 * clear it if it still holds the value set above.
+		 */
+		k_sem_take(&avdtp_sem_lock, K_FOREVER);
+		if (session->br_chan.chan.conn == conn) {
+			session->br_chan.chan.conn = NULL;
+		}
+		k_sem_give(&avdtp_sem_lock);
+	}
+
+	return err;
 }
 
 int bt_avdtp_disconnect(struct bt_avdtp *session)
@@ -2200,12 +2260,27 @@ int bt_avdtp_l2cap_accept(struct bt_conn *conn, struct bt_l2cap_server *server,
 	k_sem_take(&avdtp_sem_lock, K_FOREVER);
 
 	if (session->br_chan.chan.conn == NULL) {
+		/* The release work submitted when the previous connection
+		 * was disconnected may still be pending. Re-initializing a
+		 * queued work item would corrupt the work queue, so reject
+		 * the session reuse until the release work has completed.
+		 */
+		if (k_work_busy_get(&session->_release_work) != 0) {
+			k_sem_give(&avdtp_sem_lock);
+			return -ENOMEM;
+		}
+
+		/* Locking semaphore initialized to 1 (unlocked). It has to be
+		 * initialized before the session is published, since the
+		 * session memory is owned and cleared by the upper layer.
+		 */
+		k_sem_init(&session->sem_lock, 1, 1);
 		session->br_chan.chan.conn = conn;
 		bt_avdtp_clear_tx(session);
 		k_sem_give(&avdtp_sem_lock);
-		/* Locking semaphore initialized to 1 (unlocked) */
-		k_sem_init(&session->sem_lock, 1, 1);
+
 		k_work_init(&session->_release_work, avdtp_release_work);
+		k_work_init_delayable(&session->timeout_work, avdtp_timeout);
 		session->br_chan.chan.ops = &signal_chan_ops;
 		session->br_chan.rx.mtu = BT_L2CAP_RX_MTU;
 		*chan = &session->br_chan.chan;
@@ -2218,6 +2293,8 @@ int bt_avdtp_l2cap_accept(struct bt_conn *conn, struct bt_l2cap_server *server,
 			session->current_sep->chan.chan.ops = &stream_chan_ops;
 			session->current_sep->chan.rx.mtu = BT_L2CAP_RX_MTU;
 			session->current_sep->chan.required_sec_level = BT_SECURITY_L2;
+			session->current_sep->chan.flushable =
+				(session->current_sep->sep_info.tsep == BT_AVDTP_SOURCE);
 			*chan = &session->current_sep->chan.chan;
 			session->current_sep = NULL;
 		} else {
@@ -2231,13 +2308,36 @@ int bt_avdtp_l2cap_accept(struct bt_conn *conn, struct bt_l2cap_server *server,
 /* Application will register its callback */
 int bt_avdtp_register(struct bt_avdtp_event_cb *cb)
 {
+	int err;
+	static struct bt_l2cap_server avdtp_l2cap = {
+		.psm = BT_L2CAP_PSM_AVDTP,
+		.sec_level = BT_SECURITY_L2,
+		.accept = bt_avdtp_l2cap_accept,
+	};
+
 	LOG_DBG("");
 
-	if (event_cb) {
+	if (cb == NULL) {
+		return -EINVAL;
+	}
+
+	if (event_cb == cb) {
 		return -EALREADY;
 	}
 
+	if (event_cb != NULL) {
+		return -EEXIST;
+	}
+
 	event_cb = cb;
+
+	/* Register AVDTP PSM with L2CAP */
+	err = bt_l2cap_br_server_register(&avdtp_l2cap);
+	if ((err < 0) && (err != -EEXIST)) {
+		event_cb = NULL;
+		LOG_ERR("AVDTP L2CAP Registration failed %d", err);
+		return err;
+	}
 
 	return 0;
 }
@@ -2271,33 +2371,16 @@ int bt_avdtp_register_sep(uint8_t media_type, uint8_t sep_type, struct bt_avdtp_
 	/* Locking semaphore initialized to 1 (unlocked) */
 	k_sem_init(&sep->sem_lock, 1, 1);
 	k_work_init_delayable(&sep->_delay_work, avdtp_media_disconnect_work);
-	bt_avdtp_set_state_lock(sep, AVDTP_IDLE);
+	/* The endpoint is not in the `seps` list yet, so it cannot be accessed
+	 * by any other context. Set the state without taking `sep->sem_lock`,
+	 * which would invert the lock order used by the command handlers.
+	 */
+	bt_avdtp_set_state(sep, AVDTP_IDLE);
 
 	sys_slist_append(&seps, &sep->_node);
 	k_sem_give(&avdtp_sem_lock);
 
 	return 0;
-}
-
-/* init function */
-int bt_avdtp_init(void)
-{
-	int err;
-	static struct bt_l2cap_server avdtp_l2cap = {
-		.psm = BT_L2CAP_PSM_AVDTP,
-		.sec_level = BT_SECURITY_L2,
-		.accept = bt_avdtp_l2cap_accept,
-	};
-
-	LOG_DBG("");
-
-	/* Register AVDTP PSM with L2CAP */
-	err = bt_l2cap_br_server_register(&avdtp_l2cap);
-	if (err < 0) {
-		LOG_ERR("AVDTP L2CAP Registration failed %d", err);
-	}
-
-	return err;
 }
 
 /* AVDTP Discover Request */
@@ -2391,33 +2474,18 @@ int bt_avdtp_parse_capability_codec(struct net_buf *buf, uint8_t *codec_type,
 
 	while (buf->len) {
 		data = net_buf_pull_u8(buf);
+
+		if (buf->len < sizeof(length)) {
+			return -EINVAL;
+		}
+
+		length = net_buf_pull_u8(buf);
+		if (buf->len < length) {
+			return -EINVAL;
+		}
+
 		switch (data) {
-		case BT_AVDTP_SERVICE_MEDIA_TRANSPORT:
-		case BT_AVDTP_SERVICE_REPORTING:
-		case BT_AVDTP_SERVICE_MEDIA_RECOVERY:
-		case BT_AVDTP_SERVICE_CONTENT_PROTECTION:
-		case BT_AVDTP_SERVICE_HEADER_COMPRESSION:
-		case BT_AVDTP_SERVICE_MULTIPLEXING:
-			if (buf->len < sizeof(length)) {
-				return -EINVAL;
-			}
-
-			length = net_buf_pull_u8(buf);
-			if (length > 0) {
-				if (buf->len < length) {
-					return -EINVAL;
-				}
-
-				net_buf_pull_mem(buf, length);
-			}
-			break;
-
 		case BT_AVDTP_SERVICE_DELAY_REPORTING:
-			if (buf->len < sizeof(length)) {
-				return -EINVAL;
-			}
-
-			length = net_buf_pull_u8(buf);
 			if (length != 0) {
 				return -EINVAL;
 			}
@@ -2428,33 +2496,33 @@ int bt_avdtp_parse_capability_codec(struct net_buf *buf, uint8_t *codec_type,
 			break;
 
 		case BT_AVDTP_SERVICE_MEDIA_CODEC:
-			if (buf->len < sizeof(length)) {
+			if (length < sizeof(struct bt_avdtp_media_codec_capabilities)) {
 				return -EINVAL;
 			}
 
-			length = net_buf_pull_u8(buf);
-			if (buf->len < length) {
-				return -EINVAL;
-			}
-
-			if (length > 3) {
+			data = net_buf_pull_u8(buf);
+			length--;
+			if ((data & AVDTP_SEP_MEDIA_TYPE_MASK) == BT_AVDTP_AUDIO) {
 				data = net_buf_pull_u8(buf);
-				if (data == BT_AVDTP_AUDIO) {
-					data = net_buf_pull_u8(buf);
-					*codec_type = data;
-					*codec_info_element_len = (length - 2);
-					*codec_info_element =
-						net_buf_pull_mem(buf, (*codec_info_element_len));
-					return 0;
-				}
+				length--;
+				*codec_type = data;
+				*codec_info_element_len = length;
+				*codec_info_element = net_buf_pull_mem(buf, length);
+				break;
 			}
-			break;
-
+			__fallthrough;
+		case BT_AVDTP_SERVICE_MEDIA_TRANSPORT:
+		case BT_AVDTP_SERVICE_REPORTING:
+		case BT_AVDTP_SERVICE_MEDIA_RECOVERY:
+		case BT_AVDTP_SERVICE_CONTENT_PROTECTION:
+		case BT_AVDTP_SERVICE_HEADER_COMPRESSION:
+		case BT_AVDTP_SERVICE_MULTIPLEXING:
 		default:
+			net_buf_pull_mem(buf, length);
 			break;
 		}
 	}
-	return -EINVAL;
+	return (*codec_info_element != NULL) ? 0 : -EINVAL;
 }
 
 static int avdtp_process_configure_command(struct bt_avdtp *session, uint8_t cmd,
@@ -2634,7 +2702,7 @@ int bt_avdtp_delay_report(struct bt_avdtp *session, struct bt_avdtp_delay_report
 {
 	struct net_buf *buf;
 
-	CHECKIF(param == NULL || session == NULL || param->sep == NULL) {
+	if (param == NULL || session == NULL || param->sep == NULL) {
 		LOG_DBG("Error: parameters not valid");
 		return -EINVAL;
 	}

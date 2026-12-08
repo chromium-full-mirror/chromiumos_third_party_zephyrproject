@@ -10,7 +10,7 @@
 #  MCUMGR_TRANSPORT_UDP_
 
 menuconfig MCUMGR_TRANSPORT_UDP
-	bool "UDP mcumgr SMP transport"
+	bool "UDP MCUmgr SMP transport"
 	depends on NET_UDP
 	depends on NET_SOCKETS
 	select NET_CONNECTION_MANAGER
@@ -55,12 +55,13 @@ config MCUMGR_TRANSPORT_UDP_THREAD_PRIO
 
 config MCUMGR_TRANSPORT_UDP_MTU
 	int "UDP SMP MTU"
+	range 1 MCUMGR_TRANSPORT_NETBUF_SIZE
+	default MCUMGR_TRANSPORT_NETBUF_SIZE if MCUMGR_TRANSPORT_NETBUF_SIZE < 1500
 	default 1500
 	help
 	  Maximum size of SMP frames sent and received over UDP, in bytes.
 	  This value must satisfy the following relation:
-	  MCUMGR_TRANSPORT_UDP_MTU <= MCUMGR_TRANSPORT_NETBUF_SIZE + SMP msg overhead - address size
-	  where address size is determined by IPv4/IPv6 selection.
+	  MCUMGR_TRANSPORT_UDP_MTU <= MCUMGR_TRANSPORT_NETBUF_SIZE
 
 config MCUMGR_TRANSPORT_UDP_DTLS
 	bool "DTLS"
@@ -68,6 +69,7 @@ config MCUMGR_TRANSPORT_UDP_DTLS
 	select MBEDTLS_ENABLE_HEAP
 	select NET_SOCKETS_SOCKOPT_TLS
 	select NET_SOCKETS_ENABLE_DTLS
+	select MBEDTLS_SSL_SRV_C if NET_NATIVE
 	select TLS_CREDENTIALS
 	help
 	  Enable DTLS for UDP transport, this means normal non-authenticated connections will not
@@ -83,14 +85,22 @@ config MCUMGR_TRANSPORT_UDP_DTLS_TLS_TAG
 	  The TLS tag which the application must add the certificates to before starting the UDP
 	  transport.
 
+config MCUMGR_TRANSPORT_UDP_DTLS_CLIENT_AUTH
+	bool "Require a client certificate"
+	depends on MCUMGR_TRANSPORT_UDP_DTLS
+	help
+	  Accept only clients that present a certificate signed by the CA certificate the
+	  application adds to the TLS tag, as TLS_CREDENTIAL_CA_CERTIFICATE, before starting the
+	  transport. Without this option any client that completes the DTLS handshake can send
+	  SMP commands.
+
 config MCUMGR_TRANSPORT_UDP_AUTOMATIC_INIT
 	bool "UDP SMP autostart"
 	default y
 	depends on !MCUMGR_TRANSPORT_UDP_DTLS
 	help
-	  Enable starting the UDP SMP transport at boot time without needing
-	  any code in the application to do this, otherwise will need the user
-	  application to manually start and stop the transport using
-	  `smp_udp_open` and `smp_udp_close`.
+	  Enable starting the UDP SMP transport at boot time without needing any code in the
+	  application to do this, otherwise will need the user application to manually start and
+	  stop the transport using `smp_udp_open` and `smp_udp_close`.
 
 endif # MCUMGR_TRANSPORT_UDP

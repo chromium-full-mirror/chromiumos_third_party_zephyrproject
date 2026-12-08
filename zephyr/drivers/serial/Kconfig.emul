@@ -11,7 +11,6 @@ config UART_EMUL
 	select SERIAL_HAS_DRIVER
 	select SERIAL_SUPPORT_INTERRUPT
 	select SERIAL_SUPPORT_ASYNC
-	select RING_BUFFER
 	select EXPERIMENTAL
 	help
 	  Enable the emulated UART driver.
@@ -31,5 +30,12 @@ config UART_EMUL_WORK_Q_STACK_SIZE
 config UART_EMUL_WORK_Q_PRIORITY
 	int "UART emulator work queue thread priority"
 	default 1
+
+config UART_EMUL_LINK
+	bool "Emulated UART driver link"
+	default y
+	depends on DT_HAS_ZEPHYR_UART_EMUL_LINK_ENABLED
+	help
+	  Enable a helper driver to link two emulated UART instances.
 
 endif # UART_EMUL

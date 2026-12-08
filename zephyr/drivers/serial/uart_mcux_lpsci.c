@@ -154,7 +154,7 @@ static int mcux_lpsci_irq_tx_ready(const struct device *dev)
 static void mcux_lpsci_irq_rx_enable(const struct device *dev)
 {
 	const struct mcux_lpsci_config *config = dev->config;
-	uint32_t mask = kLPSCI_RxDataRegFullInterruptEnable;
+	uint32_t mask = kLPSCI_RxDataRegFullInterruptEnable | kLPSCI_RxOverrunInterruptEnable;
 
 	LPSCI_EnableInterrupts(config->base, mask);
 }
@@ -162,7 +162,7 @@ static void mcux_lpsci_irq_rx_enable(const struct device *dev)
 static void mcux_lpsci_irq_rx_disable(const struct device *dev)
 {
 	const struct mcux_lpsci_config *config = dev->config;
-	uint32_t mask = kLPSCI_RxDataRegFullInterruptEnable;
+	uint32_t mask = kLPSCI_RxDataRegFullInterruptEnable | kLPSCI_RxOverrunInterruptEnable;
 
 	LPSCI_DisableInterrupts(config->base, mask);
 }
@@ -210,11 +210,6 @@ static int mcux_lpsci_irq_is_pending(const struct device *dev)
 		|| mcux_lpsci_irq_rx_pending(dev));
 }
 
-static int mcux_lpsci_irq_update(const struct device *dev)
-{
-	return 1;
-}
-
 static void mcux_lpsci_irq_callback_set(const struct device *dev,
 					uart_irq_callback_user_data_t cb,
 					void *cb_data)
@@ -227,10 +222,19 @@ static void mcux_lpsci_irq_callback_set(const struct device *dev,
 
 static void mcux_lpsci_isr(const struct device *dev)
 {
+	const struct mcux_lpsci_config *config = dev->config;
 	struct mcux_lpsci_data *data = dev->data;
+	uint32_t flags = LPSCI_GetStatusFlags(config->base);
 
 	if (data->callback) {
 		data->callback(dev, data->cb_data);
+	}
+
+	/* The receiver stores no data while OR is set. Clear it after the
+	 * callback so that uart_err_check() can still report the overrun.
+	 */
+	if ((flags & kLPSCI_RxOverrunFlag) != 0U) {
+		LPSCI_ClearStatusFlags(config->base, kLPSCI_RxOverrunFlag);
 	}
 }
 #endif /* CONFIG_UART_INTERRUPT_DRIVEN */
@@ -287,7 +291,6 @@ static DEVICE_API(uart, mcux_lpsci_driver_api) = {
 	.irq_err_enable = mcux_lpsci_irq_err_enable,
 	.irq_err_disable = mcux_lpsci_irq_err_disable,
 	.irq_is_pending = mcux_lpsci_irq_is_pending,
-	.irq_update = mcux_lpsci_irq_update,
 	.irq_callback_set = mcux_lpsci_irq_callback_set,
 #endif
 };

@@ -53,6 +53,8 @@ static void net_block_transfer_before(void *f)
 	memset(&fixture->ctx, 0, sizeof(struct lwm2m_ctx));
 	memset(&fixture->msg, 0, sizeof(struct lwm2m_message));
 	fixture->msg.ctx = &fixture->ctx;
+
+	k_mutex_init(&fixture->ctx.lock);
 }
 
 static void net_block_transfer_after(void *f)
@@ -75,6 +77,16 @@ ZTEST_F(net_block_transfer, test_init_message_use_big_buffer)
 			  "Default data buffer should not be used for writing body");
 	zassert_equal(msg->cpkt.data, msg->body_encode_buffer.data,
 			  "Full body buffer should be in use");
+
+#if defined(CONFIG_LWM2M_COAP_ENCODE_BUFFER_CUSTOM_SECTION)
+	/* The linker gives the bounds of a section named like a C identifier. */
+	extern uint8_t __start_lwm2m_encode_buffer[];
+	extern uint8_t __stop_lwm2m_encode_buffer[];
+
+	zassert_true(msg->body_encode_buffer.data >= __start_lwm2m_encode_buffer &&
+			     msg->body_encode_buffer.data < __stop_lwm2m_encode_buffer,
+		     "Full body buffer should be in the custom section");
+#endif
 
 	zassert_equal(EXPECTED_LWM2M_COAP_FULL_BUFFER_SIZE, msg->cpkt.max_len,
 		      "Max length for the package is wrong");

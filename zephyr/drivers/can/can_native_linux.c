@@ -21,6 +21,7 @@
 #include <zephyr/sys/util.h>
 
 #include "can_native_linux_adapt.h"
+#include "nsi_errno.h"
 #include "nsi_host_trampolines.h"
 
 LOG_MODULE_REGISTER(can_native_linux, CONFIG_CAN_LOG_LEVEL);
@@ -188,9 +189,17 @@ static int can_native_linux_send(const struct device *dev, const struct can_fram
 	data->tx_callback = callback;
 	data->tx_user_data = user_data;
 
-	ret = nsi_host_write(data->dev_fd, &sframe, mtu);
+	ret = linux_socketcan_write_data(data->dev_fd, &sframe, mtu);
 	if (ret < 0) {
-		LOG_ERR("Cannot send CAN data len %d (%d)", sframe.len, -errno);
+		data->tx_callback = NULL;
+		data->tx_user_data = NULL;
+		k_sem_give(&data->tx_idle);
+		if (ret == -NSI_ERRNO_MID_ENOBUFS || ret == -NSI_ERRNO_MID_EAGAIN) {
+			LOG_DBG("SocketCAN TX queue full (%d)", ret);
+			return -EAGAIN;
+		}
+		LOG_ERR("Cannot send CAN data len %d (%d)", sframe.len, ret);
+		return -EIO;
 	}
 
 	return 0;
@@ -376,15 +385,6 @@ static int can_native_linux_get_state(const struct device *dev, enum can_state *
 	return 0;
 }
 
-static void can_native_linux_set_state_change_callback(const struct device *dev,
-						       can_state_change_callback_t cb,
-						       void *user_data)
-{
-	ARG_UNUSED(dev);
-	ARG_UNUSED(cb);
-	ARG_UNUSED(user_data);
-}
-
 static int can_native_linux_get_core_clock(const struct device *dev, uint32_t *rate)
 {
 	ARG_UNUSED(dev);
@@ -412,7 +412,6 @@ static DEVICE_API(can, can_native_linux_driver_api) = {
 	.add_rx_filter = can_native_linux_add_rx_filter,
 	.remove_rx_filter = can_native_linux_remove_rx_filter,
 	.get_state = can_native_linux_get_state,
-	.set_state_change_callback = can_native_linux_set_state_change_callback,
 	.get_core_clock = can_native_linux_get_core_clock,
 	.get_max_filters = can_native_linux_get_max_filters,
 	/* Recommended configuration ranges from CiA 601-2 */
@@ -456,6 +455,7 @@ static int can_native_linux_init(const struct device *dev)
 	struct can_native_linux_data *data = dev->data;
 	const char *if_name;
 
+	sys_slist_init(&data->common.state_change_callbacks);
 	k_mutex_init(&data->filter_mutex);
 	k_sem_init(&data->tx_idle, 1, 1);
 

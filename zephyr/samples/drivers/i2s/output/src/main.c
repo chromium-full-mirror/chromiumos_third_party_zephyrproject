@@ -62,7 +62,7 @@ int main(void)
 	struct i2s_config i2s_cfg;
 	int ret;
 	uint32_t tx_idx;
-	const struct device *dev_i2s = DEVICE_DT_GET(DT_ALIAS(i2s_tx));
+	const struct device *dev_i2s = DEVICE_DT_GET(DT_ALIAS(i2s_tx0));
 
 	if (!device_is_ready(dev_i2s)) {
 		printf("I2S device not ready\n");
@@ -71,13 +71,17 @@ int main(void)
 	/* Configure I2S stream */
 	i2s_cfg.word_size = 16U;
 	i2s_cfg.channels = 2U;
-	i2s_cfg.format = I2S_FMT_DATA_FORMAT_I2S;
+	i2s_cfg.format = IS_ENABLED(CONFIG_SAMPLE_I2S_FORMAT_PDM) ? I2S_FMT_DATA_FORMAT_PDM
+								  : I2S_FMT_DATA_FORMAT_I2S;
 	i2s_cfg.frame_clk_freq = 44100;
 	i2s_cfg.block_size = BLOCK_SIZE;
 	i2s_cfg.timeout = 2000;
-	/* Configure the Transmit port as Master */
-	i2s_cfg.options = I2S_OPT_FRAME_CLK_MASTER
-			| I2S_OPT_BIT_CLK_MASTER;
+	/* Configure the Transmit port as Controller */
+	i2s_cfg.options = I2S_OPT_FRAME_CLK_CONTROLLER | I2S_OPT_BIT_CLK_CONTROLLER
+#ifdef CONFIG_SAMPLE_I2S_OPT_BIT_CLK_GATED
+			  | I2S_OPT_BIT_CLK_GATED
+#endif
+		;
 	i2s_cfg.mem_slab = &tx_0_mem_slab;
 	ret = i2s_configure(dev_i2s, I2S_DIR_TX, &i2s_cfg);
 	if (ret < 0) {

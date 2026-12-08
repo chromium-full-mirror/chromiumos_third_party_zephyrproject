@@ -10,10 +10,52 @@
 #include <zephyr/drivers/interrupt_controller/wch_exti.h>
 #include <zephyr/dt-bindings/gpio/gpio.h>
 #include <zephyr/irq.h>
+#include <zephyr/sys/util.h>
 
+#include <errno.h>
 #include <hal_ch32fun.h>
 
 #define DT_DRV_COMPAT wch_gpio
+
+#define GPIO_CH32V00X_CFGLR_MASK 0x0FU
+
+static void gpio_ch32v00x_set_mode(GPIO_TypeDef *regs, gpio_pin_t pin, uint32_t cnf_mode)
+{
+	if (pin < 8) {
+		regs->CFGLR = (regs->CFGLR & ~(GPIO_CH32V00X_CFGLR_MASK << (4 * pin))) |
+			      (cnf_mode << (4 * pin));
+	} else {
+		regs->CFGHR = (regs->CFGHR & ~(GPIO_CH32V00X_CFGLR_MASK << ((pin - 8) * 4))) |
+			      (cnf_mode << ((pin - 8) * 4));
+	}
+}
+
+static void gpio_ch32v00x_write_pins(GPIO_TypeDef *regs, uint32_t set, uint32_t reset)
+{
+	regs->BSHR = set | (reset << 16);
+}
+
+#if defined(CONFIG_SOC_SERIES_CH32H41X)
+#define GPIO_CH32V00X_OUT_PP GPIO_CFGLR_OUT_PP
+#define GPIO_CH32V00X_OUT_OD GPIO_CFGLR_OUT_OD
+
+static void gpio_ch32v00x_set_output_speed(GPIO_TypeDef *regs, gpio_pin_t pin)
+{
+	uint32_t speed_shift = pin * 2U;
+
+	regs->SPEED = (regs->SPEED & ~(0x3U << speed_shift)) |
+		      ((uint32_t)GPIO_Speed_50MHz << speed_shift);
+}
+#else
+#define GPIO_CH32V00X_OUT_PP GPIO_CFGLR_OUT_50Mhz_PP
+#define GPIO_CH32V00X_OUT_OD GPIO_CFGLR_OUT_50Mhz_OD
+
+static void gpio_ch32v00x_set_output_speed(GPIO_TypeDef *regs, gpio_pin_t pin)
+{
+	ARG_UNUSED(regs);
+	ARG_UNUSED(pin);
+}
+#endif
 
 struct gpio_ch32v00x_config {
 	struct gpio_driver_config common;
@@ -32,36 +74,59 @@ static int gpio_ch32v00x_configure(const struct device *dev, gpio_pin_t pin, gpi
 	const struct gpio_ch32v00x_config *config = dev->config;
 	GPIO_TypeDef *regs = config->regs;
 	uint32_t cnf_mode;
-	uint32_t bshr = 0;
+	uint32_t set = 0;
+	uint32_t reset = 0;
 
-	if ((flags & GPIO_OUTPUT) != 0) {
-		cnf_mode = 0x01;
+	if (flags == GPIO_DISCONNECTED) {
+		cnf_mode = GPIO_CFGLR_IN_FLOAT;
+	} else if ((flags & GPIO_OUTPUT) != 0) {
+		if ((flags & (GPIO_PULL_UP | GPIO_PULL_DOWN)) != 0) {
+			/* Chip does not support pulls */
+			return -ENOTSUP;
+		}
+		switch (flags & (GPIO_PUSH_PULL | GPIO_OPEN_SOURCE | GPIO_OPEN_DRAIN)) {
+		case GPIO_PUSH_PULL:
+			/* Note that the actual slew rate depends on the SOC */
+			cnf_mode = GPIO_CH32V00X_OUT_PP;
+			break;
+		case GPIO_OPEN_DRAIN:
+			cnf_mode = GPIO_CH32V00X_OUT_OD;
+			break;
+		case GPIO_OPEN_SOURCE:
+			return -ENOTSUP;
+		default:
+			return -EINVAL;
+		}
+		gpio_ch32v00x_set_output_speed(regs, pin);
 		if ((flags & GPIO_OUTPUT_INIT_HIGH) != 0) {
-			bshr = 1 << pin;
+			set = BIT(pin);
 		} else if ((flags & GPIO_OUTPUT_INIT_LOW) != 0) {
-			bshr = 1 << (16 + pin);
+			reset = BIT(pin);
 		}
 	} else if ((flags & GPIO_INPUT) != 0) {
-		if ((flags & GPIO_PULL_UP) != 0) {
-			cnf_mode = GPIO_CFGLR_IN_PUPD;
-			bshr = 1 << pin;
-		} else if ((flags & GPIO_PULL_DOWN) != 0) {
-			cnf_mode = GPIO_CFGLR_IN_PUPD;
-			bshr = 1 << (16 + pin);
-		} else {
+		switch (flags & (GPIO_PULL_UP | GPIO_PULL_DOWN)) {
+		case 0:
 			cnf_mode = GPIO_CFGLR_IN_FLOAT;
+			break;
+		case GPIO_PULL_UP:
+			cnf_mode = GPIO_CFGLR_IN_PUPD;
+			/* Set the ODR to enable the pull up */
+			set = BIT(pin);
+			break;
+		case GPIO_PULL_DOWN:
+			cnf_mode = GPIO_CFGLR_IN_PUPD;
+			/* Reset the ODR to enable the pull down */
+			reset = BIT(pin);
+			break;
+		default:
+			return -EINVAL;
 		}
 	} else {
-		cnf_mode = 0x00;
+		return -EINVAL;
 	}
 
-	if (pin < 8) {
-		regs->CFGLR = (regs->CFGLR & ~(0x0F << (4 * pin))) | (cnf_mode << (4 * pin));
-	} else {
-		regs->CFGHR =
-			(regs->CFGHR & ~(0x0F << ((pin - 8) * 4))) | (cnf_mode << ((pin - 8) * 4));
-	}
-	regs->BSHR = bshr;
+	gpio_ch32v00x_set_mode(regs, pin, cnf_mode);
+	gpio_ch32v00x_write_pins(regs, set, reset);
 
 	return 0;
 }
@@ -80,7 +145,7 @@ static int gpio_ch32v00x_port_set_masked_raw(const struct device *dev, uint32_t 
 {
 	const struct gpio_ch32v00x_config *config = dev->config;
 
-	config->regs->BSHR = ((~value & mask) << 16) | (value & mask);
+	gpio_ch32v00x_write_pins(config->regs, value & mask, ~value & mask);
 
 	return 0;
 }
@@ -89,7 +154,7 @@ static int gpio_ch32v00x_port_set_bits_raw(const struct device *dev, uint32_t pi
 {
 	const struct gpio_ch32v00x_config *config = dev->config;
 
-	config->regs->BSHR = pins;
+	gpio_ch32v00x_write_pins(config->regs, pins, 0);
 
 	return 0;
 }
@@ -98,7 +163,7 @@ static int gpio_ch32v00x_port_clear_bits_raw(const struct device *dev, uint32_t 
 {
 	const struct gpio_ch32v00x_config *config = dev->config;
 
-	config->regs->BCR = pins;
+	gpio_ch32v00x_write_pins(config->regs, 0, pins);
 
 	return 0;
 }
@@ -106,9 +171,10 @@ static int gpio_ch32v00x_port_clear_bits_raw(const struct device *dev, uint32_t 
 static int gpio_ch32v00x_port_toggle_bits(const struct device *dev, uint32_t pins)
 {
 	const struct gpio_ch32v00x_config *config = dev->config;
-	uint32_t current = config->regs->OUTDR;
+	GPIO_TypeDef *regs = config->regs;
+	uint32_t current = regs->OUTDR;
 
-	config->regs->BSHR = (~current & pins) | (current & pins) << 16;
+	gpio_ch32v00x_write_pins(regs, ~current & pins, current & pins);
 
 	return 0;
 }
@@ -262,10 +328,7 @@ static int gpio_ch32v00x_init(const struct device *dev)
 
 #define GPIO_CH32V00X_INIT(idx)                                                                    \
 	static const struct gpio_ch32v00x_config gpio_ch32v00x_##idx##_config = {                  \
-		.common =                                                                          \
-			{                                                                          \
-				.port_pin_mask = GPIO_PORT_PIN_MASK_FROM_DT_INST(idx),             \
-			},                                                                         \
+		.common = GPIO_COMMON_CONFIG_FROM_DT_INST(idx),                                    \
 		.regs = (GPIO_TypeDef *)DT_INST_REG_ADDR(idx),                                     \
 		.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(idx)),                              \
 		.clock_id = DT_INST_CLOCKS_CELL(idx, id),                                          \

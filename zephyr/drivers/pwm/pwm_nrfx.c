@@ -115,9 +115,10 @@ static bool pwm_period_check_and_set(const struct device *dev,
 
 	/* If any other channel is driven by the PWM peripheral, the period
 	 * that is currently set cannot be changed, as this would influence
-	 * the output for that channel.
+	 * the output for that channel, unless previous period was set to 0
+	 * for 100% duty cycle.
 	 */
-	if ((data->pwm_needed & ~BIT(channel)) != 0) {
+	if (((data->pwm_needed & ~BIT(channel)) != 0) && (data->period_cycles != 0)) {
 		LOG_ERR("Incompatible period.");
 		return false;
 	}
@@ -222,7 +223,9 @@ static int pwm_nrfx_set_cycles(const struct device *dev, uint32_t channel,
 
 #ifdef CONFIG_DCACHE
 	if (config->mem_attr & DT_MEM_CACHEABLE) {
-		sys_cache_data_flush_range(seq_values_ptr_get(dev), config->seq.length);
+		uint16_t *seq_values = seq_values_ptr_get(dev);
+
+		sys_cache_data_flush_range(seq_values, config->seq.length * sizeof(seq_values[0]));
 	}
 #endif
 
@@ -334,6 +337,10 @@ static int pwm_resume(const struct device *dev)
 		bool inverted = initially_inverted & BIT(i);
 
 		seq_values_ptr_get(dev)[i] = PWM_NRFX_CH_VALUE(0, inverted);
+
+#if NRF_PWM_HAS_IDLEOUT
+		nrfy_pwm_channel_idle_set(data->pwm.p_reg, i, inverted);
+#endif
 	}
 
 	return 0;
@@ -358,7 +365,7 @@ static int pwm_suspend(const struct device *dev)
 	data->period_cycles = 0;
 	data->pwm_needed = 0;
 	data->prescaler = 0;
-	data->stop_requested = 0;
+	data->stop_requested = false;
 	(void)pinctrl_apply_state(config->pcfg, PINCTRL_STATE_SLEEP);
 
 	return 0;

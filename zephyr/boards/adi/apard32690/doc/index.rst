@@ -178,6 +178,29 @@ pass the ``--erase`` option when executing ``west flash``.
    be connected to the standard 2*5 pin debug connector (P9) using an
    appropriate adapter board and cable.
 
+
+Flashing RV32 Core
+******************
+
+Flashing the RV32 core requires loading a firmware image onto the M4 core that will boot the
+RV32 core from the ``FLC1`` flash bank.
+
+For example:
+
+.. zephyr-app-commands::
+   :zephyr-app: samples/sysbuild/hello_world
+   :board: apard32690//m4
+   :goals: build flash
+   :west-args: --sysbuild
+
+
+Using Wi-Fi via W102 Module
+***************************
+
+In order to use the Wi-Fi functionality provided by the W102 module, you first
+need to flash the `esp_at`_ firmware onto the module. This firmware can be
+built and flashed following the directions `on the ADI developer portal`_.
+
 Debugging
 =========
 
@@ -191,3 +214,7 @@ References
 
 .. _AD-APARD32690-SL solution center:
    https://developer.analog.com/solutions/max32690
+
+.. _esp_at: https://github.com/espressif/esp-at
+.. _on the ADI developer portal:
+  https://analogdevicesinc.github.io/system-level/solutions/reference-designs/ad-apard32690-sl/nina-w102/

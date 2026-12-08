@@ -27,7 +27,8 @@
 
 /* Return ODR reg value based on data rate set */
 #define LIS2DW12_ODR_TO_REG(_odr) \
-	((_odr <= 1) ? LIS2DW12_XL_ODR_1Hz6_LP_ONLY : \
+	((_odr == 0) ? LIS2DW12_XL_ODR_OFF : \
+	 (_odr <= 1) ? LIS2DW12_XL_ODR_1Hz6_LP_ONLY : \
 	 (_odr <= 12) ? LIS2DW12_XL_ODR_12Hz5 : \
 	 ((31 - __builtin_clz(_odr / 25))) + 3)
 
@@ -78,6 +79,7 @@ struct lis2dw12_device_config {
 		const struct spi_dt_spec spi;
 #endif
 	} stmemsc_cfg;
+	const struct device *bus;
 	lis2dw12_mode_t pm;
 	uint16_t odr;
 	uint8_t range;

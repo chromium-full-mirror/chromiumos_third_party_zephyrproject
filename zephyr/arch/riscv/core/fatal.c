@@ -5,7 +5,6 @@
  */
 
 #include <zephyr/kernel.h>
-#include <zephyr/kernel_structs.h>
 #include <kernel_internal.h>
 #include <inttypes.h>
 #include <zephyr/arch/common/exc_handle.h>
@@ -40,7 +39,7 @@ uintptr_t z_riscv_get_sp_before_exc(const struct arch_esf *esf)
 	uintptr_t sp = (uintptr_t)esf + sizeof(struct arch_esf);
 
 #ifdef CONFIG_USERSPACE
-	if ((esf->mstatus & MSTATUS_MPP) == PRV_U) {
+	if ((esf->mstatus & RV_STATUS_PP) == RV_STATUS_PP_U) {
 		/*
 		 * Exception happened in user space:
 		 * consider the saved user stack instead.
@@ -54,7 +53,7 @@ uintptr_t z_riscv_get_sp_before_exc(const struct arch_esf *esf)
 
 const char *z_riscv_mcause_str(unsigned long cause)
 {
-	static const char *const mcause_str[17] = {
+	static const char *const mcause_str[] = {
 		[0] = "Instruction address misaligned",
 		[1] = "Instruction Access fault",
 		[2] = "Illegal instruction",
@@ -72,18 +71,27 @@ const char *z_riscv_mcause_str(unsigned long cause)
 		[14] = "unknown",
 		[15] = "Store/AMO page fault",
 		[16] = "unknown",
+#ifdef CONFIG_RISCV_LANDING_PADS
+		[17] = "unknown",
+		[18] = "Software Check Exception",
+		[19] = "unknown",
+#endif
 	};
 
 	return mcause_str[MIN(cause, ARRAY_SIZE(mcause_str) - 1)];
 }
 
-FUNC_NORETURN void z_riscv_fatal_error(unsigned int reason,
+void z_riscv_fatal_error(unsigned int reason,
 				       const struct arch_esf *esf)
 {
 	__maybe_unused _callee_saved_t *csf = NULL;
 	unsigned long mcause;
 
+#ifdef CONFIG_RISCV_S_MODE
+	__asm__ volatile("csrr %0, scause" : "=r" (mcause));
+#else
 	__asm__ volatile("csrr %0, mcause" : "=r" (mcause));
+#endif
 
 	mcause &= CONFIG_RISCV_MCAUSE_EXCEPTION_MASK;
 	EXCEPTION_DUMP("");
@@ -92,7 +100,11 @@ FUNC_NORETURN void z_riscv_fatal_error(unsigned int reason,
 #ifndef CONFIG_SOC_OPENISA_RV32M1
 	unsigned long mtval;
 
+#ifdef CONFIG_RISCV_S_MODE
+	__asm__ volatile("csrr %0, stval" : "=r" (mtval));
+#else
 	__asm__ volatile("csrr %0, mtval" : "=r" (mtval));
+#endif
 	EXCEPTION_DUMP("  mtval: %lx", mtval);
 #endif /* CONFIG_SOC_OPENISA_RV32M1 */
 
@@ -142,7 +154,6 @@ FUNC_NORETURN void z_riscv_fatal_error(unsigned int reason,
 #endif /* CONFIG_EXCEPTION_STACK_TRACE */
 
 	z_fatal_error(reason, esf);
-	CODE_UNREACHABLE;
 }
 
 static bool bad_stack_pointer(struct arch_esf *esf)
@@ -186,8 +197,18 @@ static bool bad_stack_pointer(struct arch_esf *esf)
 #endif /* CONFIG_MULTITHREADING */
 #endif /* CONFIG_PMP_STACK_GUARD */
 
+#ifdef CONFIG_CUSTOM_STACK_GUARD
+	if (z_riscv_custom_stack_guard_is_fault(esf)) {
+		return true;
+	}
+#endif /* CONFIG_CUSTOM_STACK_GUARD */
+
 #ifdef CONFIG_USERSPACE
-	if ((esf->mstatus & MSTATUS_MPP) == 0 &&
+	/*
+	 * Check whether the user-mode stack pointer is within bounds.
+	 * Only do this when the exception was actually taken from U-mode.
+	 */
+	if ((esf->mstatus & RV_STATUS_PP) == RV_STATUS_PP_U &&
 	    (esf->sp < _current->stack_info.start ||
 	     esf->sp > _current->stack_info.start +
 		       _current->stack_info.size -
@@ -202,6 +223,24 @@ static bool bad_stack_pointer(struct arch_esf *esf)
 
 void z_riscv_fault(struct arch_esf *esf)
 {
+#ifdef CONFIG_RISCV_MMU
+	unsigned long mcause;
+
+	mcause = csr_read(scause);
+	mcause &= CONFIG_RISCV_MCAUSE_EXCEPTION_MASK;
+
+	if (mcause == RISCV_EXC_INST_PAGE_FAULT ||
+	    mcause == RISCV_EXC_LOAD_PAGE_FAULT ||
+	    mcause == RISCV_EXC_STORE_PAGE_FAULT) {
+		/*
+		 * TODO: demand paging - pass the faulting address (stval)
+		 * to z_page_fault() to allow the kernel to resolve the
+		 * fault on-demand. For now fall through to fatal error
+		 * handling.
+		 */
+	}
+#endif /* CONFIG_RISCV_MMU */
+
 #ifdef CONFIG_USERSPACE
 	/*
 	 * Perform an assessment whether an PMP fault shall be
@@ -231,6 +270,14 @@ void z_riscv_fault(struct arch_esf *esf)
 		reason = K_ERR_STACK_CHK_FAIL;
 	}
 
+	/*
+	 * z_riscv_fatal_error() may return: when the fatal error is handled
+	 * (e.g. an expected fault in test mode aborting the current thread),
+	 * z_fatal_error() returns and the exception exit path in isr.S takes
+	 * care of rescheduling. Do not mark this as unreachable: the compiler
+	 * would place a trapping instruction (or arbitrary code) on the
+	 * return path, causing a fatal error loop.
+	 */
 	z_riscv_fatal_error(reason, esf);
 }
 
@@ -252,11 +299,11 @@ void z_impl_user_fault(unsigned int reason)
 	}
 #endif /* CONFIG_EXCEPTION_DEBUG */
 
-	if (((_current->base.user_options & K_USER) != 0) &&
-		reason != K_ERR_STACK_CHK_FAIL) {
+	if (k_thread_is_user_thread(_current) && reason != K_ERR_STACK_CHK_FAIL) {
 		reason = K_ERR_KERNEL_OOPS;
 	}
 	z_riscv_fatal_error(reason, oops_esf);
+	CODE_UNREACHABLE;
 }
 
 static void z_vrfy_user_fault(unsigned int reason)

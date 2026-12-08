@@ -65,15 +65,22 @@ struct wdt_it51xxx_data {
 	int wdt_warning_fired;
 };
 
+static inline bool it51xxx_watchdog_is_enabled(const struct device *dev)
+{
+	const struct wdt_it51xxx_config *const wdt_config = dev->config;
+
+	return (sys_read8(wdt_config->base + REG_ETWCFG) & WDT_LEWDCNTL) ? true : false;
+}
+
 static int wdt_it51xxx_install_timeout(const struct device *dev,
 				       const struct wdt_timeout_cfg *config)
 {
-	const struct wdt_it51xxx_config *const wdt_config = dev->config;
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_it51xxx_data *data = dev->data;
-	const uintptr_t base = wdt_config->base;
 
 	/* if watchdog is already running */
-	if (sys_read8(base + REG_ETWCFG) & WDT_LEWDCNTL) {
+	if (it51xxx_watchdog_is_enabled(dev)) {
 		return -EBUSY;
 	}
 
@@ -82,8 +89,15 @@ static int wdt_it51xxx_install_timeout(const struct device *dev,
 	 * 0). Upper limit window timeouts can't be 0 when we install timeout.
 	 */
 	if ((config->window.min != 0) || (config->window.max == 0)) {
-		data->timeout_installed = false;
 		return -EINVAL;
+	}
+
+	if (config->flags != WDT_FLAG_RESET_SOC) {
+		return -ENOTSUP;
+	}
+
+	if (data->timeout_installed) {
+		return -ENOMEM;
 	}
 
 	/* save watchdog timeout */
@@ -100,6 +114,8 @@ static int wdt_it51xxx_install_timeout(const struct device *dev,
 
 static int wdt_it51xxx_setup(const struct device *dev, uint8_t options)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_it51xxx_config *const wdt_config = dev->config;
 	struct wdt_it51xxx_data *data = dev->data;
 	const uintptr_t base = wdt_config->base;
@@ -116,7 +132,7 @@ static int wdt_it51xxx_setup(const struct device *dev, uint8_t options)
 		return -EINVAL;
 	}
 
-	if (sys_read8(base + REG_ETWCFG) & WDT_LEWDCNTL) {
+	if (it51xxx_watchdog_is_enabled(dev)) {
 		LOG_ERR("WDT is already running");
 		return -EBUSY;
 	}
@@ -170,13 +186,17 @@ static int wdt_it51xxx_setup(const struct device *dev, uint8_t options)
  */
 static int wdt_it51xxx_feed(const struct device *dev, int channel_id)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_it51xxx_config *const wdt_config = dev->config;
 	struct wdt_it51xxx_data *data = dev->data;
 	const uintptr_t base = wdt_config->base;
 	uint16_t cnt0 = WARNING_TIMER_PERIOD_MS_TO_1024HZ_COUNT(data->timeout);
 	uint8_t reg_val;
 
-	ARG_UNUSED(channel_id);
+	if (!it51xxx_watchdog_is_enabled(dev) || channel_id != 0) {
+		return -EINVAL;
+	}
 
 	/* reset pre-warning timer1 */
 	reg_val = sys_read8(base + REG_ETWCTRL);
@@ -207,10 +227,19 @@ static int wdt_it51xxx_feed(const struct device *dev, int channel_id)
 
 static int wdt_it51xxx_disable(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_it51xxx_config *const wdt_config = dev->config;
 	struct wdt_it51xxx_data *data = dev->data;
 	const uintptr_t base = wdt_config->base;
 	uint8_t reg_val;
+
+	/* always uninstall timeouts, independent of watchdog enable state */
+	data->timeout_installed = false;
+
+	if (!it51xxx_watchdog_is_enabled(dev)) {
+		return -EFAULT;
+	}
 
 	/* stop watchdog timer counting */
 	reg_val = sys_read8(base + REG_ETWCTRL);
@@ -223,9 +252,6 @@ static int wdt_it51xxx_disable(const struct device *dev)
 	/* disable pre-warning timer1 interrupt */
 	irq_disable(DT_INST_IRQN(0));
 
-	/* mark uninstalled */
-	data->timeout_installed = false;
-
 	LOG_DBG("WDT Disabled");
 
 	return 0;
@@ -233,6 +259,8 @@ static int wdt_it51xxx_disable(const struct device *dev)
 
 static void wdt_it51xxx_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_it51xxx_config *const wdt_config = dev->config;
 	struct wdt_it51xxx_data *data = dev->data;
 	const uintptr_t base = wdt_config->base;
@@ -281,6 +309,8 @@ static DEVICE_API(wdt, wdt_it51xxx_api) = {
 
 static int wdt_it51xxx_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_it51xxx_config *const wdt_config = dev->config;
 	const uintptr_t base = wdt_config->base;
 	uint8_t reg_val;

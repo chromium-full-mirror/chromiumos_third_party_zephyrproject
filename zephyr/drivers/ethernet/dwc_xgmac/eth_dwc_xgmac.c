@@ -8,6 +8,7 @@
 
 #include "eth_dwc_xgmac_priv.h"
 #include <zephyr/cache.h>
+#include <zephyr/logging/log.h>
 
 #define LOG_MODULE_NAME eth_dwc_xgmac
 #define LOG_LEVEL       CONFIG_ETHERNET_LOG_LEVEL
@@ -16,18 +17,10 @@ LOG_MODULE_REGISTER(LOG_MODULE_NAME, LOG_LEVEL);
 #define ETH_XGMAC_CHECK_RESET(inst) DT_NODE_HAS_PROP(DT_DRV_INST(inst), resets)
 
 #ifdef CONFIG_NET_STATISTICS_ETHERNET
-#define UPDATE_ETH_STATS_TX_PKT_CNT(dev_data, incr)       (dev_data->stats.pkts.tx += incr)
-#define UPDATE_ETH_STATS_RX_PKT_CNT(dev_data, incr)       (dev_data->stats.pkts.rx += incr)
-#define UPDATE_ETH_STATS_TX_BYTE_CNT(dev_data, incr)      (dev_data->stats.bytes.sent += incr)
-#define UPDATE_ETH_STATS_RX_BYTE_CNT(dev_data, incr)      (dev_data->stats.bytes.received += incr)
 #define UPDATE_ETH_STATS_TX_ERROR_PKT_CNT(dev_data, incr) (dev_data->stats.errors.tx += incr)
 #define UPDATE_ETH_STATS_RX_ERROR_PKT_CNT(dev_data, incr) (dev_data->stats.errors.rx += incr)
 #define UPDATE_ETH_STATS_TX_DROP_PKT_CNT(dev_data, incr)  (dev_data->stats.tx_dropped += incr)
 #else
-#define UPDATE_ETH_STATS_TX_PKT_CNT(dev_data, incr)
-#define UPDATE_ETH_STATS_RX_PKT_CNT(dev_data, incr)
-#define UPDATE_ETH_STATS_TX_BYTE_CNT(dev_data, incr)
-#define UPDATE_ETH_STATS_RX_BYTE_CNT(dev_data, incr)
 #define UPDATE_ETH_STATS_TX_ERROR_PKT_CNT(dev_data, incr)
 #define UPDATE_ETH_STATS_RX_ERROR_PKT_CNT(dev_data, incr)
 #define UPDATE_ETH_STATS_TX_DROP_PKT_CNT(dev_data, incr)
@@ -117,8 +110,6 @@ struct eth_dwc_xgmac_config {
 	uint8_t num_dma_chnl;
 	/* Number of traffic classes configured */
 	uint8_t num_TCs;
-	/* Maximum transfer unit length configured */
-	uint16_t mtu;
 	/* Transmit FIFO size */
 	uint32_t tx_fifo_size;
 	/* Receive FIFO size */
@@ -345,7 +336,7 @@ static void dwxgmac_dma_mtl_init(const struct device *dev,
 			   MTL_OPERATION_MODE_RAA_SET(mtl_cfg->raa);
 	sys_write32(reg_val, reg_addr);
 
-	/* Program the Traffic class priorites. */
+	/* Program the Traffic class priorities. */
 	for (uint32_t tc_id = 0; tc_id < config->num_TCs; tc_id++) {
 		reg_addr = (ioaddr + XGMAC_MTL_BASE_ADDR_OFFSET + MTL_TC_PRTY_MAP0_OFST +
 			    ((tc_id / NUM_OF_TCs_PER_TC_PRTY_MAP_REG) * XGMAC_REG_SIZE_BYTES));
@@ -560,7 +551,7 @@ static void get_and_refill_desc_buffs(struct xgmac_dma_rx_desc *rx_desc, uint16_
 
 	*buff1 = (struct net_buf *)((mem_addr_t)*(rx_buffs + (desc_id * RX_FRAGS_PER_DESC)));
 	*buff2 = (struct net_buf *)((mem_addr_t)*(rx_buffs + (desc_id * RX_FRAGS_PER_DESC) + 1u));
-	/* Reserve a free buffer in netwrok RX buffers pool */
+	/* Reserve a free buffer in network RX buffers pool */
 	new_buff = net_pkt_get_reserve_rx_data(CONFIG_NET_BUF_DATA_SIZE, K_FOREVER);
 	if (!new_buff) {
 		LOG_ERR("Failed to allocate a network buffer to refill the DMA descriptor");
@@ -578,12 +569,12 @@ static void get_and_refill_desc_buffs(struct xgmac_dma_rx_desc *rx_desc, uint16_
 	 */
 	rx_desc->rdes0 = POINTER_TO_UINT(new_buff->data);
 	rx_desc->rdes1 = POINTER_TO_UINT(new_buff->data) >> XGMAC_REG_SIZE_BITS;
-	/* Reserve another free buffer in netwrok RX buffers pool */
+	/* Reserve another free buffer in network RX buffers pool */
 	new_buff = net_pkt_get_reserve_rx_data(CONFIG_NET_BUF_DATA_SIZE, K_FOREVER);
 	if (!new_buff) {
 		/**
 		 * If we fails reserve another buffer to fill the RX descriptor buffer pointer
-		 * 2, then free the previusly allocated first buffer too. Log an error and return.
+		 * 2, then free the previously allocated first buffer too. Log an error and return.
 		 */
 		rx_desc->rdes0 = 0u;
 		rx_desc->rdes0 = 1u;
@@ -605,7 +596,7 @@ static void get_and_refill_desc_buffs(struct xgmac_dma_rx_desc *rx_desc, uint16_
 	rx_desc->rdes2 = POINTER_TO_UINT(new_buff->data);
 	/**
 	 * Put the RX descriptor back to DMA ownership by setting OWN bit in RX descriptor dword3
-	 * Set IOC bit in dword3 to receive an interrupt after this RX descriptor is beling proceesd
+	 * Set IOC bit in dword3 to receive an interrupt after this RX descriptor is being proceesd
 	 * and put to application ownership.
 	 */
 	rx_desc->rdes3 = XGMAC_RDES3_OWN | XGMAC_RDES3_IOC |
@@ -659,7 +650,6 @@ static void eth_dwc_xgmac_rx_irq_work(const struct device *dev, uint32_t dma_chn
 			if (rx_desc_data.rdes3 & XGMAC_RDES3_LD) {
 				LOG_DBG("%s: received LD buffer. descriptor indx = %d", dev->name,
 					rx_desc_meta->next_to_read);
-				UPDATE_ETH_STATS_RX_PKT_CNT(data, 1u);
 
 				if (!(rx_desc_data.rdes3 & XGMAC_RDES3_ES)) {
 					desc_data_len =
@@ -687,9 +677,6 @@ static void eth_dwc_xgmac_rx_irq_work(const struct device *dev, uint32_t dma_chn
 							err);
 					} else {
 						LOG_DBG("%s: received a packet", dev->name);
-						UPDATE_ETH_STATS_RX_BYTE_CNT(
-							data,
-							net_pkt_get_len(rx_desc_meta->rx_pkt));
 					}
 				} else {
 					LOG_ERR("%s: rx packet error", dev->name);
@@ -744,7 +731,7 @@ static void eth_dwc_xgmac_tx_irq_work(const struct device *dev, uint32_t dma_chn
 		tx_desc = (struct xgmac_dma_tx_desc *)(fisrt_tx_desc + desc_idx);
 		arch_dcache_invd_range(tx_desc, sizeof(tx_desc));
 		if (!(tx_desc->tdes3 & XGMAC_TDES3_OWN)) {
-			/* If LD bit of this descritor set then unreferance the TX packet */
+			/* If LD bit of this descriptor set then unreferance the TX packet */
 			if (tx_desc->tdes3 & XGMAC_TDES3_LD) {
 				pkt = (struct net_pkt *)(*tx_pkt_location_in_array(
 					data->tx_pkts, dma_chnl, dma_chnl_cfg->tdrl, desc_idx));
@@ -772,7 +759,7 @@ static void eth_dwc_xgmac_dmach_isr(const struct device *dev, uint32_t dmach_int
 				    uint32_t dma_chnl)
 {
 	if (dmach_interrupt_sts & DMA_CHx_STATUS_TI_SET_MSK) {
-		/* Tranmit interrupt */
+		/* Transmit interrupt */
 		eth_dwc_xgmac_tx_irq_work(dev, dma_chnl);
 	}
 	if (dmach_interrupt_sts & DMA_CHx_STATUS_RI_SET_MSK) {
@@ -843,6 +830,9 @@ static void eth_dwc_xgmac_irq_work(struct k_work *item)
 	struct xgmac_irq_cntxt_data *cntxt_data =
 		(struct xgmac_irq_cntxt_data *)&data->irq_cntxt_data;
 	const struct device *dev = cntxt_data->dev;
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_dwc_xgmac_config *const config =
 		(struct eth_dwc_xgmac_config *)dev->config;
 	uint32_t dma_chnl_interrupt_sts = 0u;
@@ -867,6 +857,8 @@ static void eth_dwc_xgmac_irq_work(struct k_work *item)
  */
 static void eth_dwc_xgmac_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_dwc_xgmac_config *const config =
 		(struct eth_dwc_xgmac_config *)dev->config;
 	struct eth_dwc_xgmac_dev_data *const data = (struct eth_dwc_xgmac_dev_data *)dev->data;
@@ -980,6 +972,8 @@ static void eth_dwc_xgmac_irq_poll(struct k_timer *timer)
  */
 static int eth_dwc_xgmac_dev_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_dwc_xgmac_config *const config =
 		(struct eth_dwc_xgmac_config *)dev->config;
 	struct eth_dwc_xgmac_dev_data *const data = (struct eth_dwc_xgmac_dev_data *)dev->data;
@@ -1021,6 +1015,9 @@ static void phy_link_state_change_callback(const struct device *phy_dev,
 {
 	ARG_UNUSED(phy_dev);
 	const struct device *mac_dev = (const struct device *)user_data;
+
+	DEVICE_DT_INST_ASSUME_ANY(mac_dev);
+
 	struct eth_dwc_xgmac_dev_data *dev_data = (struct eth_dwc_xgmac_dev_data *)mac_dev->data;
 	bool is_up = state->is_up;
 
@@ -1042,16 +1039,12 @@ static void phy_link_state_change_callback(const struct device *phy_dev,
 		}
 		/* Configure MAC link speed */
 		eth_dwc_xgmac_update_link_speed(mac_dev, dev_data->link_speed);
-		/* Set up link */
-		net_eth_carrier_on(dev_data->iface);
-		LOG_DBG("%s: Link up", mac_dev->name);
 
 	} else {
 		dev_data->link_speed = LINK_DOWN;
-		/* Announce link down status */
-		net_eth_carrier_off(dev_data->iface);
-		LOG_DBG("%s: Link down", mac_dev->name);
 	}
+
+	net_eth_carrier_set(dev_data->iface, is_up);
 }
 
 void eth_dwc_xgmac_prefill_rx_desc(const struct device *dev)
@@ -1146,6 +1139,9 @@ void eth_dwc_xgmac_prefill_rx_desc(const struct device *dev)
 static void eth_dwc_xgmac_iface_init(struct net_if *iface)
 {
 	const struct device *dev = net_if_get_device(iface);
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_dwc_xgmac_config *const dev_conf =
 		(struct eth_dwc_xgmac_config *)dev->config;
 	struct eth_dwc_xgmac_dev_data *const dev_data = (struct eth_dwc_xgmac_dev_data *)dev->data;
@@ -1170,8 +1166,6 @@ static void eth_dwc_xgmac_iface_init(struct net_if *iface)
 				   NET_LINK_ETHERNET);
 	net_if_carrier_off(iface);
 	ethernet_init(iface);
-	net_if_set_mtu(iface, dev_conf->mtu);
-	LOG_DBG("%s: MTU size is set to %d", dev->name, dev_conf->mtu);
 	if (device_is_ready(dev_conf->phy_dev)) {
 		phy_link_callback_set(dev_conf->phy_dev, &phy_link_state_change_callback,
 				      (void *)dev);
@@ -1189,8 +1183,10 @@ static void eth_dwc_xgmac_iface_init(struct net_if *iface)
  * @param dev Pointer to the ethernet device
  * @retval    0 upon successful completion
  */
-static int eth_dwc_xgmac_start_device(const struct device *dev)
+static int eth_dwc_xgmac_start_device(const struct device *dev, struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_dwc_xgmac_config *dev_conf = (struct eth_dwc_xgmac_config *)dev->config;
 	struct eth_dwc_xgmac_dev_data *dev_data = (struct eth_dwc_xgmac_dev_data *)dev->data;
 	mem_addr_t ioaddr;
@@ -1267,8 +1263,10 @@ static int eth_dwc_xgmac_start_device(const struct device *dev)
  * @param dev Pointer to the ethernet device
  * @retval    0 upon successful completion
  */
-static int eth_dwc_xgmac_stop_device(const struct device *dev)
+static int eth_dwc_xgmac_stop_device(const struct device *dev, struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_dwc_xgmac_config *dev_conf = (struct eth_dwc_xgmac_config *)dev->config;
 	struct eth_dwc_xgmac_dev_data *dev_data = (struct eth_dwc_xgmac_dev_data *)dev->data;
 	mem_addr_t ioaddr;
@@ -1358,13 +1356,16 @@ static inline void update_desc_tail_ptr(const struct device *dev, uint8_t dma_ch
  */
 static int eth_dwc_xgmac_send(const struct device *dev, struct net_pkt *pkt)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	int ret;
 	struct xgmac_tx_cntxt context;
 	const struct eth_dwc_xgmac_config *dev_conf = (struct eth_dwc_xgmac_config *)dev->config;
 	struct eth_dwc_xgmac_dev_data *dev_data = (struct eth_dwc_xgmac_dev_data *)dev->data;
 	struct xgmac_dma_chnl_config *dma_ch_cfg =
 		(struct xgmac_dma_chnl_config *)&dev_conf->dma_chnl_cfg;
-	uint32_t tdes2_flgs, tdes3_flgs, tdes3_fd_flg;
+	uint32_t tdes2_flgs, tdes3_flgs, tdes3_fd_flg, pkt_len;
+	uint32_t tdes3_cic = 0u;
 
 	if (!pkt || !pkt->frags) {
 		LOG_ERR("%s: cannot TX, invalid argument", dev->name);
@@ -1386,15 +1387,25 @@ static int eth_dwc_xgmac_send(const struct device *dev, struct net_pkt *pkt)
 		return -EIO;
 	}
 
+	/* The MAC computes the ICMPv4 checksum over the field as it is, so a
+	 * packet that carries its transport layer checksum already, a forwarded
+	 * one for example, gets the IPv4 header checksum only.
+	 */
+	if (IS_ENABLED(CONFIG_ETH_DWC_XGMAC_TX_CS_OFFLOAD)) {
+		tdes3_cic = net_pkt_is_chksum_done(pkt) ? XGMAC_TDES3_CS_IP_HDR
+							: XGMAC_TDES3_CS_EN_MSK;
+	}
+
+	pkt_len = net_pkt_get_len(pkt);
 	context.q_id = net_tx_priority2tc(net_pkt_priority(pkt));
 	context.descmeta = (struct xgmac_dma_tx_desc_meta *)&dev_data->tx_desc_meta[context.q_id];
 	context.pkt_desc_id = context.descmeta->next_to_use;
 	/* lock the TX desc ring while acquiring the resources */
 	(void)k_mutex_lock(&(context.descmeta->ring_lock), K_FOREVER);
 	(void)net_pkt_ref(pkt);
-	LOG_DBG("%s: %p packet referanced for tx", dev->name, pkt);
+	LOG_DBG("%s: %p packet referenced for tx", dev->name, pkt);
 	tdes3_fd_flg = XGMAC_TDES3_FD;
-	for (struct net_buf *frag = pkt->frags; frag; frag = frag->frags) {
+	NET_PKT_FRAG_FOR_EACH(pkt, frag) {
 		ret = k_sem_take(&context.descmeta->free_tx_descs_sem, K_MSEC(1));
 		if (ret != 0) {
 			LOG_DBG("%s: enough free tx descriptors are not available", dev->name);
@@ -1404,15 +1415,11 @@ static int eth_dwc_xgmac_send(const struct device *dev, struct net_pkt *pkt)
 							       (context.q_id * dma_ch_cfg->tdrl) +
 							       context.pkt_desc_id);
 		arch_dcache_invd_range(context.tx_desc, sizeof(context.tx_desc));
-		arch_dcache_flush_range(frag->data, CONFIG_NET_BUF_DATA_SIZE);
+		arch_dcache_flush_range(frag->data, frag->len);
 		context.tx_desc->tdes0 = (uint32_t)POINTER_TO_UINT(frag->data);
 		context.tx_desc->tdes1 = (uint32_t)(POINTER_TO_UINT(frag->data) >> 32u);
 		tdes2_flgs = frag->len;
-		tdes3_flgs = XGMAC_TDES3_OWN | tdes3_fd_flg |
-#ifdef CONFIG_ETH_DWC_XGMAC_TX_CS_OFFLOAD
-			     XGMAC_TDES3_CS_EN_MSK |
-#endif
-			     net_pkt_get_len(pkt);
+		tdes3_flgs = XGMAC_TDES3_OWN | tdes3_fd_flg | tdes3_cic | pkt_len;
 		tdes3_fd_flg = 0;
 
 		if (!frag->frags) { /* check last fragment of the packet */
@@ -1450,9 +1457,6 @@ static int eth_dwc_xgmac_send(const struct device *dev, struct net_pkt *pkt)
 	update_desc_tail_ptr(dev, context.q_id, (uint32_t)context.descmeta->desc_tail_addr);
 	/* unlock the TX desc ring */
 	(void)k_mutex_unlock(&(context.descmeta->ring_lock));
-
-	UPDATE_ETH_STATS_TX_BYTE_CNT(dev_data, net_pkt_get_len(pkt));
-	UPDATE_ETH_STATS_TX_PKT_CNT(dev_data, 1u);
 
 	return 0;
 
@@ -1521,9 +1525,13 @@ static inline void disable_filter_for_mac_addr(const struct device *dev, uint8_t
  *          (1) if existing configuration is equals to input configuration
  *         -ENOTSUP for invalid config type
  */
-static int eth_dwc_xgmac_set_config(const struct device *dev, enum ethernet_config_type type,
+static int eth_dwc_xgmac_set_config(const struct device *dev,
+				    struct net_if *iface __unused,
+				    enum ethernet_config_type type,
 				    const struct ethernet_config *config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_dwc_xgmac_dev_data *dev_data = (struct eth_dwc_xgmac_dev_data *)dev->data;
 
 	int retval = 0;
@@ -1532,11 +1540,7 @@ static int eth_dwc_xgmac_set_config(const struct device *dev, enum ethernet_conf
 	switch (type) {
 	case ETHERNET_CONFIG_TYPE_MAC_ADDRESS:
 		memcpy(dev_data->mac_addr, config->mac_address.addr, ETH_MAC_ADDRESS_SIZE);
-		retval = net_if_set_link_addr(dev_data->iface, dev_data->mac_addr,
-					      ETH_MAC_ADDRESS_SIZE, NET_LINK_ETHERNET);
-		if (retval == 0) {
-			dwxgmac_set_mac_addr_by_idx(dev, dev_data->mac_addr, 0u, false);
-		}
+		dwxgmac_set_mac_addr_by_idx(dev, dev_data->mac_addr, 0u, false);
 		break;
 #if (!CONFIG_ETH_DWC_XGMAC_PROMISCUOUS_EXCEPTION && CONFIG_NET_PROMISCUOUS_MODE)
 
@@ -1596,9 +1600,9 @@ static int eth_dwc_xgmac_set_config(const struct device *dev, enum ethernet_conf
  * @param dev Pointer to the ethernet device
  * @return Enumeration containing the current XGMAC device's capabilities
  */
-static enum ethernet_hw_caps eth_dwc_xgmac_get_capabilities(const struct device *dev)
+static enum ethernet_hw_caps eth_dwc_xgmac_get_capabilities(const struct device *dev __unused,
+							    struct net_if *iface __unused)
 {
-	ARG_UNUSED(dev);
 	enum ethernet_hw_caps caps = (enum ethernet_hw_caps)0;
 
 	caps = (ETHERNET_LINK_1000BASE | ETHERNET_LINK_100BASE | ETHERNET_LINK_10BASE);
@@ -1630,22 +1634,24 @@ static enum ethernet_hw_caps eth_dwc_xgmac_get_capabilities(const struct device 
  * @param dev Pointer to the ethernet device
  * @return Pointer to the current XGMAC device's statistics data
  */
-static struct net_stats_eth *eth_dwc_xgmac_stats(const struct device *dev)
+static struct net_stats_eth *eth_dwc_xgmac_stats(const struct device *dev,
+						 struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_dwc_xgmac_dev_data *dev_data = (struct eth_dwc_xgmac_dev_data *)dev->data;
 
 	return &dev_data->stats;
 }
 #endif
 
-static const struct ethernet_api eth_dwc_xgmac_apis = {
+static DEVICE_API(ethernet, eth_dwc_xgmac_apis) = {
 	.iface_api.init = eth_dwc_xgmac_iface_init,
 	.send = eth_dwc_xgmac_send,
 	.start = eth_dwc_xgmac_start_device,
 	.stop = eth_dwc_xgmac_stop_device,
 	.get_capabilities = eth_dwc_xgmac_get_capabilities,
 	.set_config = eth_dwc_xgmac_set_config,
-	.get_config = eth_dwc_xgmac_get_config,
 #ifdef CONFIG_NET_STATISTICS_ETHERNET
 	.get_stats = eth_dwc_xgmac_stats,
 #endif /* CONFIG_NET_STATISTICS_ETHERNET */
@@ -1720,7 +1726,6 @@ static const struct ethernet_api eth_dwc_xgmac_apis = {
 		.num_rx_Qs = DT_INST_PROP(port, num_rx_queues),                                    \
 		.num_dma_chnl = DT_INST_PROP(port, num_dma_ch),                                    \
 		.num_TCs = DT_INST_PROP(port, num_tc),                                             \
-		.mtu = DT_INST_PROP(port, max_frame_size),                                         \
 		.tx_fifo_size = DT_INST_PROP(port, tx_fifo_size),                                  \
 		.rx_fifo_size = DT_INST_PROP(port, rx_fifo_size),                                  \
 		.dma_cfg.wr_osr_lmt = DT_INST_PROP(port, wr_osr_lmt),                              \
@@ -1764,7 +1769,7 @@ static const struct ethernet_api eth_dwc_xgmac_apis = {
 	ETH_NET_DEVICE_DT_INST_DEFINE(port, eth_dwc_xgmac_dev_init, NULL,                          \
 				      &eth_dwc_xgmac##port##_dev_data,                             \
 				      &eth_dwc_xgmac##port##_dev_cfg, CONFIG_ETH_INIT_PRIORITY,    \
-				      &eth_dwc_xgmac_apis, DT_INST_PROP(port, max_frame_size));
+				      &eth_dwc_xgmac_apis, NET_ETH_MTU);
 
 /* Top-level device initialization macro - bundles all of the above */
 #define ETH_DWC_XGMAC_INITIALIZE(port)                                                             \

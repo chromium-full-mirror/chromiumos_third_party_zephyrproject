@@ -22,6 +22,9 @@ LOG_MODULE_REGISTER(virtio_mmio, CONFIG_VIRTIO_LOG_LEVEL);
 #define VIRTIO_MMIO_SUPPORTED_VERSION 2
 #define VIRTIO_MMIO_INVALID_DEVICE_ID 0
 
+/* number of 32-bit words needed to hold all negotiable feature bits */
+#define VIRTIO_MMIO_FEATURE_WORDS (DEV_TYPE_FEAT_RANGE_1_END / 32 + 1)
+
 #define DEV_CFG(dev)  ((const struct virtio_mmio_config *)(dev)->config)
 #define DEV_DATA(dev) ((struct virtio_mmio_data *)(dev)->data)
 
@@ -31,12 +34,16 @@ struct virtio_mmio_data {
 	struct virtq *virtqueues;
 	uint16_t virtqueue_count;
 
+	/* shadow of the write-only DRIVER_FEATURES register */
+	uint32_t driver_features[VIRTIO_MMIO_FEATURE_WORDS];
+
 	struct k_spinlock isr_lock;
 	struct k_spinlock notify_lock;
 };
 
 struct virtio_mmio_config {
 	DEVICE_MMIO_NAMED_ROM(reg_base);
+	size_t dev_cfg_len;
 };
 
 static inline uint32_t virtio_mmio_read32(const struct device *dev, uint32_t offset)
@@ -55,6 +62,19 @@ static inline void virtio_mmio_write32(const struct device *dev, uint32_t offset
 
 	sys_write32(sys_cpu_to_le32(val), reg);
 	barrier_dmem_fence_full();
+}
+
+static void virtio_mmio_write_addr64(const struct device *dev, uint32_t offset_low,
+				     uint32_t offset_high, void *addr)
+{
+	uintptr_t phys_addr = k_mem_phys_addr(addr);
+
+	virtio_mmio_write32(dev, offset_low, phys_addr & UINT32_MAX);
+#ifdef CONFIG_64BIT
+	virtio_mmio_write32(dev, offset_high, phys_addr >> 32);
+#else
+	virtio_mmio_write32(dev, offset_high, 0);
+#endif /* CONFIG_64BIT */
 }
 
 static void virtio_mmio_isr(const struct device *dev)
@@ -79,6 +99,11 @@ struct virtq *virtio_mmio_get_virtqueue(const struct device *dev, uint16_t queue
 static void virtio_mmio_notify_queue(const struct device *dev, uint16_t queue_idx)
 {
 	struct virtio_mmio_data *data = dev->data;
+	struct virtq *vq = virtio_mmio_get_virtqueue(dev, queue_idx);
+
+	if (vq != NULL && !virtq_notification_needed(vq)) {
+		return;
+	}
 
 	k_spinlock_key_t key = k_spin_lock(&data->notify_lock);
 
@@ -87,11 +112,16 @@ static void virtio_mmio_notify_queue(const struct device *dev, uint16_t queue_id
 	k_spin_unlock(&data->notify_lock, key);
 }
 
-static void *virtio_mmio_get_device_specific_config(const struct device *dev)
+static void *virtio_mmio_get_device_specific_config(const struct device *dev, size_t *len)
 {
+	const struct virtio_mmio_config *cfg = DEV_CFG(dev);
 	const mem_addr_t reg = DEVICE_MMIO_NAMED_GET(dev, reg_base) + VIRTIO_MMIO_CONFIG;
 
 	barrier_dmem_fence_full();
+
+	if (len != NULL) {
+		*len = cfg->dev_cfg_len;
+	}
 
 	return (void *)reg;
 }
@@ -106,17 +136,24 @@ static bool virtio_mmio_read_device_feature_bit(const struct device *dev, int bi
 
 static void virtio_mmio_write_driver_feature_bit(const struct device *dev, int bit, bool value)
 {
-	const uint32_t mask = sys_cpu_to_le32(BIT(bit % 32));
+	struct virtio_mmio_data *data = dev->data;
+	const uint32_t word_n = bit / 32;
+	const uint32_t mask = BIT(bit % 32);
 
-	virtio_mmio_write32(dev, VIRTIO_MMIO_DRIVER_FEATURES_SEL, bit / 32);
-
-	const uint32_t regval = virtio_mmio_read32(dev, VIRTIO_MMIO_DRIVER_FEATURES);
-
+	/*
+	 * DRIVER_FEATURES is a write-only register (see spec 4.2.2.2), so the
+	 * feature bits have to be accumulated in a driver-side shadow and
+	 * written as complete words; a read-modify-write of the register
+	 * would erase every bit previously written to the same word.
+	 */
 	if (value) {
-		virtio_mmio_write32(dev, VIRTIO_MMIO_DRIVER_FEATURES, regval | mask);
+		data->driver_features[word_n] |= mask;
 	} else {
-		virtio_mmio_write32(dev, VIRTIO_MMIO_DRIVER_FEATURES, regval & ~mask);
+		data->driver_features[word_n] &= ~mask;
 	}
+
+	virtio_mmio_write32(dev, VIRTIO_MMIO_DRIVER_FEATURES_SEL, word_n);
+	virtio_mmio_write32(dev, VIRTIO_MMIO_DRIVER_FEATURES, data->driver_features[word_n]);
 }
 
 static bool virtio_mmio_read_status_bit(const struct device *dev, int bit)
@@ -128,7 +165,7 @@ static bool virtio_mmio_read_status_bit(const struct device *dev, int bit)
 
 static void virtio_mmio_write_status_bit(const struct device *dev, int bit)
 {
-	const uint32_t mask = sys_cpu_to_le32(BIT(bit));
+	const uint32_t mask = BIT(bit);
 	const uint32_t val = virtio_mmio_read32(dev, VIRTIO_MMIO_STATUS);
 
 	virtio_mmio_write32(dev, VIRTIO_MMIO_STATUS, val | mask);
@@ -161,7 +198,7 @@ static void virtio_mmio_reset(const struct device *dev)
 {
 	virtio_mmio_write32(dev, VIRTIO_MMIO_STATUS, 0);
 
-	while (virtio_mmio_read_status_bit(dev, VIRTIO_MMIO_STATUS) != 0) {
+	while (virtio_mmio_read32(dev, VIRTIO_MMIO_STATUS) != 0) {
 	}
 }
 
@@ -180,18 +217,12 @@ static int virtio_mmio_set_virtqueue(const struct device *dev, uint16_t virtqueu
 	}
 
 	virtio_mmio_write32(dev, VIRTIO_MMIO_QUEUE_SIZE, virtqueue->num);
-	virtio_mmio_write32(dev, VIRTIO_MMIO_QUEUE_DESC_LOW,
-			    k_mem_phys_addr(virtqueue->desc) & UINT32_MAX);
-	virtio_mmio_write32(dev, VIRTIO_MMIO_QUEUE_DESC_HIGH,
-			    k_mem_phys_addr(virtqueue->desc) >> 32);
-	virtio_mmio_write32(dev, VIRTIO_MMIO_QUEUE_AVAIL_LOW,
-			    k_mem_phys_addr(virtqueue->avail) & UINT32_MAX);
-	virtio_mmio_write32(dev, VIRTIO_MMIO_QUEUE_AVAIL_HIGH,
-			    k_mem_phys_addr(virtqueue->avail) >> 32);
-	virtio_mmio_write32(dev, VIRTIO_MMIO_QUEUE_USED_LOW,
-			    k_mem_phys_addr(virtqueue->used) & UINT32_MAX);
-	virtio_mmio_write32(dev, VIRTIO_MMIO_QUEUE_USED_HIGH,
-			    k_mem_phys_addr(virtqueue->used) >> 32);
+	virtio_mmio_write_addr64(dev, VIRTIO_MMIO_QUEUE_DESC_LOW, VIRTIO_MMIO_QUEUE_DESC_HIGH,
+				 virtqueue->desc);
+	virtio_mmio_write_addr64(dev, VIRTIO_MMIO_QUEUE_AVAIL_LOW, VIRTIO_MMIO_QUEUE_AVAIL_HIGH,
+				 virtqueue->avail);
+	virtio_mmio_write_addr64(dev, VIRTIO_MMIO_QUEUE_USED_LOW, VIRTIO_MMIO_QUEUE_USED_HIGH,
+				 virtqueue->used);
 
 	virtio_mmio_write32(dev, VIRTIO_MMIO_QUEUE_READY, 1);
 
@@ -309,17 +340,23 @@ static int virtio_mmio_init_common(const struct device *dev)
 };
 
 #define VIRTIO_MMIO_DEFINE(inst)                                                                   \
+	BUILD_ASSERT(DT_INST_REG_SIZE(inst) >= VIRTIO_MMIO_CONFIG,                                 \
+		     "virtio-mmio reg region too small for config space");                         \
 	static struct virtio_mmio_data virtio_mmio_data##inst;                                     \
 	static struct virtio_mmio_config virtio_mmio_config##inst = {                              \
 		DEVICE_MMIO_NAMED_ROM_INIT(reg_base, DT_DRV_INST(inst)),                           \
+		.dev_cfg_len = DT_INST_REG_SIZE(inst) - VIRTIO_MMIO_CONFIG,            \
 	};                                                                                         \
 	static int virtio_mmio_init##inst(const struct device *dev)                                \
 	{                                                                                          \
 		IRQ_CONNECT(DT_INST_IRQN(inst), DT_INST_IRQ(inst, priority), virtio_mmio_isr,      \
 			    DEVICE_DT_INST_GET(inst), 0);                                          \
 		int ret = virtio_mmio_init_common(dev);                                            \
+		if (ret != 0) {                                                                    \
+			return ret;                                                                \
+		}                                                                                  \
 		irq_enable(DT_INST_IRQN(inst));                                                    \
-		return ret;                                                                        \
+		return 0;                                                                          \
 	}                                                                                          \
 	DEVICE_DT_INST_DEFINE(inst, virtio_mmio_init##inst, NULL, &virtio_mmio_data##inst,         \
 			      &virtio_mmio_config##inst, POST_KERNEL, 0, &virtio_mmio_driver_api);

@@ -8,12 +8,12 @@
 #include <zephyr/dt-bindings/gpio/gpio.h>
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 #include <zephyr/dt-bindings/pwm/pwm.h>
-#include <arm/nxp/nxp_s32k146.dtsi>
+#include <arm/nxp/s32/nxp_s32k146.dtsi>
 #include "ucans32k1sic-pinctrl.dtsi"
 
 / {
-	model = "NXP UCANS32K1SIC";
 	compatible = "nxp,ucans32k1sic";
+	model = "NXP UCANS32K1SIC";
 
 	chosen {
 		zephyr,sram = &sram_l;

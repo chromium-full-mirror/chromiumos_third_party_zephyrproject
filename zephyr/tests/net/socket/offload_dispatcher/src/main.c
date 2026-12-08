@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <zephyr/posix/fcntl.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/net/dummy.h>
 #include <zephyr/net/net_if.h>
@@ -301,7 +300,7 @@ static void offloaded_1_iface_init(struct net_if *iface)
 	net_if_socket_offload_set(iface, offload_1_socket);
 }
 
-static struct offloaded_if_api offloaded_1_if_api = {
+static DEVICE_API(offloaded_if, offloaded_1_if_api) = {
 	.iface_api.init = offloaded_1_iface_init,
 };
 
@@ -363,7 +362,7 @@ static void offloaded_2_iface_init(struct net_if *iface)
 	net_if_socket_offload_set(iface, offload_2_socket);
 }
 
-static struct offloaded_if_api offloaded_2_if_api = {
+static DEVICE_API(offloaded_if, offloaded_2_if_api) = {
 	.iface_api.init = offloaded_2_iface_init,
 };
 
@@ -393,7 +392,7 @@ static int dummy_native_dev_send(const struct device *dev, struct net_pkt *pkt)
 	return 0;
 }
 
-static const struct dummy_api dummy_native_dev_api = {
+static DEVICE_API(dummy, dummy_native_dev_api) = {
 	.iface_api.init = dummy_native_iface_init,
 	.send = dummy_native_dev_send,
 };
@@ -425,7 +424,7 @@ static void test_socket_setup_udp(void *dummy)
 
 	zassert_true(test_sock >= 0, "Failed to create socket");
 	zassert_false(test_socket_ctx[OFFLOAD_1].socket_called,
-		      "Socket should'nt have been dispatched yet");
+		      "Socket shouldn't have been dispatched yet");
 }
 
 static void test_socket_setup_tls(void *dummy)
@@ -436,7 +435,7 @@ static void test_socket_setup_tls(void *dummy)
 	test_sock = zsock_socket(NET_AF_INET, NET_SOCK_STREAM, NET_IPPROTO_TLS_1_2);
 	zassert_true(test_sock >= 0, "Failed to create socket");
 	zassert_false(test_socket_ctx[OFFLOAD_1].socket_called,
-		      "Socket should'nt have been dispatched yet");
+		      "Socket shouldn't have been dispatched yet");
 }
 
 static void test_socket_teardown(void *dummy)
@@ -461,9 +460,9 @@ ZTEST(net_socket_offload_close, test_close_not_bound)
 
 	zassert_equal(0, ret, "close() failed");
 	zassert_false(test_socket_ctx[OFFLOAD_1].socket_called,
-		      "Socket should'nt have been dispatched");
+		      "Socket shouldn't have been dispatched");
 	zassert_false(test_socket_ctx[OFFLOAD_1].close_called,
-		      "close() should'nt have been dispatched");
+		      "close() shouldn't have been dispatched");
 }
 
 /* Verify that socket is automatically dispatched to a default socket
@@ -473,12 +472,12 @@ ZTEST(net_socket_offload_udp, test_fcntl_not_bound)
 {
 	int ret;
 
-	ret = zsock_fcntl(test_sock, F_SETFL, 0);
-	zassert_equal(0, ret, "fcntl() failed");
+	ret = zsock_fcntl(test_sock, ZVFS_F_SETFL, 0);
+	zassert_equal(0, ret, "zsock_fcntl() failed");
 	zassert_true(test_socket_ctx[OFFLOAD_1].socket_called,
 		     "Socket should've been dispatched");
 	zassert_true(test_socket_ctx[OFFLOAD_1].ioctl_called,
-		     "fcntl() should've been dispatched");
+		     "zsock_fcntl() should've been dispatched");
 }
 
 /* Verify that socket is automatically dispatched to a default socket

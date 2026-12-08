@@ -16,8 +16,8 @@
  */
 
 / {
-	model = "STMicroelectronics STM32H745ZI-Q-NUCLEO board";
 	compatible = "st,stm32h745zi-q-nucleo";
+	model = "STMicroelectronics STM32H745ZI-Q-NUCLEO board";
 
 	/* HW resources belonging to CM7 */
 	chosen {
@@ -41,6 +41,7 @@
 	aliases {
 		led0 = &green_led;
 		pwm-led0 = &red_pwm_led;
+		rtc = &rtc;
 		sw0 = &user_button;
 	};
 };
@@ -59,9 +60,14 @@
 	status = "okay";
 };
 
+/*
+ * In its default hardware configuration, this board uses the
+ * SMPS as power supply which prevents entry in VOS0 power mode.
+ * Configure the board to run at the maximum VOS1 speed: 400 MHz.
+ */
 &pll {
 	div-m = <1>;
-	mul-n = <120>;
+	mul-n = <100>;
 	div-p = <2>;
 	div-q = <8>;
 	div-r = <2>;
@@ -71,7 +77,7 @@
 
 &rcc {
 	clocks = <&pll>;
-	clock-frequency = <DT_FREQ_M(480)>;
+	clock-frequency = <DT_FREQ_M(400)>;
 };
 
 &lpuart1 {
@@ -97,8 +103,10 @@
 &i2c1 {
 	pinctrl-0 = <&i2c1_scl_pb8 &i2c1_sda_pb9>;
 	pinctrl-names = "default";
-	status = "okay";
+	scl-gpios = <&gpiob 8 GPIO_ACTIVE_HIGH>;
+	sda-gpios = <&gpiob 9 GPIO_ACTIVE_HIGH>;
 	clock-frequency = <I2C_BITRATE_FAST>;
+	status = "okay";
 };
 
 &timers12 {
@@ -106,30 +114,30 @@
 	status = "okay";
 
 	pwm12: pwm {
-		status = "okay";
 		pinctrl-0 = <&tim12_ch1_pb14>;
 		pinctrl-names = "default";
+		status = "okay";
 	};
 };
 
 &mac {
-	status = "okay";
 	pinctrl-0 = <&eth_ref_clk_pa1
 		     &eth_crs_dv_pa7
 		     &eth_rxd0_pc4
 		     &eth_rxd1_pc5
 		     &eth_tx_en_pg11
 		     &eth_txd0_pg13
-		     &eth_txd1_pb13>;
+		     &eth_txd1_pb13
+		     &eth_mdio_pa2
+		     &eth_mdc_pc1>;
 	pinctrl-names = "default";
 	phy-connection-type = "rmii";
 	phy-handle = <&eth_phy>;
+	status = "okay";
 };
 
 &mdio {
 	status = "okay";
-	pinctrl-0 = <&eth_mdio_pa2 &eth_mdc_pc1>;
-	pinctrl-names = "default";
 
 	eth_phy: ethernet-phy@0 {
 		compatible = "ethernet-phy";

@@ -6,6 +6,8 @@
 
 #if defined(CONFIG_SOC_SERIES_STM32C0X)
 #include <stm32c0xx_ll_wwdg.h>
+#elif defined(CONFIG_SOC_SERIES_STM32C5X)
+#include <stm32c5xx_ll_wwdg.h>
 #elif defined(CONFIG_SOC_SERIES_STM32F0X)
 #include <stm32f0xx_ll_wwdg.h>
 #elif defined(CONFIG_SOC_SERIES_STM32F1X)
@@ -22,8 +24,12 @@
 #include <stm32g0xx_ll_wwdg.h>
 #elif defined(CONFIG_SOC_SERIES_STM32G4X)
 #include <stm32g4xx_ll_wwdg.h>
+#elif defined(CONFIG_SOC_SERIES_STM32G5X)
+#include <stm32g5xx_ll_wwdg.h>
 #elif defined(CONFIG_SOC_SERIES_STM32H5X)
 #include <stm32h5xx_ll_wwdg.h>
+#elif defined(CONFIG_SOC_SERIES_STM32H7PX)
+#include <stm32h7pxx_ll_wwdg.h>
 #elif defined(CONFIG_SOC_SERIES_STM32H7RSX)
 #include <stm32h7rsxx_ll_wwdg.h>
 #elif defined(CONFIG_SOC_SERIES_STM32H7X)

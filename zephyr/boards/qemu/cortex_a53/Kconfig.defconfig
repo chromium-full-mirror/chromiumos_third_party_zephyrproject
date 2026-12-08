@@ -9,16 +9,13 @@ config BUILD_OUTPUT_BIN
 config MAX_THREAD_BYTES
 	default 3
 
-if NETWORKING
+# The board has plenty of RAM to buffer the gcov coverage data, so coverage
+# reports can be gathered via the custom gcov library (COVERAGE_GCOV).
+config HAS_COVERAGE_SUPPORT
+	default y
 
-choice NET_QEMU_NETWORKING
-	default NET_QEMU_ETHERNET if QEMU_CORTEX_A53_ETH_E1000
-endchoice
-
-config NET_DRIVERS
-	default n if QEMU_CORTEX_A53_ETH_E1000
-
-endif # NETWORKING
+configdefault ETH_DRIVER
+	default y
 
 # QEMU PCI requires at least 256M of virtual space
 config KERNEL_VM_SIZE

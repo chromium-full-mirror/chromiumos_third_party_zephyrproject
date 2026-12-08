@@ -4,8 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef WIFI_CREDENTIALS_H__
-#define WIFI_CREDENTIALS_H__
+/**
+ * @file
+ * @brief Library for storing and loading Wi-Fi credentials.
+ * @ingroup wifi_credentials
+ */
+
+#ifndef ZEPHYR_INCLUDE_NET_WIFI_CREDENTIALS_H_
+#define ZEPHYR_INCLUDE_NET_WIFI_CREDENTIALS_H_
 
 #include <zephyr/types.h>
 #include <zephyr/net/wifi.h>
@@ -25,26 +31,26 @@ extern "C" {
  */
 
 
-/* this entry contains a BSSID */
+/** This entry contains a BSSID */
 #define WIFI_CREDENTIALS_FLAG_BSSID        BIT(0)
-/* this entry is to be preferred over others */
+/** This entry is to be preferred over others */
 #define WIFI_CREDENTIALS_FLAG_FAVORITE     BIT(1)
-/* this entry can use the 2.4 GHz band */
+/** This entry can use the 2.4 GHz band */
 #define WIFI_CREDENTIALS_FLAG_2_4GHz       BIT(2)
-/* this entry can use the 5 GHz band */
+/** This entry can use the 5 GHz band */
 #define WIFI_CREDENTIALS_FLAG_5GHz         BIT(3)
-/* this entry can use the 6 GHz band */
+/** This entry can use the 6 GHz band */
 #define WIFI_CREDENTIALS_FLAG_6GHz         BIT(4)
-/* this entry requires management frame protection */
+/** This entry requires management frame protection */
 #define WIFI_CREDENTIALS_FLAG_MFP_REQUIRED BIT(5)
-/* this entry disables management frame protection */
+/** This entry disables management frame protection */
 #define WIFI_CREDENTIALS_FLAG_MFP_DISABLED BIT(6)
-/* this entry has anonymous identity configured */
+/** This entry has anonymous identity configured */
 #define WIFI_CREDENTIALS_FLAG_ANONYMOUS_IDENTITY  BIT(7)
-/* this entry has key password configured */
+/** This entry has key password configured */
 #define WIFI_CREDENTIALS_FLAG_KEY_PASSWORD  BIT(8)
 
-/* Maximum length of the password */
+/** Maximum length of the password */
 #define WIFI_CREDENTIALS_MAX_PASSWORD_LEN                                                          \
 	MAX(WIFI_PSK_MAX_LEN, CONFIG_WIFI_CREDENTIALS_SAE_PASSWORD_LENGTH)
 
@@ -159,6 +165,7 @@ struct wifi_credentials_enterprise {
  * @return -ENOENT	No network with this SSID was found.
  * @return -EINVAL	A required buffer was NULL or invalid SSID length.
  * @return -EPROTO	The network with this SSID is not a personal network.
+ * @return -EACCES	The stored credentials could not be loaded.
  */
 int wifi_credentials_get_by_ssid_personal(const char *ssid, size_t ssid_len,
 					  enum wifi_security_type *type, uint8_t *bssid_buf,
@@ -168,6 +175,9 @@ int wifi_credentials_get_by_ssid_personal(const char *ssid, size_t ssid_len,
 
 /**
  * @brief Set credentials for given SSID.
+ *
+ * @note Storing credentials for an SSID that is already stored overwrites the existing
+ *       entry rather than adding a second one. Only distinct SSIDs consume storage slots.
  *
  * @param[in] ssid		SSID to look for
  * @param[in] ssid_len		length of SSID
@@ -184,6 +194,7 @@ int wifi_credentials_get_by_ssid_personal(const char *ssid, size_t ssid_len,
  * @return -EINVAL		A required buffer was NULL or security type is not supported.
  * @return -ENOTSUP		Security type is not supported.
  * @return -ENOBUFS		All slots are already taken.
+ * @return -EACCES		The stored credentials could not be loaded.
  */
 int wifi_credentials_set_personal(const char *ssid, size_t ssid_len, enum wifi_security_type type,
 				  const uint8_t *bssid, size_t bssid_len, const char *password,
@@ -201,6 +212,7 @@ int wifi_credentials_set_personal(const char *ssid, size_t ssid_len, enum wifi_s
  * @return -ENOENT		No network with this SSID was found.
  * @return -EINVAL		A required buffer was NULL or too small.
  * @return -EPROTO		The network with this SSID is not a personal network.
+ * @return -EACCES		The stored credentials could not be loaded.
  */
 int wifi_credentials_get_by_ssid_personal_struct(const char *ssid, size_t ssid_len,
 						 struct wifi_credentials_personal *buf);
@@ -208,12 +220,16 @@ int wifi_credentials_get_by_ssid_personal_struct(const char *ssid, size_t ssid_l
 /**
  * @brief Set credentials for given SSID by struct.
  *
+ * @note Storing credentials for an SSID that is already stored overwrites the existing
+ *       entry rather than adding a second one. Only distinct SSIDs consume storage slots.
+ *
  * @param[in] creds		credentials Pointer to struct from which credentials are loaded
  *
  * @return 0			Success.
  * @return -ENOENT		No network with this SSID was found.
  * @return -EINVAL		A required buffer was NULL or incorrect size.
  * @return -ENOBUFS		All slots are already taken.
+ * @return -EACCES		The stored credentials could not be loaded.
  */
 int wifi_credentials_set_personal_struct(const struct wifi_credentials_personal *creds);
 
@@ -224,12 +240,15 @@ int wifi_credentials_set_personal_struct(const struct wifi_credentials_personal 
  * @param[in] ssid_len		length of SSID
  *
  * @return			-ENOENT if No network with this SSID was found.
+ * @return			-EACCES if the stored credentials could not be loaded.
  * @return			0 on success, otherwise a negative error code
  */
 int wifi_credentials_delete_by_ssid(const char *ssid, size_t ssid_len);
 
 /**
  * @brief Check if credentials storage is empty.
+ *
+ * If the stored credentials could not be loaded, the storage is reported as empty.
  *
  * @return			true if credential storage is empty, otherwise false
  */
@@ -240,6 +259,10 @@ bool wifi_credentials_is_empty(void);
  *
  * This function deletes all Wi-Fi credentials that have been stored in the system.
  * It is typically used when you want to clear all saved networks.
+ * It also deletes the stored entries that could not be loaded, so it can be used to
+ * recover when the other functions return -EACCES.
+ * An entry that the backend can neither load nor remove is left in storage and its slot is
+ * not used.
  *
  * @return			0 on successful, otherwise a negative error code
  */
@@ -258,6 +281,8 @@ typedef void (*wifi_credentials_ssid_cb)(void *cb_arg, const char *ssid, size_t 
 /**
  * @brief Call callback for each registered SSID.
  *
+ * If the stored credentials could not be loaded, the callback is not called.
+ *
  * @param cb		callback
  * @param cb_arg	argument for callback function
  */
@@ -269,4 +294,4 @@ void wifi_credentials_for_each_ssid(wifi_credentials_ssid_cb cb, void *cb_arg);
 
 /** @} */
 
-#endif /* WIFI_CREDENTIALS_H__ */
+#endif /* ZEPHYR_INCLUDE_NET_WIFI_CREDENTIALS_H_ */

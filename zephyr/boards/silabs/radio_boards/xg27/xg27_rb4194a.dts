@@ -6,6 +6,8 @@
 
 /dts-v1/;
 #include <silabs/xg27/efr32mg27c140f768im40.dtsi>
+#include <silabs/xg27/clock-hfrcodpll.dtsi>
+#include <silabs/xg27/clock-lfxo.dtsi>
 #include <zephyr/dt-bindings/adc/silabs-adc.h>
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 #include <zephyr/dt-bindings/pwm/pwm.h>
@@ -13,10 +15,11 @@
 #include "xg27_rb4194a-pinctrl.dtsi"
 
 / {
-	model = "Silicon Labs xG27-RB4194A";
 	compatible = "silabs,xg27_rb4194a", "silabs,efr32mg27";
+	model = "Silicon Labs xG27-RB4194A";
 
 	chosen {
+		zephyr,bt-c2h-uart = &usart1;
 		zephyr,bt-hci = &bt_hci_silabs;
 		zephyr,code-partition = &slot0_partition;
 		zephyr,console = &usart1;
@@ -137,14 +140,9 @@
 	};
 };
 
-&cpu0 {
-	clock-frequency = <76800000>;
-};
-
 &itm {
 	pinctrl-0 = <&itm_default>;
 	pinctrl-names = "default";
-	swo-ref-frequency = <DT_FREQ_K(76800)>;
 };
 
 &hfxo {
@@ -157,32 +155,6 @@
 	ctune = <37>;
 	precision = <50>;
 	status = "okay";
-};
-
-&hfrcodpll {
-	clock-frequency = <DT_FREQ_K(76800)>;
-	clocks = <&hfxo>;
-	dpll-autorecover;
-	dpll-edge = "fall";
-	dpll-lock = "phase";
-	dpll-m = <1919>;
-	dpll-n = <3839>;
-};
-
-&em23grpaclk {
-	clocks = <&lfxo>;
-};
-
-&em4grpaclk {
-	clocks = <&lfxo>;
-};
-
-&rtccclk {
-	clocks = <&lfxo>;
-};
-
-&wdog0clk {
-	clocks = <&lfxo>;
 };
 
 &usart1 {
@@ -210,9 +182,9 @@
 	clock-frequency = <DT_FREQ_M(8)>;
 	pinctrl-0 = <&eusart0_default>;
 	pinctrl-names = "default";
-	status = "okay";
 
 	cs-gpios = <&gpioa 4 GPIO_ACTIVE_LOW>, <&gpioc 6 GPIO_ACTIVE_HIGH>;
+	status = "okay";
 
 	mx25r80: mx25r8035f@0 {
 		compatible = "jedec,spi-nor";
@@ -220,10 +192,10 @@
 		dpd-wakeup-sequence = <30000 20 35000>;
 		has-dpd;
 		jedec-id = [c2 28 14];
-		mxicy,mx25r-power-mode = "low-power";
 		size = <0x800000>;
 		spi-max-frequency = <DT_FREQ_M(33)>;
 		t-enter-dpd = <0>;
+		mxicy,mx25r-power-mode = "low-power";
 		zephyr,pm-device-runtime-auto;
 	};
 
@@ -277,7 +249,7 @@
 &gpiob {
 	status = "okay";
 
-	vcom-enable {
+	vcom_enable: vcom-enable {
 		gpio-hog;
 		gpios = <4 GPIO_ACTIVE_HIGH>;
 		output-high;
@@ -320,26 +292,30 @@
 
 &flash0 {
 	partitions {
-		compatible = "fixed-partitions";
+		ranges;
 		#address-cells = <1>;
 		#size-cells = <1>;
 
 		boot_partition: partition@0 {
+			compatible = "zephyr,mapped-partition";
 			reg = <0x00000000 DT_SIZE_K(48)>;
 			label = "mcuboot";
 		};
 
 		slot0_partition: partition@c000 {
+			compatible = "zephyr,mapped-partition";
 			reg = <0x0000c000 DT_SIZE_K(344)>;
 			label = "image-0";
 		};
 
 		slot1_partition: partition@62000 {
+			compatible = "zephyr,mapped-partition";
 			reg = <0x00062000 DT_SIZE_K(344)>;
 			label = "image-1";
 		};
 
 		storage_partition: partition@b8000 {
+			compatible = "zephyr,mapped-partition";
 			reg = <0x000b8000 DT_SIZE_K(32)>;
 			label = "storage";
 		};

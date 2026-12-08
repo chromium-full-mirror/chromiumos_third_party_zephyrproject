@@ -10,7 +10,6 @@
 #include <soc.h>
 #include <zephyr/sys/printk.h>
 #include <udma.h>
-#include <pad_ctrl.h>
 #include <zephyr/drivers/pinctrl.h>
 
 struct sy1xx_uart_config {
@@ -304,7 +303,7 @@ static DEVICE_API(uart, sy1xx_uart_driver_api) = {
                                                                                                    \
 	};                                                                                         \
                                                                                                    \
-	DEVICE_DT_INST_DEFINE(n, &sy1xx_uart_init, NULL, &sy1xx_uart_##n##_data,                   \
+	DEVICE_DT_INST_DEFINE(n, sy1xx_uart_init, NULL, &sy1xx_uart_##n##_data,                    \
 			      &sy1xx_uart_##n##_cfg, PRE_KERNEL_1, CONFIG_SERIAL_INIT_PRIORITY,    \
 			      &sy1xx_uart_driver_api);
 

@@ -43,6 +43,8 @@ struct wdt_cc23x0_config {
 
 static int wdt_cc23x0_install_timeout(const struct device *dev, const struct wdt_timeout_cfg *cfg)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_cc23x0_data *data = dev->data;
 
 	/* window watchdog not supported */
@@ -63,6 +65,8 @@ static int wdt_cc23x0_install_timeout(const struct device *dev, const struct wdt
 
 static int wdt_cc23x0_setup(const struct device *dev, uint8_t options)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_cc23x0_config *config = dev->config;
 
 	/* Stall the WDT counter when halted by debugger */
@@ -84,6 +88,8 @@ static int wdt_cc23x0_disable(const struct device *dev)
 
 static int wdt_cc23x0_feed(const struct device *dev, int channel_id)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	ARG_UNUSED(channel_id);
 
 	const struct wdt_cc23x0_config *config = dev->config;
@@ -91,13 +97,6 @@ static int wdt_cc23x0_feed(const struct device *dev, int channel_id)
 
 	CC23X0_WDT_UNLOCK(config->base);
 	CC23X0_WDT_FEED(config->base, data->reload);
-
-	return 0;
-}
-
-static int wdt_cc23x0_init(const struct device *dev)
-{
-	ARG_UNUSED(dev);
 
 	return 0;
 }
@@ -111,12 +110,11 @@ static DEVICE_API(wdt, wdt_cc23x0_api) = {
 
 #define CC23X0_WDT_INIT(index)                                                                     \
 	static struct wdt_cc23x0_data wdt_cc23x0_data_##index = {                                  \
-		.reload = WDT_MS_TO_TICKS(CONFIG_WDT_CC23X0_INITIAL_TIMEOUT),                      \
 	};                                                                                         \
 	static struct wdt_cc23x0_config wdt_cc23x0_config_##index = {                              \
 		.base = DT_INST_REG_ADDR(index),                                                   \
 	};                                                                                         \
-	DEVICE_DT_INST_DEFINE(index, wdt_cc23x0_init, NULL, &wdt_cc23x0_data_##index,              \
+	DEVICE_DT_INST_DEFINE(index, NULL, NULL, &wdt_cc23x0_data_##index,              \
 			      &wdt_cc23x0_config_##index, POST_KERNEL,                             \
 			      CONFIG_KERNEL_INIT_PRIORITY_DEFAULT, &wdt_cc23x0_api);
 

@@ -13,6 +13,8 @@ extern "C" {
 /**
  * @defgroup mdf_interface_npm2100 MFD NPM2100 Interface
  * @ingroup mfd_interfaces
+ * @since 4.1
+ * @version 0.1.0
  * @{
  */
 
@@ -20,7 +22,7 @@ extern "C" {
 #include <stdint.h>
 
 #include <zephyr/device.h>
-#include <zephyr/drivers/gpio.h>
+#include <zephyr/sys/slist.h>
 
 enum mfd_npm2100_event {
 	NPM2100_EVENT_SYS_DIETEMP_WARN,
@@ -47,6 +49,41 @@ enum mfd_npm2100_event {
 	NPM2100_EVENT_MAX
 };
 
+/** @brief Mask of BIT(NPM2100_EVENT_*) values. */
+typedef uint32_t npm2100_event_t;
+
+struct mfd_npm2100_event_callback;
+
+/**
+ * @brief Handler for nPM2100 events.
+ *
+ * Called from the system workqueue with one matching event per invocation,
+ * before clearing the PMIC events. A failed clear can repeat a notification.
+ *
+ * @param dev nPM2100 MFD device.
+ * @param cb Callback that owns this handler.
+ * @param events Mask containing the single event being reported.
+ */
+typedef void (*npm2100_callback_handler_t)(const struct device *dev,
+					   struct mfd_npm2100_event_callback *cb,
+					   npm2100_event_t events);
+
+/**
+ * @brief nPM2100 event callback.
+ *
+ * Keep the callback valid while registered and during dispatch. A handler
+ * may remove its own callback, but not another callback. List updates from
+ * other threads must be serialized with each other and with dispatch.
+ */
+struct mfd_npm2100_event_callback {
+	/** Internal list node. */
+	sys_snode_t node;
+	/** Events to subscribe to, as a bitwise OR of BIT(NPM2100_EVENT_*) values. */
+	npm2100_event_t event_mask;
+	/** Handler called for a matching event. */
+	npm2100_callback_handler_t handler;
+};
+
 enum mfd_npm2100_timer_mode {
 	NPM2100_TIMER_MODE_GENERAL_PURPOSE,
 	NPM2100_TIMER_MODE_WDT_RESET,
@@ -63,9 +100,8 @@ enum mfd_npm2100_timer_mode {
  * @param dev npm2100 mfd device
  * @param time_ms timer value in ms
  * @param mode timer mode
- * @retval 0 If successful
- * @retval -EINVAL if time value is too large
- * @retval -errno In case of any bus error (see i2c_write_dt())
+ * @return 0 on success, negative errno value on failure (see i2c_write_dt()).
+ * @retval -EINVAL Time value is too large.
  */
 int mfd_npm2100_set_timer(const struct device *dev, uint32_t time_ms,
 			  enum mfd_npm2100_timer_mode mode);
@@ -74,8 +110,7 @@ int mfd_npm2100_set_timer(const struct device *dev, uint32_t time_ms,
  * @brief Start npm2100 timer
  *
  * @param dev npm2100 mfd device
- * @retval 0 If successful
- * @retval -errno In case of any bus error (see i2c_write_dt())
+ * @return 0 on success, negative errno value on failure (see i2c_write_dt()).
  */
 int mfd_npm2100_start_timer(const struct device *dev);
 
@@ -83,8 +118,7 @@ int mfd_npm2100_start_timer(const struct device *dev);
  * @brief npm2100 full power reset
  *
  * @param dev npm2100 mfd device
- * @retval 0 If successful
- * @retval -errno In case of any bus error (see i2c_write_dt())
+ * @return 0 on success, negative errno value on failure (see i2c_write_dt()).
  */
 int mfd_npm2100_reset(const struct device *dev);
 
@@ -98,10 +132,9 @@ int mfd_npm2100_reset(const struct device *dev);
  * @param dev npm2100 mfd device
  * @param time_ms timer value in ms. Set to 0 to disable timer.
  * @param pass_through set to use pass-through hibernate mode.
- * @retval 0 If successful
- * @retval -EINVAL if time value is too large
- * @retval -EBUSY if the timer is already in use.
- * @retval -errno In case of any bus error (see i2c_write_dt())
+ * @return 0 on success, negative errno value on failure (see i2c_write_dt()).
+ * @retval -EINVAL Time value is too large.
+ * @retval -EBUSY The timer is already in use.
  */
 int mfd_npm2100_hibernate(const struct device *dev, uint32_t time_ms, bool pass_through);
 
@@ -110,18 +143,19 @@ int mfd_npm2100_hibernate(const struct device *dev, uint32_t time_ms, bool pass_
  *
  * @param dev npm2100 mfd device
  * @param callback callback
- * @return 0 on success, -errno on failure
+ * @return 0 on success, negative errno value on failure.
  */
-int mfd_npm2100_add_callback(const struct device *dev, struct gpio_callback *callback);
+int mfd_npm2100_add_callback(const struct device *dev, struct mfd_npm2100_event_callback *callback);
 
 /**
  * @brief Remove npm2100 event callback
  *
  * @param dev npm2100 mfd device
  * @param callback callback
- * @return 0 on success, -errno on failure
+ * @return 0 on success, negative errno value on failure.
  */
-int mfd_npm2100_remove_callback(const struct device *dev, struct gpio_callback *callback);
+int mfd_npm2100_remove_callback(const struct device *dev,
+				struct mfd_npm2100_event_callback *callback);
 
 /** @} */
 

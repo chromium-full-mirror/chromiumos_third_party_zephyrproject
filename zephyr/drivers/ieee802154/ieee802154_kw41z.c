@@ -365,6 +365,8 @@ static enum ieee802154_hw_caps kw41z_get_capabilities(const struct device *dev)
 
 static int kw41z_cca(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct kw41z_context *kw41z = dev->data;
 
 	kw41z_phy_abort();
@@ -427,6 +429,8 @@ static int kw41z_filter(const struct device *dev,
 			enum ieee802154_filter_type type,
 			const struct ieee802154_filter *filter)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	LOG_DBG("Applying filter %u", type);
 
 	if (!set) {
@@ -503,6 +507,15 @@ static inline void kw41z_rx(struct kw41z_context *kw41z, uint8_t len)
 
 	LOG_DBG("ENTRY: len: %d", len);
 
+	/* The length comes from the radio's IRQSTS frame-length field. Only a
+	 * non-zero check is done at the call site, so a length below the FCS
+	 * size underflows the subtraction below.
+	 */
+	if (len < KW41Z_FCS_LENGTH) {
+		LOG_ERR("Invalid frame length %u", len);
+		return;
+	}
+
 #if defined(CONFIG_NET_L2_OPENTHREAD)
 	/*
 	 * OpenThread stack expects a receive frame to include the FCS
@@ -520,6 +533,12 @@ static inline void kw41z_rx(struct kw41z_context *kw41z, uint8_t len)
 	}
 
 	buf = pkt->buffer;
+
+	/* The copy loops below write into the first fragment only. */
+	if (net_buf_tailroom(buf) < pkt_len) {
+		LOG_ERR("Frame too long for RX buffer: %u", pkt_len);
+		goto out;
+	}
 
 #if CONFIG_SOC_MKW41Z4
 	/* PKT_BUFFER_RX needs to be accessed aligned to 16 bits */
@@ -615,6 +634,8 @@ out:
 static int kw41z_tx(const struct device *dev, enum ieee802154_tx_mode mode,
 		    struct net_pkt *pkt, struct net_buf *frag)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct kw41z_context *kw41z = dev->data;
 	uint8_t payload_len = frag->len;
 	uint32_t tx_timeout;
@@ -622,7 +643,7 @@ static int kw41z_tx(const struct device *dev, enum ieee802154_tx_mode mode,
 	unsigned int key;
 
 	if (mode != IEEE802154_TX_MODE_DIRECT) {
-		NET_ERR("TX mode %d not supported", mode);
+		LOG_ERR("TX mode %d not supported", mode);
 		return -ENOTSUP;
 	}
 
@@ -949,6 +970,8 @@ static inline uint8_t *get_mac(const struct device *dev)
 
 static int kw41z_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct kw41z_context *kw41z = dev->data;
 	xcvrStatus_t xcvrStatus;
 
@@ -1046,7 +1069,7 @@ static int kw41z_init(const struct device *dev)
 	ZLL->PHY_CTRL &= ~ZLL_PHY_CTRL_TRCV_MSK_MASK;
 
 	/* Configure Radio IRQ */
-	NVIC_ClearPendingIRQ(Radio_1_IRQn);
+	k_irq_clear_pending(Radio_1_IRQn);
 	IRQ_CONNECT(Radio_1_IRQn, RADIO_0_IRQ_PRIO, kw41z_isr, 0, 0);
 
 	return 0;
@@ -1055,6 +1078,9 @@ static int kw41z_init(const struct device *dev)
 static void kw41z_iface_init(struct net_if *iface)
 {
 	const struct device *dev = net_if_get_device(iface);
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct kw41z_context *kw41z = dev->data;
 	uint8_t *mac = get_mac(dev);
 
@@ -1087,7 +1113,7 @@ static int kw41z_attr_get(const struct device *dev, enum ieee802154_attr attr,
 		&drv_attr.phy_supported_channels, value);
 }
 
-static const struct ieee802154_radio_api kw41z_radio_api = {
+static DEVICE_API(ieee802154_radio, kw41z_radio_api) = {
 	.iface_api.init	= kw41z_iface_init,
 
 	.get_capabilities	= kw41z_get_capabilities,

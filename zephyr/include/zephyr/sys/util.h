@@ -73,18 +73,6 @@ extern "C" {
 /** Number of bits in a long long int. */
 #define BITS_PER_LONG_LONG (__CHAR_BIT__ * __SIZEOF_LONG_LONG__)
 
-/**
- * @brief Create a contiguous bitmask starting at bit position @p l
- *        and ending at position @p h.
- */
-#define GENMASK(h, l) (((~0UL) - (1UL << (l)) + 1) & (~0UL >> (BITS_PER_LONG - 1 - (h))))
-
-/**
- * @brief Create a contiguous 64-bit bitmask starting at bit position @p l
- *        and ending at position @p h.
- */
-#define GENMASK64(h, l) (((~0ULL) - (1ULL << (l)) + 1) & (~0ULL >> (BITS_PER_LONG_LONG - 1 - (h))))
-
 /** @brief 0 if @p cond is true-ish; causes a compile error otherwise. */
 #define ZERO_OR_COMPILE_ERROR(cond) ((int)sizeof(char[1 - (2 * !(cond))]) - 1)
 
@@ -372,28 +360,6 @@ extern "C" {
  */
 #define Z_INTERNAL_MAX(a, b) (((a) > (b)) ? (a) : (b))
 #define Z_INTERNAL_MIN(a, b) (((a) < (b)) ? (a) : (b))
-
-#define _minmax_unique(op, a, b, ua, ub) ({ \
-		__typeof__(a) ua = (a);     \
-		__typeof__(b) ub = (b);     \
-		op(ua, ub);                 \
-	})
-
-#define _minmax_cnt(op, a, b, cnt) \
-	_minmax_unique(op, a, b, UTIL_CAT(_value_a_, cnt), UTIL_CAT(_value_b_, cnt))
-
-#define _minmax3_unique(op, a, b, c, ua, ub, uc) ({ \
-		__typeof__(a) ua = (a);             \
-		__typeof__(b) ub = (b);             \
-		__typeof__(c) uc = (c);             \
-		op(ua, op(ub, uc));                 \
-	})
-
-#define _minmax3_cnt(op, a, b, c, cnt)            \
-	_minmax3_unique(op, a, b, c,              \
-			UTIL_CAT(_value_a_, cnt), \
-			UTIL_CAT(_value_b_, cnt), \
-			UTIL_CAT(_value_c_, cnt))
 /**
  * @endcond
  */
@@ -403,7 +369,7 @@ extern "C" {
  * @brief Obtain the maximum of two values.
  *
  * @note Arguments are evaluated twice. Use @ref max for a single evaluation
- * version.
+ * version (provided by <zephyr/sys/minmax.h>).
  *
  * @param a First value.
  * @param b Second value.
@@ -413,32 +379,12 @@ extern "C" {
 #define MAX(a, b) Z_INTERNAL_MAX(a, b)
 #endif
 
-#ifndef __cplusplus
-/** @brief Return larger value of two provided expressions.
- *
- * Macro ensures that expressions are evaluated only once.
- *
- * @note Macro has limited usage compared to the standard macro as it cannot be
- *	 used:
- *	 - to generate constant integer, e.g. __aligned(max(4,5))
- *	 - static variable, e.g. array like static uint8_t array[max(...)];
- */
-#define max(a, b) _minmax_cnt(Z_INTERNAL_MAX, a, b, __COUNTER__)
-#endif
-
-/** @brief Return larger value of three provided expressions.
- *
- * Macro ensures that expressions are evaluated only once. See @ref max for
- * macro limitations.
- */
-#define max3(a, b, c) _minmax3_cnt(Z_INTERNAL_MAX, a, b, c, __COUNTER__)
-
 #ifndef MIN
 /**
  * @brief Obtain the minimum of two values.
  *
  * @note Arguments are evaluated twice. Use @ref min for a single evaluation
- * version.
+ * version (provided by <zephyr/sys/minmax.h>).
  *
  * @param a First value.
  * @param b Second value.
@@ -447,23 +393,6 @@ extern "C" {
  */
 #define MIN(a, b) Z_INTERNAL_MIN(a, b)
 #endif
-
-#ifndef __cplusplus
-/** @brief Return smaller value of two provided expressions.
- *
- * Macro ensures that expressions are evaluated only once. See @ref max for
- * macro limitations.
- */
-#define min(a, b) _minmax_cnt(Z_INTERNAL_MIN, a, b, __COUNTER__)
-#endif
-
-/** @brief Return smaller value of three provided expressions.
- *
- * Macro ensures that expressions are evaluated only once. See @ref max for
- * macro limitations.
- */
-#define min3(a, b, c) _minmax3_cnt(Z_INTERNAL_MIN, a, b, c, __COUNTER__)
-
 
 #ifndef MAX_FROM_LIST
 /**
@@ -591,7 +520,7 @@ extern "C" {
  * @brief Clamp a value to a given range.
  *
  * @note Arguments are evaluated multiple times. Use @ref clamp for a single
- * evaluation version.
+ * evaluation version (provided by <zephyr/sys/minmax.h>).
  *
  * @param val Value to be clamped.
  * @param low Lowest allowed value (inclusive).
@@ -600,23 +529,6 @@ extern "C" {
  * @returns Clamped value.
  */
 #define CLAMP(val, low, high) (((val) <= (low)) ? (low) : Z_INTERNAL_MIN(val, high))
-#endif
-
-#ifndef __cplusplus
-/** @brief Return a value clamped to a given range.
- *
- * Macro ensures that expressions are evaluated only once. See @ref max for
- * macro limitations.
- */
-#define clamp(val, low, high) ({                                               \
-		/* random suffix to avoid naming conflict */                   \
-		__typeof__(val) _value_val_ = (val);                           \
-		__typeof__(low) _value_low_ = (low);                           \
-		__typeof__(high) _value_high_ = (high);                        \
-		(_value_val_ < _value_low_)  ? _value_low_ :                   \
-		(_value_val_ > _value_high_) ? _value_high_ :                  \
-					       _value_val_;                    \
-	})
 #endif
 
 /**
@@ -762,8 +674,8 @@ int char2hex(char c, uint8_t *x);
 /**
  * @brief      Convert a single hexadecimal nibble into a character.
  *
- * @param c     The number to convert
- * @param x     The address of storage for the converted character.
+ * @param x     The number to convert
+ * @param c     The address of storage for the converted character.
  *
  *  @return Zero on success or (negative) error code otherwise.
  */
@@ -1048,7 +960,7 @@ static inline size_t sys_count_bits(const void *value, size_t len)
  * @return The greatest common divisor of a and b, always returns an unsigned value.
  *         If one of the parameters is 0, returns the absolute value of the other parameter.
  */
-#define sys_gcd(a, b) ((((__typeof__(a))-1) < 0) ? sys_gcd_s(a, b) : sys_gcd_u(a, b))
+#define sys_gcd(a, b) sys_gcd_s(a, b)
 
 /**
  * @cond INTERNAL_HIDDEN
@@ -1075,7 +987,7 @@ static ALWAYS_INLINE uint32_t sys_gcd_u(uint32_t a, uint32_t b)
 	return b;
 }
 
-static ALWAYS_INLINE uint32_t sys_gcd_s(int32_t a, int32_t b)
+static ALWAYS_INLINE uint32_t sys_gcd_s(int64_t a, int64_t b)
 {
 	return sys_gcd_u(a < 0 ? -(uint32_t)a : (uint32_t)a, b < 0 ? -(uint32_t)b : (uint32_t)b);
 }
@@ -1092,7 +1004,7 @@ static ALWAYS_INLINE uint32_t sys_gcd_s(int32_t a, int32_t b)
  * @retval The least common multiple of a and b.
  * @retval 0 if either input is 0.
  */
-#define sys_lcm(a, b) ((((__typeof__(a))-1) < 0) ? sys_lcm_s(a, b) : sys_lcm_u(a, b))
+#define sys_lcm(a, b) sys_lcm_s(a, b)
 
 /**
  * @cond INTERNAL_HIDDEN
@@ -1106,7 +1018,7 @@ static ALWAYS_INLINE uint64_t sys_lcm_u(uint32_t a, uint32_t b)
 	return (uint64_t)(a / sys_gcd_u(a, b)) * (uint64_t)b;
 }
 
-static ALWAYS_INLINE uint64_t sys_lcm_s(int32_t a, int32_t b)
+static ALWAYS_INLINE uint64_t sys_lcm_s(int64_t a, int64_t b)
 {
 	return sys_lcm_u(a < 0 ? -(uint32_t)a : (uint32_t)a, b < 0 ? -(uint32_t)b : (uint32_t)b);
 }
@@ -1180,13 +1092,30 @@ static ALWAYS_INLINE uint64_t sys_lcm_s(int32_t a, int32_t b)
 		uint32_t _wf_cycle_count = k_us_to_cyc_ceil32(timeout);                            \
 		uint32_t _wf_start = k_cycle_get_32();                                             \
 		bool _wf_ret;                                                                      \
-		while (!(_wf_ret = (expr)) &&                                                      \
-		       (_wf_cycle_count > (k_cycle_get_32() - _wf_start))) {                       \
-			delay_stmt;                                                                \
+		do {                                                                               \
+			bool _wf_timed_out = (_wf_cycle_count <= (k_cycle_get_32() - _wf_start));  \
+			_wf_ret = (expr);                                                          \
+			if (_wf_ret || _wf_timed_out) {                                            \
+				break;                                                             \
+			}                                                                          \
+			({ delay_stmt; });                                                         \
 			Z_SPIN_DELAY(10);                                                          \
-		}                                                                                  \
+		} while (true);                                                                    \
 		(_wf_ret);                                                                         \
 	})
+
+/**
+ * @brief Define symbol as static unless we are building with ZTEST.
+ *
+ * Define the annotated symbol (function or variable) as static (private to the translation unit),
+ * unless we are building with ZTEST. This macro can be used to define private symbols which need
+ * to be accessible from tests.
+ */
+#ifdef CONFIG_ZTEST
+#define ZTESTABLE_STATIC
+#else
+#define ZTESTABLE_STATIC static
+#endif
 
 /**
  * @}

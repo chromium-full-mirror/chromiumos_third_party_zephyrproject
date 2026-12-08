@@ -17,10 +17,11 @@
 		#size-cells = <0>;
 
 		cpu0: cpu@0 {
-			compatible = "litex,vexriscv-standard";
-			device_type = "cpu";
+			compatible = "litex,vexriscv-standard", "riscv";
 			reg = <0>;
-			riscv,isa = "rv32imc";
+			device_type = "cpu";
+			riscv,isa-base = "rv32i";
+			riscv,isa-extensions = "i", "m", "c", "zicsr", "zifencei";
 			status = "okay";
 
 			hlic: interrupt-controller {
@@ -33,16 +34,28 @@
 	};
 
 	soc {
-		#address-cells = <1>;
-		#size-cells = <1>;
 		compatible = "aesc,nitrogen-soc", "simple-bus";
 		ranges;
+		#address-cells = <1>;
+		#size-cells = <1>;
 
 		mtimer: machine-timer@f0020000 {
 			compatible = "riscv,machine-timer";
 			reg = <0xf0020000 0x8 0xf0020008 0x8>;
 			reg-names = "mtime", "mtimecmp";
 			interrupts-extended = <&hlic 7>;
+			status = "okay";
+		};
+
+		/* RISC-V Platform-level interrupt controller */
+		plic: interrupt-controller@f0800000 {
+			compatible = "sifive,plic-1.0.0";
+			reg = <0xf0800000 0x4000000>;
+			#address-cells = <0>;
+			#interrupt-cells = <2>;
+			interrupt-controller;
+			interrupts-extended = <&hlic 11 &hlic 9>;
+			riscv,max-priority = <7>;
 			status = "okay";
 		};
 	};

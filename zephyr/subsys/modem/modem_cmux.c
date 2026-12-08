@@ -104,6 +104,7 @@ static struct modem_cmux_dlci *modem_cmux_find_dlci(struct modem_cmux *cmux, uin
 static void modem_cmux_dlci_notify_transmit_idle(struct modem_cmux *cmux);
 static void modem_cmux_tx_bypass(struct modem_cmux *cmux, const uint8_t *data, size_t len);
 static void runtime_pm_keepalive(struct modem_cmux *cmux);
+static void modem_cmux_dlci_pipes_release(struct modem_cmux *cmux);
 
 static void set_state(struct modem_cmux *cmux, enum modem_cmux_state state)
 {
@@ -116,7 +117,7 @@ static bool wait_state(struct modem_cmux *cmux, enum modem_cmux_state state, k_t
 	return k_event_wait(&cmux->event, BIT(state), false, timeout) == BIT(state);
 }
 
-static bool is_connected(struct modem_cmux *cmux)
+static bool is_active(struct modem_cmux *cmux)
 {
 	return cmux->state == MODEM_CMUX_STATE_CONNECTED;
 }
@@ -135,6 +136,41 @@ static bool is_transitioning_to_powersave(struct modem_cmux *cmux)
 {
 	return (cmux->state == MODEM_CMUX_STATE_ENTER_POWERSAVE ||
 		cmux->state == MODEM_CMUX_STATE_CONFIRM_POWERSAVE);
+}
+
+static bool is_connected(struct modem_cmux *cmux)
+{
+	bool connected;
+
+	K_SPINLOCK(&cmux->work_lock) {
+		if (!cmux->attached) {
+			connected = false;
+			K_SPINLOCK_BREAK;
+		}
+		connected = is_active(cmux) || is_powersaving(cmux) || is_waking_up(cmux) ||
+			    is_transitioning_to_powersave(cmux);
+	}
+
+	return connected;
+}
+
+static bool is_connecting(struct modem_cmux *cmux)
+{
+	bool connecting;
+
+	K_SPINLOCK(&cmux->work_lock) {
+		if (!cmux->attached) {
+			connecting = false;
+			K_SPINLOCK_BREAK;
+		}
+		connecting = cmux->state > MODEM_CMUX_STATE_DISCONNECTED &&
+			    cmux->state < MODEM_CMUX_STATE_DISCONNECTING;
+		if (!connecting && k_work_delayable_is_pending(&cmux->connect_work)) {
+			connecting = true;
+		}
+	}
+
+	return connecting;
 }
 
 static bool modem_cmux_command_type_is_valid(const struct modem_cmux_command_type type)
@@ -175,33 +211,37 @@ static bool modem_cmux_command_length_is_valid(const struct modem_cmux_command_l
 
 static bool modem_cmux_command_is_valid(const struct modem_cmux_command *command)
 {
+	uint8_t length;
+
 	if (!modem_cmux_command_type_is_valid(command->type)) {
 		return false;
 	}
 	if (!modem_cmux_command_length_is_valid(command->length)) {
 		return false;
 	}
+
 	/* Verify known value sizes as specified in 3GPP TS 27.010
 	 * section 5.4.6.3 Message Type and Actions
 	 */
+	length = command->length.value;
+
 	switch (command->type.value) {
 	case MODEM_CMUX_COMMAND_PN:
-		return command->length.value == 8;
+		return length == 8;
 	case MODEM_CMUX_COMMAND_TEST:
-		return (command->length.value > 0 &&
-			command->length.value <= MODEM_CMUX_CMD_DATA_SIZE_MAX - 2);
+		return (length > 0 && length <= MODEM_CMUX_CMD_DATA_SIZE_MAX - 2);
 	case MODEM_CMUX_COMMAND_MSC:
-		return command->length.value == 2 || command->length.value == 3;
+		return length == 2 || length == 3;
 	case MODEM_CMUX_COMMAND_NSC:
-		return command->length.value == 1;
+		return length == 1;
 	case MODEM_CMUX_COMMAND_RPN:
-		return command->length.value == 1 || command->length.value == 8;
+		return length == 1 || length == 8;
 	case MODEM_CMUX_COMMAND_RLS:
-		return command->length.value == 2;
+		return length == 2;
 	case MODEM_CMUX_COMMAND_SNC:
-		return command->length.value == 1 || command->length.value == 3;
+		return length == 1 || length == 3;
 	default:
-		return command->length.value == 0;
+		return length == 0;
 	}
 }
 
@@ -259,7 +299,7 @@ static struct modem_cmux_command modem_cmux_command_decode(const uint8_t *data, 
 	};
 
 	if (command.type.ea == 0 || command.length.ea == 0 ||
-	    command.length.value > MODEM_CMUX_CMD_DATA_SIZE_MAX ||
+	    command.length.value > sizeof(command.value) ||
 	    (2 + command.length.value) > len) {
 		return (struct modem_cmux_command){0};
 	}
@@ -277,7 +317,7 @@ static struct modem_cmux_command modem_cmux_command_decode(const uint8_t *data, 
  *
  * @param command command to encode
  * @param len encoded length of the command is written here
- * @return pointer to encoded command buffer on success, NULL on failure
+ * @return pointer to encoded command buffer
  */
 static uint8_t *modem_cmux_command_encode(struct modem_cmux_command *command, uint16_t *len)
 {
@@ -373,9 +413,13 @@ static void modem_cmux_log_frame(const struct modem_cmux_frame *frame,
 				 const char *action, size_t hexdump_len)
 {
 	LOG_DBG("%s ch:%u cr:%u pf:%u type:%s dlen:%u", action, frame->dlci_address,
-		frame->cr, frame->pf, modem_cmux_frame_type_to_str(frame->type), frame->data_len);
+		frame->cr, frame->pf, modem_cmux_frame_type_to_str(frame->type),
+		frame->data_len + frame->tx_extra_len);
 	if (hexdump_len > 0) {
 		LOG_HEXDUMP_DBG(frame->data, hexdump_len, "data:");
+	}
+	if (frame->tx_extra_len > 0) {
+		LOG_HEXDUMP_DBG(frame->tx_extra, frame->tx_extra_len, "data:");
 	}
 }
 #else
@@ -523,12 +567,18 @@ static uint16_t modem_cmux_transmit_frame(struct modem_cmux *cmux,
 	uint8_t buf[MODEM_CMUX_HEADER_SIZE];
 	uint8_t fcs;
 	uint16_t space;
+	uint16_t tx_len = frame->data_len + frame->tx_extra_len;
+	uint16_t real_extra_len;
+	uint16_t real_len;
 	uint16_t data_len;
 	uint16_t buf_idx;
 
 	space = ring_buf_space_get(&cmux->transmit_rb) - MODEM_CMUX_HEADER_SIZE;
-	data_len = MIN(space, frame->data_len);
+	data_len = MIN(space, tx_len);
 	data_len = MIN(data_len, CONFIG_MODEM_CMUX_MTU);
+
+	real_len = MIN(frame->data_len, data_len);
+	real_extra_len = data_len - real_len;
 
 	/* SOF */
 	buf[0] = MODEM_CMUX_SOF;
@@ -553,17 +603,22 @@ static uint16_t modem_cmux_transmit_frame(struct modem_cmux *cmux,
 	fcs = crc8_rohc(MODEM_CMUX_FCS_INIT_VALUE, &buf[1], (buf_idx - 1));
 
 	/* FCS final */
-	if (frame->type == MODEM_CMUX_FRAME_TYPE_UIH) {
-		fcs = 0xFF - fcs;
-	} else {
-		fcs = 0xFF - crc8_rohc(fcs, frame->data, data_len);
+	if (frame->type != MODEM_CMUX_FRAME_TYPE_UIH) {
+		fcs = crc8_rohc(fcs, frame->data, real_len);
+		if (real_extra_len > 0) {
+			fcs = crc8_rohc(fcs, frame->tx_extra, real_extra_len);
+		}
 	}
+	fcs = 0xFF - fcs;
 
 	/* Frame header */
 	ring_buf_put(&cmux->transmit_rb, buf, buf_idx);
 
 	/* Data */
-	ring_buf_put(&cmux->transmit_rb, frame->data, data_len);
+	ring_buf_put(&cmux->transmit_rb, frame->data, real_len);
+	if (real_extra_len > 0) {
+		ring_buf_put(&cmux->transmit_rb, frame->tx_extra, real_extra_len);
+	}
 
 	/* FCS and EOF will be put on the same call */
 	buf[0] = fcs;
@@ -667,10 +722,6 @@ static void modem_cmux_send_psc(struct modem_cmux *cmux)
 		.length.value = 0,
 	}, &len);
 
-	if (data == NULL) {
-		return;
-	}
-
 	struct modem_cmux_frame frame = {
 		.dlci_address = 0,
 		.cr = cmux->initiator,
@@ -718,10 +769,6 @@ static void modem_cmux_send_msc(struct modem_cmux *cmux, struct modem_cmux_dlci 
 
 	uint16_t len;
 	uint8_t *data = modem_cmux_command_encode(&cmd, &len);
-
-	if (data == NULL) {
-		return;
-	}
 
 	struct modem_cmux_frame frame = {
 		.dlci_address = 0,
@@ -805,6 +852,7 @@ static void disconnect(struct modem_cmux *cmux)
 	cmux->flow_control_on = false;
 	k_mutex_unlock(&cmux->transmit_rb_lock);
 	modem_cmux_raise_event(cmux, MODEM_CMUX_EVENT_DISCONNECTED);
+	modem_cmux_dlci_pipes_release(cmux);
 }
 
 static void modem_cmux_on_cld_command(struct modem_cmux *cmux, struct modem_cmux_command *command)
@@ -827,7 +875,7 @@ static void modem_cmux_on_cld_command(struct modem_cmux *cmux, struct modem_cmux
 		 * response to be sent&handled, then close our side.
 		 */
 		cmux->retry_count = MODEM_CMUX_N2_RETRIES;
-		k_work_schedule(&cmux->disconnect_work, MODEM_CMUX_T1_TIMEOUT);
+		modem_work_schedule(&cmux->disconnect_work, MODEM_CMUX_T1_TIMEOUT);
 	}
 }
 
@@ -875,10 +923,6 @@ static void modem_cmux_respond_unsupported_cmd(struct modem_cmux *cmux)
 
 	uint16_t len;
 	uint8_t *data = modem_cmux_command_encode(&nsc_cmd, &len);
-
-	if (data == NULL) {
-		return;
-	}
 
 	frame.data = data;
 	frame.data_len = len;
@@ -1016,6 +1060,8 @@ static void modem_cmux_on_control_frame_sabm(struct modem_cmux *cmux)
 	}
 
 	LOG_DBG("CMUX connection request received");
+	/* Stop retrying our own connection request */
+	k_work_cancel_delayable(&cmux->connect_work);
 	cmux->initiator = false;
 	set_state(cmux, MODEM_CMUX_STATE_CONNECTED);
 	modem_cmux_connect_response_transmit(cmux);
@@ -1025,11 +1071,33 @@ static void modem_cmux_on_control_frame_sabm(struct modem_cmux *cmux)
 	modem_cmux_raise_event(cmux, MODEM_CMUX_EVENT_CONNECTED);
 }
 
+static void modem_cmux_on_control_frame_disc(struct modem_cmux *cmux)
+{
+	modem_cmux_connect_response_transmit(cmux);
+
+	if (cmux->state != MODEM_CMUX_STATE_DISCONNECTING &&
+	    cmux->state != MODEM_CMUX_STATE_CONNECTED) {
+		LOG_WRN("Unexpected close down");
+		return;
+	}
+
+	if (cmux->state == MODEM_CMUX_STATE_DISCONNECTING) {
+		disconnect(cmux);
+	} else {
+		set_state(cmux, MODEM_CMUX_STATE_DISCONNECTING);
+		/* We did not initiate the disconnect, so don't send CLD, just wait for our
+		 * response to be sent, then close our side.
+		 */
+		cmux->retry_count = MODEM_CMUX_N2_RETRIES;
+		modem_work_schedule(&cmux->disconnect_work, MODEM_CMUX_T1_TIMEOUT);
+	}
+}
+
 static void modem_cmux_on_control_frame(struct modem_cmux *cmux)
 {
 	modem_cmux_log_received_frame(&cmux->frame);
 
-	if (is_connected(cmux) && cmux->frame.cr == cmux->initiator) {
+	if (is_active(cmux) && cmux->frame.cr == cmux->initiator) {
 		LOG_DBG("Drop a response frame");
 		return;
 	}
@@ -1045,6 +1113,9 @@ static void modem_cmux_on_control_frame(struct modem_cmux *cmux)
 
 	case MODEM_CMUX_FRAME_TYPE_SABM:
 		modem_cmux_on_control_frame_sabm(cmux);
+		break;
+	case MODEM_CMUX_FRAME_TYPE_DISC:
+		modem_cmux_on_control_frame_disc(cmux);
 		break;
 
 	default:
@@ -1079,7 +1150,8 @@ static void dlci_close(struct modem_cmux_dlci *dlci)
 
 static void modem_cmux_on_dlci_frame_dm(struct modem_cmux_dlci *dlci)
 {
-	return dlci_close(dlci);
+	LOG_DBG("Disconnected: DLCI %u", dlci->dlci_address);
+	dlci_close(dlci);
 }
 
 static void modem_cmux_on_dlci_frame_ua(struct modem_cmux_dlci *dlci)
@@ -1099,6 +1171,7 @@ static void modem_cmux_on_dlci_frame_ua(struct modem_cmux_dlci *dlci)
 		k_mutex_lock(&dlci->receive_rb_lock, K_FOREVER);
 		ring_buf_reset(&dlci->receive_rb);
 		k_mutex_unlock(&dlci->receive_rb_lock);
+		dlci->rx_full = false;
 		if (dlci->cmux->initiator) {
 			modem_cmux_send_msc(dlci->cmux, dlci);
 			dlci->msc_sent = true;
@@ -1135,6 +1208,7 @@ static void modem_cmux_on_dlci_frame_uih(struct modem_cmux_dlci *dlci)
 	written = ring_buf_put(&dlci->receive_rb, cmux->frame.data, cmux->frame.data_len);
 	k_mutex_unlock(&dlci->receive_rb_lock);
 	if (written < cmux->frame.data_len) {
+		cmux->receive_dropped += cmux->frame.data_len - written;
 		LOG_ERR("DLCI %u receive buffer overrun (dropped %u out of %u bytes)",
 			dlci->dlci_address, cmux->frame.data_len - written, cmux->frame.data_len);
 		dlci->rx_full = true;
@@ -1169,6 +1243,7 @@ static void modem_cmux_on_dlci_frame_sabm(struct modem_cmux_dlci *dlci)
 	k_mutex_lock(&dlci->receive_rb_lock, K_FOREVER);
 	ring_buf_reset(&dlci->receive_rb);
 	k_mutex_unlock(&dlci->receive_rb_lock);
+	dlci->rx_full = false;
 }
 
 static void modem_cmux_on_dlci_frame_disc(struct modem_cmux_dlci *dlci)
@@ -1257,7 +1332,9 @@ static void modem_cmux_drop_frame(struct modem_cmux *cmux)
 #endif
 
 	LOG_WRN("Dropped frame");
+	cmux->frames_dropped++;
 	cmux->receive_state = MODEM_CMUX_RECEIVE_STATE_SOF;
+	cmux->frame_start = 0;
 
 #if defined(CONFIG_MODEM_CMUX_LOG_LEVEL_DBG)
 	struct modem_cmux_frame *frame = &cmux->frame;
@@ -1267,13 +1344,40 @@ static void modem_cmux_drop_frame(struct modem_cmux *cmux)
 #endif
 }
 
-static void modem_cmux_process_received_byte(struct modem_cmux *cmux, uint8_t byte)
+static bool is_valid_addess(uint8_t addr)
+{
+	return addr >= 0 && addr <= 63;
+}
+
+static bool is_valid_type(uint8_t type)
+{
+	switch (type) {
+	case MODEM_CMUX_FRAME_TYPE_RR:
+	case MODEM_CMUX_FRAME_TYPE_UI:
+	case MODEM_CMUX_FRAME_TYPE_RNR:
+	case MODEM_CMUX_FRAME_TYPE_REJ:
+	case MODEM_CMUX_FRAME_TYPE_DM:
+	case MODEM_CMUX_FRAME_TYPE_SABM:
+	case MODEM_CMUX_FRAME_TYPE_DISC:
+	case MODEM_CMUX_FRAME_TYPE_UA:
+	case MODEM_CMUX_FRAME_TYPE_UIH:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static bool modem_cmux_process_received_byte(struct modem_cmux *cmux, int idx)
 {
 	uint8_t fcs;
+	uint8_t byte = cmux->config.receive_buf[idx];
+	bool frame_processed = false;
 
 	switch (cmux->receive_state) {
 	case MODEM_CMUX_RECEIVE_STATE_SOF:
+		cmux->frame = (struct modem_cmux_frame) {0};
 		cmux->frame_header_len = 0;
+		cmux->frame_start = 0;
 		if (byte == MODEM_CMUX_SOF) {
 			cmux->receive_state = MODEM_CMUX_RECEIVE_STATE_RESYNC;
 			cmux->frame_header_len++;
@@ -1295,12 +1399,12 @@ static void modem_cmux_process_received_byte(struct modem_cmux *cmux, uint8_t by
 			 */
 			cmux->frame_header_len++;
 			if ((is_powersaving(cmux) ||
-			     (is_connected(cmux) && sys_timepoint_expired(cmux->t3_timepoint))) &&
+			     (is_active(cmux) && sys_timepoint_expired(cmux->t3_timepoint))) &&
 			    cmux->frame_header_len > 3) {
 				modem_cmux_tx_bypass(cmux, &(char){MODEM_CMUX_SOF}, 1);
 			}
 			if (is_waking_up(cmux)) {
-				k_work_reschedule(&cmux->transmit_work, K_NO_WAIT);
+				modem_work_reschedule(&cmux->transmit_work, K_NO_WAIT);
 			}
 			break;
 		}
@@ -1309,12 +1413,8 @@ static void modem_cmux_process_received_byte(struct modem_cmux *cmux, uint8_t by
 
 	case MODEM_CMUX_RECEIVE_STATE_ADDRESS:
 		/* Initialize */
-		cmux->receive_buf_len = 0;
-		cmux->frame_header_len = 0;
-
-		/* Store header for FCS */
-		cmux->frame_header[cmux->frame_header_len] = byte;
-		cmux->frame_header_len++;
+		cmux->frame_start = idx;
+		cmux->frame_header_len = 1;
 
 		/* Get CR */
 		cmux->frame.cr = (byte & 0x02) ? true : false;
@@ -1322,13 +1422,16 @@ static void modem_cmux_process_received_byte(struct modem_cmux *cmux, uint8_t by
 		/* Get DLCI address */
 		cmux->frame.dlci_address = (byte >> 2) & 0x3F;
 
+		if (!is_valid_addess(cmux->frame.dlci_address)) {
+			modem_cmux_drop_frame(cmux);
+			break;
+		}
+
 		/* Await control */
 		cmux->receive_state = MODEM_CMUX_RECEIVE_STATE_CONTROL;
 		break;
 
 	case MODEM_CMUX_RECEIVE_STATE_CONTROL:
-		/* Store header for FCS */
-		cmux->frame_header[cmux->frame_header_len] = byte;
 		cmux->frame_header_len++;
 
 		/* Get PF */
@@ -1337,13 +1440,16 @@ static void modem_cmux_process_received_byte(struct modem_cmux *cmux, uint8_t by
 		/* Get frame type */
 		cmux->frame.type = byte & (~MODEM_CMUX_PF);
 
+		if (!is_valid_type(cmux->frame.type)) {
+			modem_cmux_drop_frame(cmux);
+			break;
+		}
+
 		/* Await data length */
 		cmux->receive_state = MODEM_CMUX_RECEIVE_STATE_LENGTH;
 		break;
 
 	case MODEM_CMUX_RECEIVE_STATE_LENGTH:
-		/* Store header for FCS */
-		cmux->frame_header[cmux->frame_header_len] = byte;
 		cmux->frame_header_len++;
 
 		/* Get first 7 bits of data length */
@@ -1357,7 +1463,8 @@ static void modem_cmux_process_received_byte(struct modem_cmux *cmux, uint8_t by
 		}
 
 		if (cmux->frame.data_len > CONFIG_MODEM_CMUX_MTU) {
-			LOG_ERR("Too large frame");
+			LOG_ERR("Too large frame (%u > %u)", cmux->frame.data_len,
+				CONFIG_MODEM_CMUX_MTU);
 			modem_cmux_drop_frame(cmux);
 			break;
 		}
@@ -1374,15 +1481,14 @@ static void modem_cmux_process_received_byte(struct modem_cmux *cmux, uint8_t by
 		break;
 
 	case MODEM_CMUX_RECEIVE_STATE_LENGTH_CONT:
-		/* Store header for FCS */
-		cmux->frame_header[cmux->frame_header_len] = byte;
 		cmux->frame_header_len++;
 
 		/* Get last 8 bits of data length */
 		cmux->frame.data_len |= ((uint16_t)byte) << 7;
 
 		if (cmux->frame.data_len > CONFIG_MODEM_CMUX_MTU) {
-			LOG_ERR("Too large frame");
+			LOG_ERR("Too large frame (%u > %u)", cmux->frame.data_len,
+				CONFIG_MODEM_CMUX_MTU);
 			modem_cmux_drop_frame(cmux);
 			break;
 		}
@@ -1400,31 +1506,31 @@ static void modem_cmux_process_received_byte(struct modem_cmux *cmux, uint8_t by
 		break;
 
 	case MODEM_CMUX_RECEIVE_STATE_DATA:
-		/* Copy byte to data */
-		if (cmux->receive_buf_len < cmux->config.receive_buf_size) {
-			cmux->config.receive_buf[cmux->receive_buf_len] = byte;
-		}
-		cmux->receive_buf_len++;
-
-		/* Check if datalen reached */
-		if (cmux->frame.data_len == cmux->receive_buf_len) {
-			/* Await FCS */
-			cmux->receive_state = MODEM_CMUX_RECEIVE_STATE_FCS;
-		}
-
-		break;
-
-	case MODEM_CMUX_RECEIVE_STATE_FCS:
-		if (cmux->receive_buf_len > cmux->config.receive_buf_size) {
-			LOG_WRN("Receive buffer overrun (%u > %u)", cmux->receive_buf_len,
-				cmux->config.receive_buf_size);
+		/* We only allow payload on UIH frames */
+		if (cmux->frame.data_len > 0 && cmux->frame.type != MODEM_CMUX_FRAME_TYPE_UIH) {
 			modem_cmux_drop_frame(cmux);
 			break;
 		}
+		cmux->frame.data = &cmux->config.receive_buf[idx];
+		cmux->receive_state = MODEM_CMUX_RECEIVE_STATE_DATA_CONT;
+		break;
 
+	case MODEM_CMUX_RECEIVE_STATE_DATA_CONT:
+		/* Check if datalen reached */
+		if (idx < (cmux->frame.data_len + cmux->frame_start + cmux->frame_header_len)) {
+			break;
+		}
+
+		cmux->receive_state = MODEM_CMUX_RECEIVE_STATE_FCS;
+		__fallthrough;
+
+	case MODEM_CMUX_RECEIVE_STATE_FCS:
+	{
 		/* Compute FCS */
-		fcs = crc8_rohc(MODEM_CMUX_FCS_INIT_VALUE, cmux->frame_header,
-				cmux->frame_header_len);
+		uint8_t *frame_start = &cmux->config.receive_buf[cmux->frame_start];
+
+		fcs = crc8_rohc(MODEM_CMUX_FCS_INIT_VALUE, frame_start,
+			cmux->frame_header_len);
 		if (cmux->frame.type == MODEM_CMUX_FRAME_TYPE_UIH) {
 			fcs = 0xFF - fcs;
 		} else {
@@ -1433,7 +1539,7 @@ static void modem_cmux_process_received_byte(struct modem_cmux *cmux, uint8_t by
 
 		/* Validate FCS */
 		if (fcs != byte) {
-			LOG_WRN("Frame FCS error");
+			LOG_WRN("Frame FCS error expect %hhx was %hhx", fcs, byte);
 
 			modem_cmux_drop_frame(cmux);
 			break;
@@ -1441,7 +1547,7 @@ static void modem_cmux_process_received_byte(struct modem_cmux *cmux, uint8_t by
 
 		cmux->receive_state = MODEM_CMUX_RECEIVE_STATE_EOF;
 		break;
-
+	}
 	case MODEM_CMUX_RECEIVE_STATE_EOF:
 		/* Validate byte is EOF */
 		if (byte != MODEM_CMUX_SOF) {
@@ -1451,8 +1557,8 @@ static void modem_cmux_process_received_byte(struct modem_cmux *cmux, uint8_t by
 		}
 
 		/* Process frame */
-		cmux->frame.data = cmux->config.receive_buf;
 		modem_cmux_on_frame(cmux);
+		frame_processed = true;
 
 		/* Await start of next frame */
 		cmux->receive_state = MODEM_CMUX_RECEIVE_STATE_SOF;
@@ -1461,21 +1567,81 @@ static void modem_cmux_process_received_byte(struct modem_cmux *cmux, uint8_t by
 	default:
 		break;
 	}
+
+	return frame_processed;
+}
+
+/*
+ * If we have incomplete frame within our receive_buffer,
+ * move it to beginning so that we have room for at least one full CMUX
+ * frame.
+ * Before:
+ *      |.......parsed.......[SOF|ADDR|CTRL|LEN|(data..|
+ * After:
+ *      |[ADDR|CTRL|LEN|(data..........................|
+ *
+ */
+static void move_incomplete_frame(struct modem_cmux *cmux)
+{
+	if (cmux->receive_state <= MODEM_CMUX_RECEIVE_STATE_RESYNC) {
+		cmux->receive_buf_len = 0;
+		cmux->frame_start = 0;
+		return;
+	}
+	if (cmux->receive_buf_len <= MODEM_CMUX_HEADER_SIZE ||
+	    cmux->frame_start < (cmux->config.receive_buf_size - MODEM_CMUX_DATA_FRAME_SIZE_MAX)) {
+		return;
+	}
+
+	uint8_t *frame_start = &cmux->config.receive_buf[cmux->frame_start];
+	int data_offset = cmux->frame.data - frame_start;
+
+	memmove(cmux->config.receive_buf, frame_start, cmux->receive_buf_len - cmux->frame_start);
+	cmux->receive_buf_len -= cmux->frame_start;
+	cmux->frame_start = 0;
+	if (cmux->frame.data && cmux->receive_state > MODEM_CMUX_RECEIVE_STATE_DATA) {
+		cmux->frame.data = &cmux->config.receive_buf[data_offset];
+	}
 }
 
 static void modem_cmux_receive_handler(struct k_work *item)
 {
 	struct k_work_delayable *dwork = k_work_delayable_from_work(item);
 	struct modem_cmux *cmux = CONTAINER_OF(dwork, struct modem_cmux, receive_work);
+	bool frame_processed = false;
 	int ret;
 
 	runtime_pm_keepalive(cmux);
 
 	/* Receive data from pipe */
-	while ((ret = modem_pipe_receive(cmux->pipe, cmux->work_buf, sizeof(cmux->work_buf))) > 0) {
+	while ((ret = modem_pipe_receive(cmux->pipe,
+					 &cmux->config.receive_buf[cmux->receive_buf_len],
+					 cmux->config.receive_buf_size - cmux->receive_buf_len))
+					 > 0) {
 		/* Process received data */
-		for (int i = 0; i < ret; i++) {
-			modem_cmux_process_received_byte(cmux, cmux->work_buf[i]);
+		int parsed = cmux->receive_buf_len;
+
+		cmux->receive_buf_len += ret;
+		for (int i = parsed; i < cmux->receive_buf_len; i++) {
+			frame_processed |= modem_cmux_process_received_byte(cmux, i);
+		}
+		move_incomplete_frame(cmux);
+
+		if (frame_processed) {
+			/* Processing this buffer resulted in a CMUX frame, which must be processed
+			 * by the same workqueue we are running from. The frame will be pending on
+			 * the DLCI ring buffer.
+			 * If a second frame is pending in our receive pipe and we continue
+			 * processing CMUX bytes without giving the DLCI handler a chance to run,
+			 * we can end up dropping bytes due to a full DLCI ring buffer.
+			 * Therefore, reschedule this work with no delay so that we resume
+			 * processing our buffer after the DLCI channel has a chance to drain.
+			 * Ideally we would only do this if we knew there were more bytes to be
+			 * retrieved in `modem_pipe_receive`, but the API does not expose that
+			 * information.
+			 */
+			modem_work_reschedule(dwork, K_NO_WAIT);
+			break;
 		}
 	}
 	if (ret < 0) {
@@ -1511,11 +1677,19 @@ static void modem_cmux_runtime_pm_handler(struct k_work *item)
 		return;
 	}
 
-	if (is_connected(cmux) && expired) {
+	if (is_active(cmux) && expired) {
 		LOG_DBG("Idle timeout, entering power saving mode");
 		set_state(cmux, MODEM_CMUX_STATE_ENTER_POWERSAVE);
+		if (cmux->config.no_powersave_handshake) {
+			set_state(cmux, MODEM_CMUX_STATE_POWERSAVE);
+			LOG_DBG("Entered power saving mode (no handshake)");
+			if (cmux->config.close_pipe_on_power_save) {
+				modem_pipe_close_async(cmux->pipe);
+			}
+			return;
+		}
 		modem_cmux_send_psc(cmux);
-		k_work_reschedule(&cmux->runtime_pm_work, MODEM_CMUX_T3_TIMEOUT);
+		modem_work_reschedule(&cmux->runtime_pm_work, MODEM_CMUX_T3_TIMEOUT);
 		return;
 	}
 	if (cmux->state == MODEM_CMUX_STATE_ENTER_POWERSAVE) {
@@ -1533,7 +1707,7 @@ static void runtime_pm_keepalive(struct modem_cmux *cmux)
 	}
 
 	cmux->idle_timepoint = sys_timepoint_calc(cmux->config.idle_timeout);
-	k_work_reschedule(&cmux->runtime_pm_work, cmux->config.idle_timeout);
+	modem_work_reschedule(&cmux->runtime_pm_work, cmux->config.idle_timeout);
 }
 
 /** Transmit bytes bypassing the CMUX buffers.
@@ -1566,6 +1740,12 @@ static bool powersave_wait_wakeup(struct modem_cmux *cmux)
 				modem_cmux_raise_event(cmux, MODEM_CMUX_EVENT_DISCONNECTED);
 				return true;
 			}
+		}
+
+		if (cmux->config.no_powersave_handshake) {
+			set_state(cmux, MODEM_CMUX_STATE_CONNECTED);
+			LOG_DBG("Woke up from power saving mode (no handshake)");
+			return false;
 		}
 
 		cmux->t3_timepoint = sys_timepoint_calc(MODEM_CMUX_T3_TIMEOUT);
@@ -1622,11 +1802,11 @@ static void modem_cmux_transmit_handler(struct k_work *item)
 			break;
 		}
 
-		reserved_size = ring_buf_get_claim(&cmux->transmit_rb, &reserved, UINT32_MAX);
+		reserved_size = ring_buf_get_ptr(&cmux->transmit_rb,
+						 &reserved, 0);
 
 		ret = modem_pipe_transmit(cmux->pipe, reserved, reserved_size);
 		if (ret < 0) {
-			ring_buf_get_finish(&cmux->transmit_rb, 0);
 			if (ret != -EPERM) {
 				LOG_ERR("Failed to %s %u bytes. (%d)",
 					"transmit", reserved_size, ret);
@@ -1634,7 +1814,7 @@ static void modem_cmux_transmit_handler(struct k_work *item)
 			break;
 		}
 
-		ring_buf_get_finish(&cmux->transmit_rb, (uint32_t)ret);
+		ring_buf_consume(&cmux->transmit_rb, (uint32_t)ret);
 
 		if (ret < reserved_size) {
 			LOG_DBG("Transmitted only %u out of %u bytes at once.", ret, reserved_size);
@@ -1707,7 +1887,15 @@ static void modem_cmux_disconnect_handler(struct k_work *item)
 			disconnect(cmux);
 			return;
 		}
-	} else if (cmux->state != MODEM_CMUX_STATE_DISCONNECTED) {
+	} else if (is_connected(cmux)) {
+		/* Check if we need to initiate wake-up before changing the state */
+		if (powersave_wait_wakeup(cmux)) {
+			/* Retry after the wake-up, if still alive */
+			if (is_connected(cmux)) {
+				modem_work_schedule(&cmux->disconnect_work, MODEM_CMUX_T1_TIMEOUT);
+			}
+			return;
+		}
 		set_state(cmux, MODEM_CMUX_STATE_DISCONNECTING);
 		cmux->retry_count = 0;
 	} else {
@@ -1725,11 +1913,6 @@ static void modem_cmux_disconnect_handler(struct k_work *item)
 
 	uint16_t len;
 	uint8_t *data = modem_cmux_command_encode(&command, &len);
-
-	if (data == NULL) {
-		return;
-	}
-
 
 	struct modem_cmux_frame frame = {
 		.dlci_address = 0,
@@ -1779,35 +1962,39 @@ static int modem_cmux_dlci_pipe_api_open(void *data)
 {
 	struct modem_cmux_dlci *dlci = (struct modem_cmux_dlci *)data;
 	struct modem_cmux *cmux = dlci->cmux;
-	int ret = 0;
 
-	K_SPINLOCK(&cmux->work_lock) {
-		if (!cmux->attached) {
-			ret = -EPERM;
-			K_SPINLOCK_BREAK;
-		}
-
-		if (k_work_delayable_is_pending(&dlci->open_work) == true) {
-			ret = -EBUSY;
-			K_SPINLOCK_BREAK;
-		}
-
-		modem_work_schedule(&dlci->open_work, K_NO_WAIT);
+	if (!is_connecting(cmux)) {
+		return -EPERM;
 	}
 
-	return ret;
+	if (k_work_delayable_is_pending(&dlci->open_work) == true) {
+		return -EBUSY;
+	}
+
+	if (is_connected(cmux)) {
+		modem_work_schedule(&dlci->open_work, K_NO_WAIT);
+	} else {
+		modem_work_schedule(&dlci->open_work, MODEM_CMUX_T2_TIMEOUT);
+	}
+
+	return 0;
 }
 
-static int modem_cmux_dlci_pipe_api_transmit(void *data, const uint8_t *buf, size_t size)
+static int modem_cmux_dlci_pipe_api_transmit_chain(void *data,
+						   const struct modem_pipe_data_fragment *frags,
+						   size_t num_frags)
 {
 	struct modem_cmux_dlci *dlci = (struct modem_cmux_dlci *)data;
 	struct modem_cmux *cmux = dlci->cmux;
-	int ret = 0;
 
-	if (size == 0 || buf == NULL) {
+	if (!is_connected(cmux)) {
+		return -EPERM;
+	}
+
+	if (frags[0].size == 0 || frags[0].data == NULL) {
 		/* Allow empty transmit request to wake up CMUX */
 		runtime_pm_keepalive(cmux);
-		k_work_reschedule(&cmux->transmit_work, K_NO_WAIT);
+		modem_work_reschedule(&cmux->transmit_work, K_NO_WAIT);
 		return 0;
 	}
 
@@ -1815,25 +2002,47 @@ static int modem_cmux_dlci_pipe_api_transmit(void *data, const uint8_t *buf, siz
 		return 0;
 	}
 
-	K_SPINLOCK(&cmux->work_lock) {
-		if (!cmux->attached) {
-			ret = -EPERM;
-			K_SPINLOCK_BREAK;
-		}
+	/* The CMUX frame object also supports reception, using `data_fragment` internally would
+	 * be a large change with little benefit. Support up to two buffers with `chain`, which
+	 * supports the common `modem_chat` usage.
+	 */
+	struct modem_cmux_frame frame = {
+		.dlci_address = dlci->dlci_address,
+		.cr = cmux->initiator,
+		.pf = false,
+		.type = MODEM_CMUX_FRAME_TYPE_UIH,
+		.data = frags[0].data,
+		.tx_extra = num_frags > 1 ? frags[1].data : NULL,
+		.data_len = frags[0].size,
+		.tx_extra_len = num_frags > 1 ? frags[1].size : 0,
+	};
 
-		struct modem_cmux_frame frame = {
-			.dlci_address = dlci->dlci_address,
-			.cr = cmux->initiator,
-			.pf = false,
-			.type = MODEM_CMUX_FRAME_TYPE_UIH,
-			.data = buf,
-			.data_len = size,
-		};
+	return modem_cmux_transmit_data_frame(cmux, &frame);
+}
 
-		ret = modem_cmux_transmit_data_frame(cmux, &frame);
+static void modem_cmux_dlci_rx_resume_handler(struct k_work *item)
+{
+	struct modem_cmux_dlci *dlci = CONTAINER_OF(item, struct modem_cmux_dlci, rx_resume_work);
+	/* Ring buffer can be smaller than CONFIG_MODEM_CMUX_MTU for user pipes */
+	uint32_t rb_capacity = ring_buf_capacity_get(&dlci->receive_rb);
+	uint32_t not_full_threshold = MIN(rb_capacity, CONFIG_MODEM_CMUX_MTU);
+	uint32_t space;
+
+	/* The work may be submitted after the CMUX has been released */
+	if (!dlci->rx_full || dlci->state != MODEM_CMUX_DLCI_STATE_OPEN ||
+	    !is_connected(dlci->cmux)) {
+		return;
 	}
 
-	return ret;
+	k_mutex_lock(&dlci->receive_rb_lock, K_FOREVER);
+	space = ring_buf_space_get(&dlci->receive_rb);
+	k_mutex_unlock(&dlci->receive_rb_lock);
+
+	if (space >= not_full_threshold) {
+		LOG_DBG("DLCI %u receive buffer is no longer full", dlci->dlci_address);
+		dlci->rx_full = false;
+		modem_cmux_send_msc(dlci->cmux, dlci);
+	}
 }
 
 static int modem_cmux_dlci_pipe_api_receive(void *data, uint8_t *buf, size_t size)
@@ -1849,12 +2058,11 @@ static int modem_cmux_dlci_pipe_api_receive(void *data, uint8_t *buf, size_t siz
 
 	ret = ring_buf_get(&dlci->receive_rb, buf, size);
 	k_mutex_unlock(&dlci->receive_rb_lock);
-	/* Release FC if set */
-	if (dlci->rx_full &&
-	    ring_buf_space_get(&dlci->receive_rb) >= CONFIG_MODEM_CMUX_MTU) {
-		LOG_DBG("DLCI %u receive buffer is no longer full", dlci->dlci_address);
-		dlci->rx_full = false;
-		modem_cmux_send_msc(dlci->cmux, dlci);
+	/* Flow control handling if we previously paused RX. The flow control state and
+	 * command encoding are owned by the workqueue, so resume RX from there.
+	 */
+	if (dlci->rx_full) {
+		modem_work_submit(&dlci->rx_resume_work);
 	}
 
 	return ret;
@@ -1864,28 +2072,23 @@ static int modem_cmux_dlci_pipe_api_close(void *data)
 {
 	struct modem_cmux_dlci *dlci = (struct modem_cmux_dlci *)data;
 	struct modem_cmux *cmux = dlci->cmux;
-	int ret = 0;
 
-	K_SPINLOCK(&cmux->work_lock) {
-		if (!cmux->attached) {
-			ret = -EPERM;
-			K_SPINLOCK_BREAK;
-		}
-
-		if (k_work_delayable_is_pending(&dlci->close_work) == true) {
-			ret = -EBUSY;
-			K_SPINLOCK_BREAK;
-		}
-
-		modem_work_schedule(&dlci->close_work, K_NO_WAIT);
+	if (!is_connected(cmux)) {
+		return -EPERM;
 	}
 
-	return ret;
+	if (k_work_delayable_is_pending(&dlci->close_work) == true) {
+		return -EBUSY;
+	}
+
+	modem_work_schedule(&dlci->close_work, K_NO_WAIT);
+
+	return 0;
 }
 
 static const struct modem_pipe_api modem_cmux_dlci_pipe_api = {
 	.open = modem_cmux_dlci_pipe_api_open,
-	.transmit = modem_cmux_dlci_pipe_api_transmit,
+	.transmit_chain = modem_cmux_dlci_pipe_api_transmit_chain,
 	.receive = modem_cmux_dlci_pipe_api_receive,
 	.close = modem_cmux_dlci_pipe_api_close,
 };
@@ -1904,9 +2107,14 @@ static void modem_cmux_dlci_open_handler(struct k_work *item)
 	dlci = CONTAINER_OF(dwork, struct modem_cmux_dlci, open_work);
 	cmux = dlci->cmux;
 
+	if (!is_connected(cmux)) {
+		modem_work_schedule(&dlci->open_work, MODEM_CMUX_T2_TIMEOUT);
+		return;
+	}
+
 	if (dlci->state == MODEM_CMUX_DLCI_STATE_OPENING) {
-		dlci->cmux->retry_count++;
-		if (dlci->cmux->retry_count > MODEM_CMUX_N2_RETRIES) {
+		dlci->retry_count++;
+		if (dlci->retry_count > MODEM_CMUX_N2_RETRIES) {
 			LOG_ERR("DLCI %u open failed after %u retries", dlci->dlci_address,
 				MODEM_CMUX_N2_RETRIES);
 			dlci_close(dlci);
@@ -1915,7 +2123,7 @@ static void modem_cmux_dlci_open_handler(struct k_work *item)
 	} else {
 		dlci->state = MODEM_CMUX_DLCI_STATE_OPENING;
 		dlci->msc_sent = false;
-		cmux->retry_count = 0;
+		dlci->retry_count = 0;
 	}
 
 	struct modem_cmux_frame frame = {
@@ -1947,8 +2155,8 @@ static void modem_cmux_dlci_close_handler(struct k_work *item)
 	cmux = dlci->cmux;
 
 	if (dlci->state == MODEM_CMUX_DLCI_STATE_CLOSING) {
-		cmux->retry_count++;
-		if (cmux->retry_count > MODEM_CMUX_N2_RETRIES) {
+		dlci->retry_count++;
+		if (dlci->retry_count > MODEM_CMUX_N2_RETRIES) {
 			LOG_ERR("DLCI %u close failed after %u retries", dlci->dlci_address,
 				MODEM_CMUX_N2_RETRIES);
 			dlci_close(dlci);
@@ -1956,7 +2164,7 @@ static void modem_cmux_dlci_close_handler(struct k_work *item)
 		}
 	} else if (dlci->state == MODEM_CMUX_DLCI_STATE_OPEN) {
 		dlci->state = MODEM_CMUX_DLCI_STATE_CLOSING;
-		cmux->retry_count = 0;
+		dlci->retry_count = 0;
 	} else {
 		/* DLCI already closed */
 		return;
@@ -1987,6 +2195,7 @@ static void modem_cmux_dlci_pipes_release(struct modem_cmux *cmux)
 		modem_pipe_notify_closed(&dlci->pipe);
 		k_work_cancel_delayable_sync(&dlci->open_work, &sync);
 		k_work_cancel_delayable_sync(&dlci->close_work, &sync);
+		k_work_cancel_sync(&dlci->rx_resume_work, &sync);
 	}
 }
 
@@ -2028,7 +2237,7 @@ struct modem_pipe *modem_cmux_dlci_init(struct modem_cmux *cmux, struct modem_cm
 	__ASSERT_NO_MSG(config != NULL);
 	__ASSERT_NO_MSG(config->dlci_address < 64);
 	__ASSERT_NO_MSG(config->receive_buf != NULL);
-	__ASSERT_NO_MSG(config->receive_buf_size >= 126);
+	__ASSERT_NO_MSG(config->receive_buf_size >= MODEM_CMUX_RX_BUFFER_SIZE_MIN);
 
 	memset(dlci, 0x00, sizeof(*dlci));
 	dlci->cmux = cmux;
@@ -2038,6 +2247,7 @@ struct modem_pipe *modem_cmux_dlci_init(struct modem_cmux *cmux, struct modem_cm
 	modem_pipe_init(&dlci->pipe, dlci, &modem_cmux_dlci_pipe_api);
 	k_work_init_delayable(&dlci->open_work, modem_cmux_dlci_open_handler);
 	k_work_init_delayable(&dlci->close_work, modem_cmux_dlci_close_handler);
+	k_work_init(&dlci->rx_resume_work, modem_cmux_dlci_rx_resume_handler);
 	dlci->state = MODEM_CMUX_DLCI_STATE_CLOSED;
 	sys_slist_append(&dlci->cmux->dlcis, &dlci->node);
 
@@ -2086,7 +2296,7 @@ int modem_cmux_connect_async(struct modem_cmux *cmux)
 {
 	int ret = 0;
 
-	if (cmux->state != MODEM_CMUX_STATE_DISCONNECTED) {
+	if (is_connecting(cmux)) {
 		return -EALREADY;
 	}
 
@@ -2124,7 +2334,7 @@ int modem_cmux_disconnect_async(struct modem_cmux *cmux)
 {
 	int ret = 0;
 
-	if (cmux->state == MODEM_CMUX_STATE_DISCONNECTED) {
+	if (!is_connected(cmux)) {
 		return -EALREADY;
 	}
 
@@ -2173,4 +2383,14 @@ void modem_cmux_release(struct modem_cmux *cmux)
 
 	/* Reset state */
 	set_state(cmux, MODEM_CMUX_STATE_DISCONNECTED);
+}
+
+uint32_t modem_cmux_get_frames_dropped(const struct modem_cmux *cmux)
+{
+	return cmux->frames_dropped;
+}
+
+uint32_t modem_cmux_get_receive_dropped(const struct modem_cmux *cmux)
+{
+	return cmux->receive_dropped;
 }

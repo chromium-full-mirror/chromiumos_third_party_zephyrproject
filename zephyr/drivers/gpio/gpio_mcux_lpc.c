@@ -71,6 +71,11 @@ static int gpio_mcux_lpc_configure(const struct device *dev, gpio_pin_t pin,
 		return -ENOTSUP;
 	}
 
+	/* The pins support open drain but not open source */
+	if (((flags & GPIO_SINGLE_ENDED) != 0) && ((flags & GPIO_LINE_OPEN_DRAIN) == 0)) {
+		return -ENOTSUP;
+	}
+
 #ifdef IOPCTL /* RT600 and RT500 series */
 	IOPCTL_Type *pinmux_base = config->pinmux_base;
 	volatile uint32_t *pinconfig = (volatile uint32_t *)&(pinmux_base->PIO[port][pin]);
@@ -99,6 +104,8 @@ static int gpio_mcux_lpc_configure(const struct device *dev, gpio_pin_t pin,
 	if ((flags & GPIO_SINGLE_ENDED) != 0) {
 		/* Set ODE bit. */
 		*pinconfig |= IOCON_PIO_OD_MASK;
+	} else {
+		*pinconfig &= ~IOCON_PIO_OD_MASK;
 	}
 
 	/* Set DIGIMODE bit */
@@ -290,6 +297,11 @@ static int gpio_mcux_lpc_pint_interrupt_cfg(const struct device *dev,
 		return -ENOTSUP;
 	}
 
+	/* The PINT input mux only reaches the first num-inputs pins */
+	if (((port * 32U) + pin) >= DT_PROP(DT_INST(0, nxp_pint), num_inputs)) {
+		return -ENOTSUP;
+	}
+
 	/* PINT treats GPIO pins as continuous. Each port has 32 pins */
 	ret = nxp_pint_pin_enable((port * 32) + pin, interrupt_mode, wake);
 	if (ret < 0) {
@@ -422,8 +434,16 @@ static int gpio_mcux_lpc_pm_action(const struct device *dev, enum pm_device_acti
 
 	switch (action) {
 	case PM_DEVICE_ACTION_RESUME:
+		error = pinctrl_apply_state(config->pincfg, PINCTRL_STATE_DEFAULT);
+		if (error < 0 && error != -ENOENT) {
+			return error;
+		}
 		break;
 	case PM_DEVICE_ACTION_SUSPEND:
+		error = pinctrl_apply_state(config->pincfg, PINCTRL_STATE_SLEEP);
+		if (error < 0 && error != -ENOENT) {
+			return error;
+		}
 		break;
 	case PM_DEVICE_ACTION_TURN_OFF:
 		break;
@@ -489,9 +509,7 @@ static DEVICE_API(gpio, gpio_mcux_lpc_driver_api) = {
 	static int lpc_gpio_init_##n(const struct device *dev);				\
 											\
 	static const struct gpio_mcux_lpc_config gpio_mcux_lpc_config_##n = {		\
-		.common = {								\
-			.port_pin_mask = GPIO_PORT_PIN_MASK_FROM_DT_INST(n),		\
-		},									\
+		.common = GPIO_COMMON_CONFIG_FROM_DT_INST(n),				\
 		.gpio_base = (GPIO_Type *)DT_REG_ADDR(DT_INST_PARENT(n)),		\
 		.pinmux_base = PINMUX_BASE,						\
 		.int_source = DT_INST_ENUM_IDX(n, int_source),				\

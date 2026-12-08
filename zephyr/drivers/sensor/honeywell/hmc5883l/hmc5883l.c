@@ -21,9 +21,14 @@ LOG_MODULE_REGISTER(HMC5883L, CONFIG_SENSOR_LOG_LEVEL);
 static void hmc5883l_convert(struct sensor_value *val, int16_t raw_val,
 			     uint16_t divider)
 {
-	/* val = raw_val / divider */
+	/* val = raw_val / divider. Every gain divisor in hmc5883l_gain[] is
+	 * small enough that remainder * 1000000 fits in int32, so the
+	 * fraction is computed without the software 64-bit division helper.
+	 * The cast keeps the remainder signed on targets where int is
+	 * narrower.
+	 */
 	val->val1 = raw_val / divider;
-	val->val2 = (((int64_t)raw_val % divider) * 1000000L) / divider;
+	val->val2 = (((int32_t)raw_val % divider) * 1000000L) / divider;
 }
 
 static int hmc5883l_channel_get(const struct device *dev,
@@ -90,10 +95,10 @@ int hmc5883l_init(const struct device *dev)
 {
 	struct hmc5883l_data *drv_data = dev->data;
 	const struct hmc5883l_config *config = dev->config;
-	uint8_t chip_cfg[3], id[3], idx;
+	uint8_t chip_cfg[4], id[3], idx;
 
 	if (!device_is_ready(config->i2c.bus)) {
-		LOG_ERR("I2C bus device not ready");
+		LOG_ERR_DEVICE_NOT_READY(config->i2c.bus);
 		return -ENODEV;
 	}
 
@@ -136,12 +141,12 @@ int hmc5883l_init(const struct device *dev)
 	}
 
 	/* configure device */
-	chip_cfg[0] = idx << HMC5883L_ODR_SHIFT;
-	chip_cfg[1] = drv_data->gain_idx << HMC5883L_GAIN_SHIFT;
-	chip_cfg[2] = HMC5883L_MODE_CONTINUOUS;
+	chip_cfg[0] = HMC5883L_REG_CONFIG_A;
+	chip_cfg[1] = idx << HMC5883L_ODR_SHIFT;
+	chip_cfg[2] = drv_data->gain_idx << HMC5883L_GAIN_SHIFT;
+	chip_cfg[3] = HMC5883L_MODE_CONTINUOUS;
 
-	if (i2c_burst_write_dt(&config->i2c, HMC5883L_REG_CONFIG_A,
-			       chip_cfg, 3) < 0) {
+	if (i2c_write_dt(&config->i2c, chip_cfg, sizeof(chip_cfg)) < 0) {
 		LOG_ERR("Failed to configure chip.");
 		return -EIO;
 	}

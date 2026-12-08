@@ -1,0 +1,56 @@
+STM32CubeC5
+###########
+
+Origin:
+   STMicroelectronics
+   https://www.st.com/en/embedded-software/stm32cubec5.html
+
+Status:
+   version 2.1.0
+
+Purpose:
+   STMicroelectronics official MCU package for STM32C5 series.
+
+Description:
+   This package is an extract of official STM32CubeC5 package written by STMicroelectronics.
+   It is composed of STM32Cube hardware abstraction layer (HAL) and low layer (LL) plus a set
+   of CMSIS headers files, one for each SoC in the STM32C5 series.
+
+Dependencies:
+    None.
+
+URL:
+   https://github.com/STMicroelectronics/STM32CubeC5
+
+Commit:
+   abeee83eb7181ce278c65681196ede45c930a7ec
+
+Maintained-by:
+   External
+
+License:
+   BSD-3-Clause
+
+License Link:
+   https://opensource.org/licenses/BSD-3-Clause
+
+Patch List:
+   *Changes from official delivery:
+    -dos2unix applied
+    -trailing white spaces removed
+
+   *stm32c5xx_hal_conf.h: Enable USE_HAL_ETH_REGISTER_CALLBACKS
+
+   *conf: Sync USE_HAL_<ppp>_DMA on USE_HAL_DMA_MODULE
+   -Set value of USE_HAL_<ppp>_DMA macros to the value of USE_HAL_DMA_MODULE
+    to prevent DMA usage from HAL peripheral drivers when DMA support is
+    disabled.
+   -Impacted file:
+       - drivers/templates/common/stm32c5xx_hal_conf.h
+
+   *conf: Enable by default all AES modes in AES HAL driver
+   -Enable ECB/CBC/CTR/GCM/CCM in AES HAL driver
+   -Impacted file:
+       - drivers/templates/common/stm32c5xx_hal_conf.h
+
+   See release_note.html from STM32Cube

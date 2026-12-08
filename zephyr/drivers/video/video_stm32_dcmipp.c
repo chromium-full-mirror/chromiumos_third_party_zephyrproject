@@ -7,20 +7,20 @@
 #include <errno.h>
 
 #include <stm32_bitops.h>
-#include <zephyr/kernel.h>
-#include <zephyr/irq.h>
-#include <zephyr/drivers/clock_control/stm32_clock_control.h>
+#include <zephyr/cache.h>
 #include <zephyr/drivers/clock_control.h>
+#include <zephyr/drivers/clock_control/stm32_clock_control.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/drivers/reset.h>
 #include <zephyr/drivers/video.h>
-#include <zephyr/drivers/video-controls.h>
-#include <zephyr/dt-bindings/video/video-interfaces.h>
-#include <zephyr/logging/log.h>
 #include <zephyr/drivers/video/stm32_dcmipp.h>
+#include <zephyr/dt-bindings/video/video-interfaces.h>
+#include <zephyr/irq.h>
+#include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
+#include <zephyr/video/video.h>
 
-#include "video_ctrls.h"
-#include "video_device.h"
+#include "video_common.h"
 
 #define DT_DRV_COMPAT st_stm32_dcmipp
 
@@ -30,8 +30,10 @@
 #define HAL_DCMIPP_PARALLEL_SetConfig HAL_DCMIPP_SetParallelConfig
 #endif
 
-#if DT_HAS_COMPAT_STATUS_OKAY(st_stm32n6_dcmipp)
+#if defined(DCMIPP_SERIAL_MODE)
 #define STM32_DCMIPP_HAS_CSI
+#endif
+#if defined(DCMIPP_PIPE1) && defined(DCMIPP_PIPE2)
 #define STM32_DCMIPP_HAS_PIXEL_PIPES
 #endif
 
@@ -74,6 +76,10 @@ enum stm32_dcmipp_state {
 #define STM32_DCMIPP_MAX_PIPE_DSIZE_FACTOR	8
 #define STM32_DCMIPP_MAX_PIPE_SCALE_FACTOR (STM32_DCMIPP_MAX_PIPE_DEC_FACTOR * \
 					    STM32_DCMIPP_MAX_PIPE_DSIZE_FACTOR)
+
+/* Width of the demosaicing, downsize and YUV420 line buffers (RM0486) */
+#define STM32_DCMIPP_LINE_BUFFER_WIDTH	2688U
+
 struct stm32_dcmipp_pipe_data {
 	const struct device *dev;
 	uint32_t id;
@@ -110,6 +116,7 @@ struct stm32_dcmipp_data {
 struct stm32_dcmipp_config {
 	const struct stm32_pclken dcmipp_pclken;
 	const struct stm32_pclken dcmipp_pclken_ker;
+	const bool has_dcmipp_ker;
 	irq_config_func_t irq_config;
 	const struct pinctrl_dev_config *pctrl;
 	const struct device *source_dev;
@@ -135,18 +142,9 @@ struct stm32_dcmipp_config {
 #define STM32_DCMIPP_WIDTH_MAX	4094
 #define STM32_DCMIPP_HEIGHT_MAX	4094
 
-#define VIDEO_FMT_IS_SEMI_PLANAR(fmt)			\
-	(((fmt)->pixelformat == VIDEO_PIX_FMT_NV12 ||	\
-	  (fmt)->pixelformat == VIDEO_PIX_FMT_NV21 ||	\
-	  (fmt)->pixelformat == VIDEO_PIX_FMT_NV16 ||	\
-	  (fmt)->pixelformat == VIDEO_PIX_FMT_NV61) ? true : false)
-
-#define VIDEO_FMT_IS_PLANAR(fmt)			\
-	(((fmt)->pixelformat == VIDEO_PIX_FMT_YUV420 ||	\
-	  (fmt)->pixelformat == VIDEO_PIX_FMT_YVU420) ? true : false)
-
 #define VIDEO_Y_PLANE_PITCH(fmt)						\
-	((VIDEO_FMT_IS_PLANAR(fmt) || VIDEO_FMT_IS_SEMI_PLANAR(fmt)) ?		\
+	((VIDEO_FMT_IS_FULL_PLANAR(fmt->pixelformat) ||				\
+	  VIDEO_FMT_IS_SEMI_PLANAR(fmt->pixelformat)) ?				\
 	 (fmt)->width : (fmt)->pitch)
 
 #define VIDEO_FMT_PLANAR_Y_PLANE_SIZE(fmt)	((fmt)->width * (fmt)->height)
@@ -175,13 +173,14 @@ static void stm32_dcmipp_set_next_buffer_addr(struct stm32_dcmipp_pipe_data *pip
 		return;
 	}
 
-	if (VIDEO_FMT_IS_SEMI_PLANAR(fmt) || VIDEO_FMT_IS_PLANAR(fmt)) {
+	if (VIDEO_FMT_IS_SEMI_PLANAR(fmt->pixelformat) ||
+	    VIDEO_FMT_IS_FULL_PLANAR(fmt->pixelformat)) {
 		/* Y plane has 8 bit per pixel, next plane is located at off + width * height */
 		plane += VIDEO_FMT_PLANAR_Y_PLANE_SIZE(fmt);
 
 		stm32_reg_write(&dcmipp->hdcmipp.Instance->P1PPM1AR1, (uint32_t)plane);
 
-		if (VIDEO_FMT_IS_PLANAR(fmt)) {
+		if (VIDEO_FMT_IS_FULL_PLANAR(fmt->pixelformat)) {
 			/* In case of YUV420 / YVU420, U plane has half width / half height */
 			plane += VIDEO_FMT_PLANAR_Y_PLANE_SIZE(fmt) / 4;
 
@@ -296,6 +295,7 @@ static const struct stm32_dcmipp_input_fmt {
 } stm32_dcmipp_input_fmt_desc[] = {
 	INPUT_FMT(SBGGR8, RAW8, 8, RAW8), INPUT_FMT(SGBRG8, RAW8, 8, RAW8),
 	INPUT_FMT(SGRBG8, RAW8, 8, RAW8), INPUT_FMT(SRGGB8, RAW8, 8, RAW8),
+	INPUT_FMT(GREY, RAW8, 8, RAW8),
 	INPUT_FMT(SBGGR10P, RAW10, 10, RAW10), INPUT_FMT(SGBRG10P, RAW10, 10, RAW10),
 	INPUT_FMT(SGRBG10P, RAW10, 10, RAW10), INPUT_FMT(SRGGB10P, RAW10, 10, RAW10),
 	INPUT_FMT(SBGGR12P, RAW12, 12, RAW12), INPUT_FMT(SGBRG12P, RAW12, 12, RAW12),
@@ -304,7 +304,27 @@ static const struct stm32_dcmipp_input_fmt {
 	INPUT_FMT(SGRBG14P, RAW14, 14, RAW14), INPUT_FMT(SRGGB14P, RAW14, 14, RAW14),
 	INPUT_FMT(RGB565, RGB565, 8, RGB565),
 	INPUT_FMT(YUYV, YUV422, 8, YUV422_8),
+	INPUT_FMT(RGB24, RGB888, 8, RGB888),
 };
+
+#if defined(STM32_DCMIPP_HAS_PIXEL_PIPES)
+static uint32_t stm32_dcmipp_to_hal_bayer_type(uint32_t pixelformat)
+{
+	uint32_t hal_fmt;
+
+	if (VIDEO_FMT_IS_BAYER_BGGR(pixelformat)) {
+		hal_fmt = DCMIPP_RAWBAYER_BGGR;
+	} else if (VIDEO_FMT_IS_BAYER_RGGB(pixelformat)) {
+		hal_fmt = DCMIPP_RAWBAYER_RGGB;
+	} else if (VIDEO_FMT_IS_BAYER_GBRG(pixelformat)) {
+		hal_fmt = DCMIPP_RAWBAYER_GBRG;
+	} else {
+		hal_fmt = DCMIPP_RAWBAYER_GRBG;
+	}
+
+	return hal_fmt;
+}
+#endif
 
 static const struct stm32_dcmipp_input_fmt *stm32_dcmipp_get_input_info(uint32_t pixelformat)
 {
@@ -354,6 +374,10 @@ static int stm32_dcmipp_conf_parallel(const struct device *dev,
 	parallel_cfg.ExtendedDataMode = DCMIPP_INTERFACE_8BITS;
 	parallel_cfg.SynchroMode      = DCMIPP_SYNCHRO_HARDWARE;
 
+	/* There may be the case when HAL_DCMIPP_PARALLEL_SetConfig called second time
+	 * so reset state so it doesn't fail
+	 */
+	dcmipp->hdcmipp.State = HAL_DCMIPP_STATE_INIT;
 	hal_ret = HAL_DCMIPP_PARALLEL_SetConfig(&dcmipp->hdcmipp, &parallel_cfg);
 	if (hal_ret != HAL_OK) {
 		LOG_ERR("Failed to configure DCMIPP Parallel interface");
@@ -420,6 +444,8 @@ static int stm32_dcmipp_conf_csi(const struct device *dev, uint32_t dcmipp_csi_b
 	}
 
 	phy_bitrate /= MHZ(1);
+	/* CSI use DDR hence each lane bitrate is twice the frequency */
+	phy_bitrate *= 2;
 
 	for (i = 0; i < ARRAY_SIZE(stm32_dcmipp_bitrate); i++) {
 		if (stm32_dcmipp_bitrate[i].rate >= phy_bitrate) {
@@ -451,12 +477,11 @@ static int stm32_dcmipp_conf_csi(const struct device *dev, uint32_t dcmipp_csi_b
 }
 #endif
 
-/* Description of DCMIPP inputs */
+/* Description of the dump pipe formats: the output format and the source format it takes */
 #define DUMP_PIPE_FMT(fmt, input_fmt)					\
 	{								\
 		.pixelformat = VIDEO_PIX_FMT_##fmt,			\
-		.pipes = BIT(0),					\
-		.dump.input_pixelformat = VIDEO_PIX_FMT_##input_fmt,	\
+		.input_pixelformat = VIDEO_PIX_FMT_##input_fmt,		\
 	}
 #define RAW_BAYER_UNPACKED(size)				\
 	DUMP_PIPE_FMT(SBGGR##size, SBGGR##size),		\
@@ -464,42 +489,51 @@ static int stm32_dcmipp_conf_csi(const struct device *dev, uint32_t dcmipp_csi_b
 	DUMP_PIPE_FMT(SGRBG##size, SGRBG##size),		\
 	DUMP_PIPE_FMT(SRGGB##size, SRGGB##size)
 
-#define RAW_BAYER_PACKED(size)					\
-	DUMP_PIPE_FMT(SBGGR##size##P, SBGGR##size),		\
-	DUMP_PIPE_FMT(SGBRG##size##P, SGBRG##size),		\
-	DUMP_PIPE_FMT(SGRBG##size##P, SGRBG##size),		\
-	DUMP_PIPE_FMT(SRGGB##size##P, SRGGB##size)
+/* The dump pipe stores each pixel of a packed 10/12/14-bit input in a 16-bit word */
+#define RAW_BAYER_PADDED(size)					\
+	DUMP_PIPE_FMT(SBGGR##size, SBGGR##size##P),		\
+	DUMP_PIPE_FMT(SGBRG##size, SGBRG##size##P),		\
+	DUMP_PIPE_FMT(SGRBG##size, SGRBG##size##P),		\
+	DUMP_PIPE_FMT(SRGGB##size, SRGGB##size##P)
+
+static const struct stm32_dcmipp_dump_mapping {
+	uint32_t pixelformat;
+	uint32_t input_pixelformat;
+} stm32_dcmipp_dump_formats[] = {
+	RAW_BAYER_UNPACKED(8),
+	RAW_BAYER_PADDED(10), RAW_BAYER_PADDED(12), RAW_BAYER_PADDED(14),
+	DUMP_PIPE_FMT(RGB565, RGB565),
+	DUMP_PIPE_FMT(YUYV, YUYV),
+	DUMP_PIPE_FMT(GREY, GREY),
+};
+
+static const struct stm32_dcmipp_dump_mapping *stm32_dcmipp_get_dump_mapping(uint32_t pixelformat)
+{
+	for (int i = 0; i < ARRAY_SIZE(stm32_dcmipp_dump_formats); i++) {
+		if (stm32_dcmipp_dump_formats[i].pixelformat == pixelformat) {
+			return &stm32_dcmipp_dump_formats[i];
+		}
+	}
+
+	return NULL;
+}
 
 #if defined(STM32_DCMIPP_HAS_PIXEL_PIPES)
-/* Description of Pixel Pipes formats */
+/* Description of the pixel pipes formats: the pixel packer format producing each of them */
 #define PIXEL_PIPE_FMT(fmt, dcmipp, swap, valid_pipes)				\
 	{									\
 		.pixelformat = VIDEO_PIX_FMT_##fmt,				\
 		.pipes = valid_pipes,						\
-		.pixels.dcmipp_format = DCMIPP_PIXEL_PACKER_FORMAT_##dcmipp,	\
-		.pixels.swap_uv = swap,						\
+		.dcmipp_format = DCMIPP_PIXEL_PACKER_FORMAT_##dcmipp,		\
+		.swap_uv = swap,						\
 	}
-#endif
-static const struct stm32_dcmipp_mapping {
+
+static const struct stm32_dcmipp_pixel_mapping {
 	uint32_t pixelformat;
 	uint32_t pipes;
-	union {
-		struct {
-			uint32_t input_pixelformat;
-		} dump;
-		struct {
-			uint32_t dcmipp_format;
-			uint32_t swap_uv;
-		} pixels;
-	};
-} stm32_dcmipp_format_support[] = {
-	/* Dump pipe format descriptions */
-	RAW_BAYER_UNPACKED(8),
-	RAW_BAYER_PACKED(10), RAW_BAYER_PACKED(12), RAW_BAYER_PACKED(14),
-	DUMP_PIPE_FMT(RGB565, RGB565),
-	DUMP_PIPE_FMT(YUYV, YUYV),
-#if defined(STM32_DCMIPP_HAS_PIXEL_PIPES)
-	/* Pixel pipes format descriptions */
+	uint32_t dcmipp_format;
+	uint32_t swap_uv;
+} stm32_dcmipp_pixel_formats[] = {
 	PIXEL_PIPE_FMT(RGB565, RGB565_1, 0, (BIT(1) | BIT(2))),
 	PIXEL_PIPE_FMT(YUYV, YUV422_1, 0, (BIT(1) | BIT(2))),
 	PIXEL_PIPE_FMT(YVYU, YUV422_1, 1, (BIT(1) | BIT(2))),
@@ -507,9 +541,9 @@ static const struct stm32_dcmipp_mapping {
 	PIXEL_PIPE_FMT(RGB24, RGB888_YUV444_1, 1, (BIT(1) | BIT(2))),
 	PIXEL_PIPE_FMT(BGR24, RGB888_YUV444_1, 0, (BIT(1) | BIT(2))),
 	PIXEL_PIPE_FMT(ARGB32, RGBA888, 1, (BIT(1) | BIT(2))),
-	PIXEL_PIPE_FMT(ABGR32, ARGB8888, 0, (BIT(1) | BIT(2))),
+	PIXEL_PIPE_FMT(ABGR32, RGBA888, 0, (BIT(1) | BIT(2))),
 	PIXEL_PIPE_FMT(RGBA32, ARGB8888, 1, (BIT(1) | BIT(2))),
-	PIXEL_PIPE_FMT(BGRA32, RGBA888, 0, (BIT(1) | BIT(2))),
+	PIXEL_PIPE_FMT(BGRA32, ARGB8888, 0, (BIT(1) | BIT(2))),
 	/* Multi-planes are only available on Pipe main (1) */
 	PIXEL_PIPE_FMT(NV12, YUV420_2, 0, BIT(1)),
 	PIXEL_PIPE_FMT(NV21, YUV420_2, 1, BIT(1)),
@@ -517,44 +551,32 @@ static const struct stm32_dcmipp_mapping {
 	PIXEL_PIPE_FMT(NV61, YUV422_2, 1, BIT(1)),
 	PIXEL_PIPE_FMT(YUV420, YUV420_3, 0, BIT(1)),
 	PIXEL_PIPE_FMT(YVU420, YUV420_3, 1, BIT(1)),
-#endif
 };
 
-/*
- * FIXME: Helper to know colorspace of a format
- * This below to the video_common part and should be moved there
- */
-#define VIDEO_COLORSPACE_RAW	0
-#define VIDEO_COLORSPACE_RGB	1
-#define VIDEO_COLORSPACE_YUV	2
-#define VIDEO_COLORSPACE(fmt)							\
-	(((fmt) == VIDEO_PIX_FMT_RGB565X || (fmt) == VIDEO_PIX_FMT_RGB565 ||	\
-	  (fmt) == VIDEO_PIX_FMT_BGR24 || (fmt) == VIDEO_PIX_FMT_RGB24 ||	\
-	  (fmt) == VIDEO_PIX_FMT_ARGB32 || (fmt) == VIDEO_PIX_FMT_ABGR32 ||	\
-	  (fmt) == VIDEO_PIX_FMT_RGBA32 || (fmt) == VIDEO_PIX_FMT_BGRA32 ||	\
-	  (fmt) == VIDEO_PIX_FMT_XRGB32) ? VIDEO_COLORSPACE_RGB :		\
-										\
-	 ((fmt) == VIDEO_PIX_FMT_GREY ||					\
-	  (fmt) == VIDEO_PIX_FMT_YUYV || (fmt) == VIDEO_PIX_FMT_YVYU ||		\
-	  (fmt) == VIDEO_PIX_FMT_VYUY || (fmt) == VIDEO_PIX_FMT_UYVY ||		\
-	  (fmt) == VIDEO_PIX_FMT_NV12 || (fmt) == VIDEO_PIX_FMT_NV21 ||		\
-	  (fmt) == VIDEO_PIX_FMT_NV16 || (fmt) == VIDEO_PIX_FMT_NV61 ||		\
-	  (fmt) == VIDEO_PIX_FMT_YUV420 || (fmt) == VIDEO_PIX_FMT_YVU420 ||	\
-	  (fmt) == VIDEO_PIX_FMT_XYUV32) ? VIDEO_COLORSPACE_YUV :		\
-										\
-	  VIDEO_COLORSPACE_RAW)
-
-static const struct stm32_dcmipp_mapping *stm32_dcmipp_get_mapping(uint32_t pixelformat,
-								   uint32_t pipe)
+static const struct stm32_dcmipp_pixel_mapping *stm32_dcmipp_get_pixel_mapping(uint32_t pixelformat,
+									       uint32_t pipe)
 {
-	for (int i = 0; i < ARRAY_SIZE(stm32_dcmipp_format_support); i++) {
-		if (pixelformat == stm32_dcmipp_format_support[i].pixelformat &&
-		    BIT(pipe) & stm32_dcmipp_format_support[i].pipes) {
-			return &stm32_dcmipp_format_support[i];
+	for (int i = 0; i < ARRAY_SIZE(stm32_dcmipp_pixel_formats); i++) {
+		if (stm32_dcmipp_pixel_formats[i].pixelformat == pixelformat &&
+		    BIT(pipe) & stm32_dcmipp_pixel_formats[i].pipes) {
+			return &stm32_dcmipp_pixel_formats[i];
 		}
 	}
 
 	return NULL;
+}
+#endif
+
+/* The format the dump pipe outputs for a source format, the source's own when it has none */
+static uint32_t stm32_dcmipp_get_dump_pixelformat(uint32_t source_pixelformat)
+{
+	for (int i = 0; i < ARRAY_SIZE(stm32_dcmipp_dump_formats); i++) {
+		if (stm32_dcmipp_dump_formats[i].input_pixelformat == source_pixelformat) {
+			return stm32_dcmipp_dump_formats[i].pixelformat;
+		}
+	}
+
+	return source_pixelformat;
 }
 
 static inline void stm32_dcmipp_compute_fmt_pitch(uint32_t pipe_id, struct video_format *fmt)
@@ -575,12 +597,21 @@ static int stm32_dcmipp_set_fmt(const struct device *dev, struct video_format *f
 {
 	struct stm32_dcmipp_pipe_data *pipe = dev->data;
 	struct stm32_dcmipp_data *dcmipp = pipe->dcmipp;
-	const struct stm32_dcmipp_mapping *mapping;
+	const struct stm32_dcmipp_dump_mapping *dump = NULL;
+	bool supported = false;
 	int ret = 0;
 
 	/* Sanitize format given */
-	mapping = stm32_dcmipp_get_mapping(fmt->pixelformat, pipe->id);
-	if (mapping == NULL) {
+	if (pipe->id == DCMIPP_PIPE0) {
+		dump = stm32_dcmipp_get_dump_mapping(fmt->pixelformat);
+		supported = dump != NULL;
+	}
+#if defined(STM32_DCMIPP_HAS_PIXEL_PIPES)
+	else {
+		supported = stm32_dcmipp_get_pixel_mapping(fmt->pixelformat, pipe->id) != NULL;
+	}
+#endif
+	if (!supported) {
 		LOG_ERR("Pixelformat %s/0x%x is not supported",
 			VIDEO_FOURCC_TO_STR(fmt->pixelformat), fmt->pixelformat);
 		return -EINVAL;
@@ -588,7 +619,7 @@ static int stm32_dcmipp_set_fmt(const struct device *dev, struct video_format *f
 
 	/* In case of DUMP pipe, verify that requested format matched with input format */
 	if (pipe->id == DCMIPP_PIPE0 &&
-	    mapping->dump.input_pixelformat != dcmipp->source_fmt.pixelformat) {
+	    dump->input_pixelformat != dcmipp->source_fmt.pixelformat) {
 		LOG_ERR("Dump pipe output format (%s) incompatible with source format (%s)",
 			 VIDEO_FOURCC_TO_STR(fmt->pixelformat),
 			 VIDEO_FOURCC_TO_STR(dcmipp->source_fmt.pixelformat));
@@ -660,6 +691,56 @@ static void stm32_dcmipp_get_isp_decimation(struct stm32_dcmipp_data *dcmipp)
 		dcmipp->isp_dec_hratio = 1 << (ispdec_cfg.HRatio >> DCMIPP_P1DECR_HDEC_Pos);
 		dcmipp->isp_dec_vratio = 1 << (ispdec_cfg.VRatio >> DCMIPP_P1DECR_VDEC_Pos);
 	}
+}
+
+/*
+ * Decimate a raw Bayer frame wider than the demosaicing line buffers, unless the ISP
+ * initialization already did.
+ */
+static int stm32_dcmipp_fit_isp_width(struct stm32_dcmipp_data *dcmipp)
+{
+	DCMIPP_DecimationConfTypeDef ispdec_cfg;
+	HAL_StatusTypeDef hal_ret;
+	uint32_t factor = 2U;
+
+	if (!VIDEO_FMT_IS_BAYER(dcmipp->source_fmt.pixelformat) ||
+	    dcmipp->source_fmt.width / dcmipp->isp_dec_hratio <= STM32_DCMIPP_LINE_BUFFER_WIDTH) {
+		return 0;
+	}
+
+	while ((dcmipp->source_fmt.width / factor) > STM32_DCMIPP_LINE_BUFFER_WIDTH) {
+		factor *= 2U;
+	}
+
+	if (factor > STM32_DCMIPP_MAX_ISP_DEC_FACTOR) {
+		LOG_ERR("Raw Bayer input %u pixels wide: too wide for the ISP decimation",
+				dcmipp->source_fmt.width);
+		return -ENOTSUP;
+	}
+
+	ispdec_cfg.HRatio = __builtin_ctz(factor) << DCMIPP_P1DECR_HDEC_Pos;
+	ispdec_cfg.VRatio = __builtin_ctz(factor) << DCMIPP_P1DECR_VDEC_Pos;
+
+	hal_ret = HAL_DCMIPP_PIPE_SetISPDecimationConfig(&dcmipp->hdcmipp, DCMIPP_PIPE1,
+							 &ispdec_cfg);
+	if (hal_ret != HAL_OK) {
+		LOG_ERR("Failed to configure the ISP decimation");
+		return -EIO;
+	}
+
+	hal_ret = HAL_DCMIPP_PIPE_EnableISPDecimation(&dcmipp->hdcmipp, DCMIPP_PIPE1);
+	if (hal_ret != HAL_OK) {
+		LOG_ERR("Failed to enable the ISP decimation");
+		return -EIO;
+	}
+
+	dcmipp->isp_dec_hratio = factor;
+	dcmipp->isp_dec_vratio = factor;
+
+	LOG_DBG("Raw Bayer input %u pixels wide: ISP decimation of the frame by %d",
+		dcmipp->source_fmt.width, factor);
+
+	return 0;
 }
 #endif
 
@@ -853,8 +934,8 @@ const DCMIPP_ColorConversionConfTypeDef stm32_dcmipp_yuv_to_rgb = {
 };
 
 static int stm32_dcmipp_set_yuv_conversion(struct stm32_dcmipp_pipe_data *pipe,
-					   uint32_t source_colorspace,
-					   uint32_t output_colorspace)
+					   uint32_t source_pixelformat,
+					   uint32_t output_pixelformat)
 {
 	struct stm32_dcmipp_data *dcmipp = pipe->dcmipp;
 	const DCMIPP_ColorConversionConfTypeDef *cfg = NULL;
@@ -866,13 +947,11 @@ static int stm32_dcmipp_set_yuv_conversion(struct stm32_dcmipp_pipe_data *pipe,
 	}
 
 	/* Perform YUV conversion if necessary and possible */
-	if ((source_colorspace == VIDEO_COLORSPACE_RAW ||
-	     source_colorspace == VIDEO_COLORSPACE_RGB) &&
-	     output_colorspace == VIDEO_COLORSPACE_YUV) {
+	if ((VIDEO_FMT_IS_BAYER(source_pixelformat) || VIDEO_FMT_IS_RGB(source_pixelformat)) &&
+	    VIDEO_FMT_IS_YUV(output_pixelformat)) {
 		/* Need to perform RGB to YUV conversion */
 		cfg = &stm32_dcmipp_rgb_to_yuv;
-	} else if (source_colorspace == VIDEO_COLORSPACE_YUV &&
-		   output_colorspace == VIDEO_COLORSPACE_RGB) {
+	} else if (VIDEO_FMT_IS_YUV(source_pixelformat) && VIDEO_FMT_IS_RGB(output_pixelformat)) {
 		/* Need to perform YUV to RGB conversion */
 		cfg = &stm32_dcmipp_yuv_to_rgb;
 	} else {
@@ -912,7 +991,7 @@ static int stm32_dcmipp_start_pipeline(const struct device *dev,
 	HAL_StatusTypeDef hal_ret;
 
 #if defined(STM32_DCMIPP_HAS_PIXEL_PIPES)
-	if (VIDEO_FMT_IS_PLANAR(fmt)) {
+	if (VIDEO_FMT_IS_FULL_PLANAR(fmt->pixelformat)) {
 		uint8_t *u_addr = pipe->next->buffer + VIDEO_FMT_PLANAR_Y_PLANE_SIZE(fmt);
 		uint8_t *v_addr = u_addr + (VIDEO_FMT_PLANAR_Y_PLANE_SIZE(fmt) / 4);
 		DCMIPP_FullPlanarDstAddressTypeDef planar_addr = {
@@ -938,7 +1017,7 @@ static int stm32_dcmipp_start_pipeline(const struct device *dev,
 			LOG_ERR("Invalid bus_type");
 			hal_ret = HAL_ERROR;
 		}
-	} else if (VIDEO_FMT_IS_SEMI_PLANAR(fmt)) {
+	} else if (VIDEO_FMT_IS_SEMI_PLANAR(fmt->pixelformat)) {
 		uint8_t *uv_addr = pipe->next->buffer + VIDEO_FMT_PLANAR_Y_PLANE_SIZE(fmt);
 		DCMIPP_SemiPlanarDstAddressTypeDef semiplanar_addr = {
 			.YAddress = (uint32_t)pipe->next->buffer,
@@ -997,7 +1076,10 @@ static int stm32_dcmipp_stream_enable(const struct device *dev)
 	struct stm32_dcmipp_data *dcmipp = pipe->dcmipp;
 	const struct stm32_dcmipp_config *config = dev->config;
 	struct video_format *fmt = &pipe->fmt;
-	const struct stm32_dcmipp_mapping *mapping;
+#if defined(STM32_DCMIPP_HAS_PIXEL_PIPES)
+	const struct stm32_dcmipp_pixel_mapping *pixel = NULL;
+#endif
+	bool supported = false;
 	const struct stm32_dcmipp_input_fmt *input_fmt;
 #if defined(STM32_DCMIPP_HAS_CSI)
 	DCMIPP_CSI_PIPE_ConfTypeDef csi_pipe_cfg = { 0 };
@@ -1069,8 +1151,16 @@ static int stm32_dcmipp_stream_enable(const struct device *dev)
 #endif
 
 	/* Configure Pipe */
-	mapping = stm32_dcmipp_get_mapping(fmt->pixelformat, pipe->id);
-	if (mapping == NULL) {
+	if (pipe->id == DCMIPP_PIPE0) {
+		supported = stm32_dcmipp_get_dump_mapping(fmt->pixelformat) != NULL;
+	}
+#if defined(STM32_DCMIPP_HAS_PIXEL_PIPES)
+	else {
+		pixel = stm32_dcmipp_get_pixel_mapping(fmt->pixelformat, pipe->id);
+		supported = pixel != NULL;
+	}
+#endif
+	if (!supported) {
 		LOG_ERR("Failed to find pipe format mapping");
 		ret = -EIO;
 		goto out;
@@ -1080,7 +1170,7 @@ static int stm32_dcmipp_stream_enable(const struct device *dev)
 #if defined(STM32_DCMIPP_HAS_PIXEL_PIPES)
 	if (pipe->id == DCMIPP_PIPE1 || pipe->id == DCMIPP_PIPE2) {
 		pipe_cfg.PixelPipePitch = VIDEO_Y_PLANE_PITCH(fmt);
-		pipe_cfg.PixelPackerFormat = mapping->pixels.dcmipp_format;
+		pipe_cfg.PixelPackerFormat = pixel->dcmipp_format;
 	}
 #endif
 	hal_ret = HAL_DCMIPP_PIPE_SetConfig(&dcmipp->hdcmipp, pipe->id, &pipe_cfg);
@@ -1109,11 +1199,8 @@ static int stm32_dcmipp_stream_enable(const struct device *dev)
 	}
 #if defined(STM32_DCMIPP_HAS_PIXEL_PIPES)
 	else if (pipe->id == DCMIPP_PIPE1 || pipe->id == DCMIPP_PIPE2) {
-		uint32_t source_colorspace = VIDEO_COLORSPACE(dcmipp->source_fmt.pixelformat);
-		uint32_t output_colorspace = VIDEO_COLORSPACE(fmt->pixelformat);
-
 		/* Enable / disable SWAPRB if necessary */
-		if (mapping->pixels.swap_uv) {
+		if (pixel->swap_uv) {
 			hal_ret = HAL_DCMIPP_PIPE_EnableRedBlueSwap(&dcmipp->hdcmipp, pipe->id);
 			if (hal_ret != HAL_OK) {
 				LOG_ERR("Failed to enable Red-Blue swap");
@@ -1129,7 +1216,24 @@ static int stm32_dcmipp_stream_enable(const struct device *dev)
 			}
 		}
 
-		if (source_colorspace == VIDEO_COLORSPACE_RAW) {
+		if (VIDEO_FMT_IS_BAYER(dcmipp->source_fmt.pixelformat)) {
+			DCMIPP_RawBayer2RGBConfTypeDef raw_bayer_cfg;
+
+			HAL_DCMIPP_PIPE_GetISPRawBayer2RGBConfig(&dcmipp->hdcmipp, DCMIPP_PIPE1,
+								 &raw_bayer_cfg);
+			raw_bayer_cfg.RawBayerType =
+				stm32_dcmipp_to_hal_bayer_type(dcmipp->source_fmt.pixelformat);
+
+			/* Configure demosaicing */
+			hal_ret = HAL_DCMIPP_PIPE_SetISPRawBayer2RGBConfig(&dcmipp->hdcmipp,
+									   DCMIPP_PIPE1,
+									   &raw_bayer_cfg);
+			if (hal_ret != HAL_OK) {
+				LOG_ERR("Failed to configure demosaicing");
+				ret = -EIO;
+				goto out;
+			}
+
 			/* Enable demosaicing if input format is Bayer */
 			hal_ret = HAL_DCMIPP_PIPE_EnableISPRawBayer2RGB(&dcmipp->hdcmipp,
 									DCMIPP_PIPE1);
@@ -1162,9 +1266,22 @@ static int stm32_dcmipp_stream_enable(const struct device *dev)
 		}
 
 		/* Configure YUV conversion */
-		ret = stm32_dcmipp_set_yuv_conversion(pipe, source_colorspace, output_colorspace);
+		ret = stm32_dcmipp_set_yuv_conversion(pipe,
+						      dcmipp->source_fmt.pixelformat,
+						      fmt->pixelformat);
 		if (ret < 0) {
 			goto out;
+		}
+
+		/* Limit the amount of hardware handshake interrupts received by slave IP */
+		if (pipe->id == DCMIPP_PIPE1) {
+			stm32_reg_modify_bits(&dcmipp->hdcmipp.Instance->P1PPCR,
+					      DCMIPP_P1PPCR_LINEMULT_Msk,
+					      DCMIPP_MULTILINE_128_LINES);
+		} else {
+			stm32_reg_modify_bits(&dcmipp->hdcmipp.Instance->P2PPCR,
+					      DCMIPP_P1PPCR_LINEMULT_Msk,
+					      DCMIPP_MULTILINE_128_LINES);
 		}
 	}
 #endif
@@ -1227,6 +1344,7 @@ static int stm32_dcmipp_stream_disable(const struct device *dev)
 	struct stm32_dcmipp_pipe_data *pipe = dev->data;
 	struct stm32_dcmipp_data *dcmipp = pipe->dcmipp;
 	const struct stm32_dcmipp_config *config = dev->config;
+	struct video_buffer *vbuf;
 	int ret;
 
 	k_mutex_lock(&pipe->lock, K_FOREVER);
@@ -1287,6 +1405,12 @@ static int stm32_dcmipp_stream_disable(const struct device *dev)
 		k_fifo_put(&pipe->fifo_in, pipe->active);
 	}
 
+	/* Forward all buffers in fifo_in to fifo_out */
+	while ((vbuf = k_fifo_get(&pipe->fifo_in, K_NO_WAIT)) != NULL) {
+		vbuf->bytesused = 0;
+		k_fifo_put(&pipe->fifo_out, vbuf);
+	}
+
 	pipe->state = STM32_DCMIPP_STOPPED;
 	pipe->is_streaming = false;
 	dcmipp->enabled_pipe--;
@@ -1310,8 +1434,15 @@ static int stm32_dcmipp_enqueue(const struct device *dev, struct video_buffer *v
 	k_mutex_lock(&pipe->lock, K_FOREVER);
 
 	if (pipe->fmt.pitch * pipe->fmt.height > vbuf->size) {
+		k_mutex_unlock(&pipe->lock);
 		return -EINVAL;
 	}
+
+	/*
+	 * The hardware writes the buffer: nothing the CPU left of it in the data cache may be
+	 * written back over the frame or read in its place.
+	 */
+	sys_cache_data_flush_and_invd_range(vbuf->buffer, vbuf->size);
 
 	if (pipe->state == STM32_DCMIPP_WAIT_FOR_BUFFER) {
 		LOG_DBG("Restart CPTREQ after wait for buffer");
@@ -1363,9 +1494,9 @@ static int stm32_dcmipp_dequeue(const struct device *dev, struct video_buffer **
 #define DCMIPP_CEIL_DIV(val, div)								\
 		(((val) + (div) - 1) / (div))
 
-static const struct video_format_cap stm32_dcmipp_dump_fmt[] = {
+/* The pixel format is the dump pipe's output for the source format, set at the pipe's init */
+static struct video_format_cap stm32_dcmipp_dump_fmt[] = {
 	{
-		.pixelformat = VIDEO_FOURCC_FROM_STR(CONFIG_VIDEO_STM32_DCMIPP_SENSOR_PIXEL_FORMAT),
 		.width_min = CONFIG_VIDEO_STM32_DCMIPP_SENSOR_WIDTH,
 		.width_max = CONFIG_VIDEO_STM32_DCMIPP_SENSOR_WIDTH,
 		.height_min = CONFIG_VIDEO_STM32_DCMIPP_SENSOR_HEIGHT,
@@ -1444,6 +1575,7 @@ static int stm32_dcmipp_get_caps(const struct device *dev, struct video_caps *ca
 	}
 
 	caps->min_vbuf_count = 1;
+	caps->buf_align = 16;
 
 	return 0;
 }
@@ -1656,19 +1788,17 @@ static int stm32_dcmipp_enable_clock(const struct device *dev)
 	const struct device *cc_node = DEVICE_DT_GET(STM32_CLOCK_CONTROL_NODE);
 	int err;
 
-	if (!device_is_ready(cc_node)) {
-		LOG_ERR("clock control device not ready");
-		return -ENODEV;
+	if (config->has_dcmipp_ker) {
+		err = clock_control_configure(cc_node,
+					      (clock_control_subsys_t)&config->dcmipp_pclken_ker,
+					      NULL);
+		if (err < 0) {
+			LOG_ERR("Failed to configure DCMIPP clock. Error %d", err);
+			return err;
+		}
 	}
 
 	/* Turn on DCMIPP peripheral clock */
-	err = clock_control_configure(cc_node, (clock_control_subsys_t)&config->dcmipp_pclken_ker,
-				      NULL);
-	if (err < 0) {
-		LOG_ERR("Failed to configure DCMIPP clock. Error %d", err);
-		return err;
-	}
-
 	err = clock_control_on(cc_node, (clock_control_subsys_t)&config->dcmipp_pclken);
 	if (err < 0) {
 		LOG_ERR("Failed to enable DCMIPP clock. Error %d", err);
@@ -1764,6 +1894,12 @@ static int stm32_dcmipp_init(const struct device *dev)
 	}
 
 	stm32_dcmipp_get_isp_decimation(dcmipp);
+
+	err = stm32_dcmipp_fit_isp_width(dcmipp);
+	if (err < 0) {
+		LOG_ERR("Failed to fit ISP width");
+		return err;
+	}
 #endif
 
 	LOG_DBG("%s initialized", dev->name);
@@ -1784,7 +1920,25 @@ static int stm32_dcmipp_pipe_init(const struct device *dev)
 	pipe->fmt.type = VIDEO_BUF_TYPE_OUTPUT;
 	pipe->fmt.width = dcmipp->source_fmt.width;
 	pipe->fmt.height = dcmipp->source_fmt.height;
-	pipe->fmt.pixelformat = dcmipp->source_fmt.pixelformat;
+#if defined(STM32_DCMIPP_HAS_PIXEL_PIPES)
+	/* The pixel pipes receive the frame after the ISP decimation */
+	if (pipe->id == DCMIPP_PIPE1 || pipe->id == DCMIPP_PIPE2) {
+		pipe->fmt.width /= dcmipp->isp_dec_hratio;
+		pipe->fmt.height /= dcmipp->isp_dec_vratio;
+	}
+#endif
+	if (pipe->id == DCMIPP_PIPE0) {
+		pipe->fmt.pixelformat =
+			stm32_dcmipp_get_dump_pixelformat(dcmipp->source_fmt.pixelformat);
+		stm32_dcmipp_dump_fmt[0].pixelformat = pipe->fmt.pixelformat;
+	}
+#if defined(STM32_DCMIPP_HAS_PIXEL_PIPES)
+	else {
+		pipe->fmt.pixelformat = VIDEO_FMT_IS_YUV(dcmipp->source_fmt.pixelformat) ?
+						VIDEO_PIX_FMT_YUYV : VIDEO_PIX_FMT_RGB565;
+	}
+#endif
+	stm32_dcmipp_compute_fmt_pitch(pipe->id, &pipe->fmt);
 	pipe->crop.top = 0;
 	pipe->crop.left = 0;
 	pipe->crop.width = pipe->fmt.width;
@@ -1803,6 +1957,15 @@ static void stm32_dcmipp_isr(const struct device *dev)
 
 	HAL_DCMIPP_IRQHandler(&dcmipp->hdcmipp);
 }
+
+#if defined(STM32_DCMIPP_HAS_CSI) && defined(CONFIG_VIDEO_STM32_DCMIPP_CSI_ENABLE_IRQ)
+static void stm32_dcmipp_csi_isr(const struct device *dev)
+{
+	struct stm32_dcmipp_data *dcmipp = dev->data;
+
+	HAL_DCMIPP_CSI_IRQHandler(&dcmipp->hdcmipp);
+}
+#endif
 
 #define SOURCE_DEV(inst) DEVICE_DT_GET(DT_NODE_REMOTE_DEVICE(DT_INST_ENDPOINT_BY_ID(inst, 0, 0)))
 
@@ -1832,8 +1995,20 @@ static void stm32_dcmipp_isr(const struct device *dev)
 					    (0),						\
 					    (DT_PROP_BY_IDX(DT_INST_ENDPOINT_BY_ID(inst, 0, 0),	\
 							    data_lanes, 1))),
+
+#if defined(CONFIG_VIDEO_STM32_DCMIPP_CSI_ENABLE_IRQ)
+#define STM32_DCMIPP_CSI_IRQ_INIT(inst)								\
+		IRQ_CONNECT(DT_INST_IRQ_BY_NAME(inst, dcmipp_csi, irq),				\
+			    DT_INST_IRQ_BY_NAME(inst, dcmipp_csi, priority),			\
+			    stm32_dcmipp_csi_isr, DEVICE_DT_INST_GET(inst), 0);			\
+		irq_enable(DT_INST_IRQ_BY_NAME(inst, dcmipp_csi, irq));
+#else
+#define STM32_DCMIPP_CSI_IRQ_INIT(inst)
+#endif
+
 #else
 #define STM32_DCMIPP_CSI_DT_PARAMS(inst)
+#define STM32_DCMIPP_CSI_IRQ_INIT(inst)
 #endif
 
 #if defined(STM32_DCMIPP_HAS_PIXEL_PIPES)
@@ -1847,9 +2022,11 @@ static void stm32_dcmipp_isr(const struct device *dev)
 #define STM32_DCMIPP_INIT(inst)									\
 	static void stm32_dcmipp_irq_config_##inst(const struct device *dev)			\
 	{											\
-		IRQ_CONNECT(DT_INST_IRQN(inst), DT_INST_IRQ(inst, priority),			\
+		IRQ_CONNECT(DT_INST_IRQ_BY_NAME(inst, dcmipp, irq),				\
+			    DT_INST_IRQ_BY_NAME(inst, dcmipp, priority),			\
 			    stm32_dcmipp_isr, DEVICE_DT_INST_GET(inst), 0);			\
-		irq_enable(DT_INST_IRQN(inst));							\
+		irq_enable(DT_INST_IRQ_BY_NAME(inst, dcmipp, irq));				\
+		STM32_DCMIPP_CSI_IRQ_INIT(inst)							\
 	}											\
 												\
 	static struct stm32_dcmipp_data stm32_dcmipp_data_##inst = {				\
@@ -1869,7 +2046,10 @@ static void stm32_dcmipp_isr(const struct device *dev)
 												\
 	static const struct stm32_dcmipp_config stm32_dcmipp_config_##inst = {			\
 		.dcmipp_pclken = STM32_DT_INST_CLOCK_INFO_BY_NAME(inst, dcmipp),		\
-		.dcmipp_pclken_ker = STM32_DT_INST_CLOCK_INFO_BY_NAME(inst, dcmipp_ker),	\
+		.dcmipp_pclken_ker = COND_CODE_1(DT_INST_CLOCKS_HAS_NAME(inst, dcmipp_ker),	\
+				(STM32_DT_INST_CLOCK_INFO_BY_NAME(inst, dcmipp_ker)),	\
+				({0})),							\
+		.has_dcmipp_ker = DT_INST_CLOCKS_HAS_NAME(inst, dcmipp_ker),			\
 		.irq_config = stm32_dcmipp_irq_config_##inst,					\
 		.pctrl = PINCTRL_DT_INST_DEV_CONFIG_GET(inst),					\
 		.source_dev = SOURCE_DEV(inst),							\

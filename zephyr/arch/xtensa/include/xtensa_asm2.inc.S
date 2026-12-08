@@ -10,6 +10,15 @@
 #include <zephyr/zsr.h>
 #include "xtensa_asm2_context.h"
 
+/* Leave the debug level unmasked for hardware debuggers, except with
+ * GDBSTUB, which handles debug exceptions in this code.
+ */
+#ifdef CONFIG_GDBSTUB
+#define EXCINT_MASK_LEVEL 0xf
+#else
+#define EXCINT_MASK_LEVEL ZSR_RFI_LEVEL
+#endif
+
 #include <zephyr/offsets.h>
 #include <offsets_short.h>
 
@@ -17,8 +26,8 @@
  * only by the assembler.
  */
 
-#if defined(CONFIG_XTENSA_EAGER_HIFI_SHARING)
-.extern _xtensa_hifi_save
+#if defined(CONFIG_XTENSA_EAGER_CP_SHARING)
+.extern _xtensa_cp_save
 #endif
 
 /*
@@ -173,7 +182,8 @@
 	s32i \SCRATCH_REG, \BSA_PTR, ___xtensa_irq_bsa_t_lbeg_OFFSET
 	rsr.lend \SCRATCH_REG
 	s32i \SCRATCH_REG, \BSA_PTR, ___xtensa_irq_bsa_t_lend_OFFSET
-	rsr.lcount \SCRATCH_REG
+	movi \SCRATCH_REG, 0
+	xsr.lcount \SCRATCH_REG
 	s32i \SCRATCH_REG, \BSA_PTR, ___xtensa_irq_bsa_t_lcount_OFFSET
 #endif
 	rsr.exccause \SCRATCH_REG
@@ -181,6 +191,10 @@
 #if XCHAL_HAVE_S32C1I
 	rsr.scompare1 \SCRATCH_REG
 	s32i \SCRATCH_REG, \BSA_PTR, ___xtensa_irq_bsa_t_scompare1_OFFSET
+#endif
+#if XCHAL_HAVE_BOOLEANS
+	rsr.br \SCRATCH_REG
+	s32i \SCRATCH_REG, \BSA_PTR, ___xtensa_irq_bsa_t_br_OFFSET
 #endif
 #if XCHAL_HAVE_THREADPTR && \
 	(defined(CONFIG_USERSPACE) || defined(CONFIG_THREAD_LOCAL_STORAGE))
@@ -216,6 +230,10 @@
 #if XCHAL_HAVE_S32C1I
 	l32i \SCRATCH_REG, \BSA_PTR, ___xtensa_irq_bsa_t_scompare1_OFFSET
 	wsr.scompare1 \SCRATCH_REG
+#endif
+#if XCHAL_HAVE_BOOLEANS
+	l32i \SCRATCH_REG, \BSA_PTR, ___xtensa_irq_bsa_t_br_OFFSET
+	wsr.br \SCRATCH_REG
 #endif
 #if XCHAL_HAVE_THREADPTR && \
 	(defined(CONFIG_USERSPACE) || defined(CONFIG_THREAD_LOCAL_STORAGE))
@@ -328,13 +346,14 @@ _swap_page_table_\@:
  * A2 has the return value of the called function, and A3 is
  * clobbered.  A4-A15 become part of called frames and MUST NOT BE IN
  * USE by the code that expands this macro.  The called function gets
- * the context save handle in A1 as it's first argument.
+ * the context save handle in A1 as it's first argument.  On return
+ * PS.INTLEVEL is EXCINT_MASK_LEVEL.
  */
 .macro CROSS_STACK_CALL
 	/* Since accessing A4-A11 may trigger window overflows so
 	 * we need to setup A0 and A1 correctly before putting
 	 * the function arguments for the next two callx4 into
-	 * A6, A10 and A11. So stach the "context handle" into
+	 * A6, A10 and A11. So stash the "context handle" into
 	 * ZSR_EPC, which is usable for now similar to ZSR_EPS.
 	 */
 	wsr.ZSR_EPC a1
@@ -376,9 +395,9 @@ _xstack_call0_\@:
 	callx4 a7		/* call handler */
 	mov a2, a6		/* copy return value */
 
-#ifdef CONFIG_USERSPACE
-	rsil a6, XCHAL_NUM_INTLEVELS
+	rsil a6, EXCINT_MASK_LEVEL
 
+#ifdef CONFIG_USERSPACE
 	/* If "next" handle to be restored is the same as
 	 * the current handle, there is no need to swap page
 	 * tables or MPU entries since we will return to
@@ -402,7 +421,7 @@ _xstack_call0_\@:
 #endif
 #endif
 #ifdef CONFIG_XTENSA_MPU
-	call4 xtensa_mpu_map_write
+	call4 xtensa_mpu_thread_map_write
 #endif
 
 _xstack_skip_table_swap_\@:
@@ -460,8 +479,8 @@ _excint_skip_ps_save_to_thread:
 	FPU_REG_SAVE
 #endif
 
-#if defined(CONFIG_XTENSA_EAGER_HIFI_SHARING)
-	call0 _xtensa_hifi_save    /* Save HiFi registers */
+#if defined(CONFIG_XTENSA_EAGER_CP_SHARING)
+	call0 _xtensa_cp_save    /* Save coprocessor registers */
 #endif
 
 	call0 xtensa_save_high_regs
@@ -471,9 +490,9 @@ _excint_skip_ps_save_to_thread:
 
 #if XCHAL_HAVE_THREADPTR && defined(CONFIG_USERSPACE)
 	/* Clear up the threadptr because it is used
-	 * to check if a thread is runnig on user mode. Since
+	 * to check if a thread is running on user mode. Since
 	 * we are in a interruption we don't want the system
-	 * thinking it is possbly running in user mode.
+	 * thinking it is possibly running in user mode.
 	 */
 	movi.n a0, 0
 	wur.THREADPTR a0
@@ -484,11 +503,11 @@ _excint_skip_ps_save_to_thread:
 	 * allow nested interrupts.  But we do need EXCM unmasked, as
 	 * we use CALL/ENTRY instructions in the process and need to
 	 * handle exceptions to spill caller/interruptee frames.  Use
-	 * PS.INTLEVEL at maximum to mask all interrupts and stash the
-	 * current value in our designated EPS register (which is
+	 * PS.INTLEVEL at EXCINT_MASK_LEVEL to mask all interrupts and stash
+	 * the current value in our designated EPS register (which is
 	 * guaranteed unused across the call)
 	 */
-	rsil a0, 0xf
+	rsil a0, EXCINT_MASK_LEVEL
 
 	/* Since we are unmasking EXCM, we need to set RING bits to kernel
 	 * mode, otherwise we won't be able to run the exception handler in C.
@@ -535,7 +554,11 @@ _not_l1:
 	wsr.ZSR_EPS a0
 #endif /* CONFIG_XTENSA_INTERRUPT_NONPREEMPTABLE */
 
-	movi a3, PS_INTLEVEL(0xf)
+#ifndef CONFIG_GDBSTUB
+	movi a3, ~(PS_INTLEVEL_MASK)
+	and a0, a0, a3
+#endif
+	movi a3, PS_INTLEVEL(EXCINT_MASK_LEVEL)
 	or a0, a0, a3
 	wsr.ps a0
 	rsync
@@ -564,12 +587,6 @@ _switch_stacks_\@:
 _do_call_\@:
 	CROSS_STACK_CALL
 
-	/* Mask interrupts (which have been unmasked during the handler
-	 * execution) while we muck with the windows and decrement the nested
-	 * count.  The restore will unmask them correctly.
-	 */
-	rsil a0, XCHAL_NUM_INTLEVELS
-
 	/* Decrement nest count */
 	rsr.ZSR_CPU a3
 	l32i a0, a3, \NEST_OFF
@@ -586,8 +603,7 @@ _do_call_\@:
 	 */
 	beq a6, a1, _restore_\@
 
-#if !defined(CONFIG_KERNEL_COHERENCE) || \
-    (defined(CONFIG_KERNEL_COHERENCE) && defined(CONFIG_SCHED_CPU_MASK_PIN_ONLY))
+#if !defined(CONFIG_KERNEL_COHERENCE)
 	l32i a1, a1, 0
 	l32i a0, a1, ___xtensa_irq_bsa_t_a0_OFFSET
 	addi a1, a1, ___xtensa_irq_bsa_t_SIZEOF
@@ -598,9 +614,7 @@ _do_call_\@:
 	SPILL_ALL_WINDOWS
 #endif
 
-#if defined(CONFIG_KERNEL_COHERENCE) && \
-	defined(CONFIG_USERSPACE) && \
-	!defined(CONFIG_SCHED_CPU_MASK_PIN_ONLY)
+#if defined(CONFIG_KERNEL_COHERENCE) && defined(CONFIG_USERSPACE)
 
 	/* With userspace enabled, we need to swap page table via function calls
 	 * above after returning from syscall handler above in CROSS_STACK_CALL.
@@ -677,16 +691,19 @@ _Level\LVL\()Vector:
 .if \LVL == 1
 	/* If there are any TLB misses during interrupt handling,
 	 * the user/kernel/double exception vector will be triggered
-	 * to handle these misses. This results in DEPC and EXCCAUSE
-	 * being overwritten, and then execution returned back to
-	 * this site of TLB misses. When it gets to the C handler,
-	 * it will not see the original cause. So stash
-	 * the EXCCAUSE here so C handler can see the original cause.
+	 * to handle these misses. This results in DEPC, EXCCAUSE
+	 * and EXCVADDR being overwritten, and then execution returned
+	 * back to this site of TLB misses. When it gets to the C handler,
+	 * it will not see the original cause. So stash the EXCCAUSE
+	 * and EXCVADDR here so C handler can see the original cause.
 	 *
 	 * For double exception, DEPC in saved in earlier vector
 	 * code.
 	 */
 	wsr a0, ZSR_A0SAVE
+
+	rsr.exccause a0
+	wsr a0, ZSR_EXCCAUSE_SAVE
 
 	esync
 
@@ -717,24 +734,44 @@ _Level\LVL\()Vector:
 	j _TripleFault
 
 _not_triple_fault:
-	rsr a0, ZSR_A0SAVE
 .endif
 #endif
 
 	addi a1, a1, -___xtensa_irq_bsa_t_SIZEOF
+
+#ifdef CONFIG_XTENSA_MMU
+.if \LVL == 1
+	/* Save EXCVADDR register needed for handling the exception
+	 * as this register can be overwritten during nested
+	 * exceptions.  It has to be saved first, because
+	 * executing the store instruction may trigger a
+	 * TLB miss, which will modify its value.
+	 */
+	rsr.excvaddr a0
+	s32i a0, a1, ___xtensa_irq_bsa_t_excvaddr_OFFSET
+	rsr a0, ZSR_A0SAVE
+.endif
+#endif
+
 	s32i a0, a1, ___xtensa_irq_bsa_t_a0_OFFSET
 	s32i a2, a1, ___xtensa_irq_bsa_t_a2_OFFSET
 	s32i a3, a1, ___xtensa_irq_bsa_t_a3_OFFSET
 
-	/* Save registers needed for handling the exception as
-	 * these registers can be overwritten during nested
-	 * exceptions.
+#ifndef CONFIG_XTENSA_MMU
+.if \LVL == 1
+	/* Save register needed for handling the exception as
+	 * this register can be overwritten during nested
+	 * exceptions.  EXCVADDR describes exceptions, not
+	 * interrupts, so only the level 1 vector (which serves
+	 * both) needs it: nothing consumes it from the frames of
+	 * interrupt-only levels and nothing restores it on exit.
+	 * (With the MMU enabled, level 1 saved it on vector entry
+	 * already.)
 	 */
-	rsr.exccause a0
-	s32i a0, a1, ___xtensa_irq_bsa_t_exccause_OFFSET
-
 	rsr.excvaddr a0
 	s32i a0, a1, ___xtensa_irq_bsa_t_excvaddr_OFFSET
+.endif
+#endif
 
 	/* Level "1" is the exception handler, which uses a different
 	 * calling convention.  No special register holds the

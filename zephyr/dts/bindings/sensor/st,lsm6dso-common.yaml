@@ -2,23 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 description: |
-    When setting the accel-pm, accel-range, accel-odr, gyro-pm, gyro-range,
-    gyro-odr properties in a .dts or .dtsi file you may include lsm6dso.h
-    and use the macros defined there.
-
-    Example:
-    #include <zephyr/dt-bindings/sensor/lsm6dso.h>
-
-    lsm6dso: lsm6dso@0 {
-      ...
-
-      accel-pm = <LSM6DSO_DT_XL_ULP_MODE>;
-      accel-range = <LSM6DSO_DT_FS_8G>;
-      accel-odr = <LSM6DSO_DT_ODR_1Hz6>;
-      gyro-pm = <LSM6DSO_DT_GY_NORMAL_MODE>;
-      gyro-range = <LSM6DSO_DT_FS_2000DPS>;
-      gyro-odr = <LSM6DSO_DT_ODR_6667Hz>;
-    };
+  When setting the accel-pm, accel-range, accel-odr, gyro-pm, gyro-range,
+  gyro-odr properties in a .dts or .dtsi file you may include lsm6dso.h
+  and use the macros defined there.
 
 include: sensor-device.yaml
 
@@ -45,6 +31,12 @@ properties:
       (INT1 or INT2) the drdy line is attached to. This property is not
       mandatory and if not present it defaults to 1 which is the
       configuration at power-up.
+
+  int-open-drain:
+    type: boolean
+    description: |
+      Configure interrupt pin as open-drain. Defaults to push-pull which is
+      the configuration at power-up.
 
   accel-pm:
     type: int
@@ -229,3 +221,18 @@ properties:
       This register represents the time after the first detected tap in which
       there must not be any overthreshold event. Where 0 equals 2*1/ODR
       and 1LSB = 4*1/ODR.
+
+examples:
+  - |
+    #include <zephyr/dt-bindings/sensor/lsm6dso.h>
+
+    lsm6dso: lsm6dso@0 {
+      /* ... */
+
+      accel-pm = <LSM6DSO_DT_XL_ULP_MODE>;
+      accel-range = <LSM6DSO_DT_FS_8G>;
+      accel-odr = <LSM6DSO_DT_ODR_1Hz6>;
+      gyro-pm = <LSM6DSO_DT_GY_NORMAL_MODE>;
+      gyro-range = <LSM6DSO_DT_FS_2000DPS>;
+      gyro-odr = <LSM6DSO_DT_ODR_6667Hz>;
+    };

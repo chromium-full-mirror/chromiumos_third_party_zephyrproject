@@ -1,5 +1,5 @@
-# Copyright (c) 2025 Infineon Technologies AG,
-# or an affiliate of Infineon Technologies AG.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Infineon Technologies AG,
+# SPDX-FileCopyrightText: or an affiliate of Infineon Technologies AG. All rights reserved.
 #
 # SPDX-License-Identifier: Apache-2.0
 
@@ -92,7 +92,6 @@ zephyr_library_sources_ifdef(CONFIG_SOC_DIE_PSOC6_04
 zephyr_library_sources_ifdef(CONFIG_USE_INFINEON_FLASH   ${hal_dir}/source/cyhal_nvm.c)
 zephyr_library_sources_ifdef(CONFIG_USE_INFINEON_I2C     ${hal_dir}/source/cyhal_i2c.c)
 zephyr_library_sources_ifdef(CONFIG_USE_INFINEON_LPTIMER ${hal_dir}/source/cyhal_lptimer.c)
-zephyr_library_sources_ifdef(CONFIG_USE_INFINEON_RTC     ${hal_dir}/source/cyhal_rtc.c)
 zephyr_library_sources_ifdef(CONFIG_USE_INFINEON_SDIO    ${hal_dir}/source/cyhal_sdhc.c)
 zephyr_library_sources_ifdef(CONFIG_USE_INFINEON_SPI     ${hal_dir}/source/cyhal_spi.c)
 zephyr_library_sources_ifdef(CONFIG_USE_INFINEON_TIMER   ${hal_dir}/source/cyhal_timer.c)
@@ -133,5 +132,4 @@ zephyr_library_sources(${hal_dir}/source/cyhal_syspm.c)
 zephyr_library_sources(${hal_dir}/source/cyhal_system.c)
 zephyr_library_sources(${hal_dir}/source/cyhal_utils.c)
 zephyr_library_sources(${hal_dir}/source/cyhal_utils_impl.c)
-zephyr_library_sources(${hal_dir}/source/cyhal_wdt.c)
 zephyr_library_sources(${hal_dir}/source/cyhal_irq_impl.c)

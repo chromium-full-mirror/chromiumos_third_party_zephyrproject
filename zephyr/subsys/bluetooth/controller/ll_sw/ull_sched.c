@@ -27,9 +27,9 @@
 
 #include "lll.h"
 #include "lll/lll_vendor.h"
-#include "lll/lll_adv_types.h"
+#include "lll_adv_types.h"
 #include "lll_adv.h"
-#include "lll/lll_adv_pdu.h"
+#include "lll_adv_pdu.h"
 #include "lll_adv_sync.h"
 #include "lll_scan.h"
 #include "lll/lll_df_types.h"
@@ -212,7 +212,7 @@ void ull_sched_mfy_win_offset_use(void *param)
 	}
 
 	/*
-	 * TODO: update calculationg of the win_offset
+	 * TODO: update calculation of the win_offset
 	 * when updating the connection update procedure
 	 * see the legacy code from Zephyr v3.3 for inspiration
 	 */

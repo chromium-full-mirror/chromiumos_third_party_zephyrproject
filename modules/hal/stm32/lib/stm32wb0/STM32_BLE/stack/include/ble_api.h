@@ -321,26 +321,26 @@ typedef struct Subevent_Data_Ptr_Parameters_t_s {
 
 /**
  *@addtogroup HCI HCI
- *@brief Host Controller Interface.
+ *@brief Standard Host Controller Interface.
  *@{
  */
 /**
  *@defgroup HCI_Commands HCI Commands
- *@brief  Standard HCI Commands.
+ * Standard HCI Commands.
  *@{
  */
 /**
- * @brief The @ref hci_disconnect is used to terminate an existing connection.
- *        The Connection_Handle command parameter indicates which connection is
- *        to be disconnected. The Reason command parameter indicates the reason
- *        for ending the connection. The remote Controller will receive the
- *        Reason command parameter in the @ref hci_disconnection_complete_event
- *        event. All synchronous connections on a physical link should be
- *        disconnected before the ACL connection on the same physical connection
- *        is disconnected. (See Bluetooth Specification v.4.1, Vol. 2, Part E,
- *        7.1.6) It is important to leave an 100 ms blank window before sending
- *        any new command (including system hardware reset), since immediately
- *        after @ref hci_disconnection_complete_event event, system could save
+ * @brief This command is used to terminate an existing connection. The
+ *        Connection_Handle command parameter indicates which connection is to
+ *        be disconnected. The Reason command parameter indicates the reason for
+ *        ending the connection. The remote Controller will receive the Reason
+ *        command parameter in the @ref hci_disconnection_complete_event_rp0 event.
+ *        All synchronous connections on a physical link should be disconnected
+ *        before the ACL connection on the same physical connection is
+ *        disconnected. (See Core Specification [Vol 4, Part E, 7.1.6]) It is
+ *        important to leave an 100 ms blank window before sending any new
+ *        command (including system hardware reset), since immediately after
+ *        @ref hci_disconnection_complete_event_rp0 event, system could save
  *        important information in non volatile memory.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
@@ -361,8 +361,7 @@ tBleStatus hci_disconnect(uint16_t Connection_Handle,
  * @brief This command will obtain the values for the version information for
  *        the remote device identified by the Connection_Handle parameter. The
  *        Connection_Handle must be a Connection_Handle for an ACL or LE
- *        connection. (See Bluetooth Specification v.4.1, Vol. 2, Part E,
- *        7.1.23)
+ *        connection. (See Core Specification [Vol 4, Part E, 7.1.23])
  * @param Connection_Handle Specifies which Connection_Handle's version
  *        information to get.
  *        Values:
@@ -377,8 +376,8 @@ tBleStatus hci_read_remote_version_information(uint16_t Connection_Handle);
  *        For an LE Controller, the LE Meta Event bit in the Event_Mask shall
  *        enable or disable all LE events in the LE Meta Event (see Section
  *        7.7.65). The Host has to deal with each event that occurs. The event
- *        mask allows the Host to control how much it is interrupted. (See
- *        Bluetooth Specification v.4.1, Vol. 2, Part E, 7.3.1)
+ *        mask allows the Host to control how much it is interrupted. (See Core
+ *        Specification [Vol 4, Part E, 7.3.1])
  * @param Event_Mask Event mask. Default: 0x00001FFFFFFFFFFF
  *        Flags:
  *        - 0x0000000000000000: No events specified
@@ -438,7 +437,8 @@ tBleStatus hci_set_event_mask(uint8_t Event_Mask[8]);
  * @brief The HCI_Read_Connection_Accept_Timeout command will read the value for
  *        the Connection Accept Timeout configuration parameter, which allows
  *        the Controller to automatically deny a connection request after a
- *        specified period has occurred, and to refuse a new connection.
+ *        specified period has occurred, and to refuse a new connection. (See
+ *        Core Specification [Vol 4, Part E, 7.3.13]).
  * @param[out] Connection_Accept_Timeout Connection Accept Timeout. Interval
  *             Length = N * 0.625 ms
  *             Values:
@@ -462,8 +462,8 @@ tBleStatus hci_write_connection_accept_timeout(uint16_t Connection_Accept_Timeou
 /**
  * @brief This command reads the values for the Transmit_Power_Level parameter
  *        for the specified Connection_Handle. The Connection_Handle shall be a
- *        Connection_Handle for an ACL connection. (See Bluetooth Specification
- *        v.4.1, Vol. 2, Part E, 7.3.35)
+ *        Connection_Handle for an ACL connection. (See Core Specification [Vol
+ *        4, Part E, 7.3.35])
  * @param Connection_Handle Specifies which Connection_Handle's Transmit Power
  *        Level setting to read.
  *        Values:
@@ -516,9 +516,7 @@ tBleStatus hci_write_afh_channel_assessment_mode(uint8_t AFH_Channel_Assessment_
  *        use or represent events which it does not support. If the Host sets
  *        any of these bits to 1, the Controller shall act as if they were set
  *        to 0.
- * @param Event_Mask_Page_2 For the complete list of bits that can be set, see
- *        Core v5.1, Vol 2, part E, chapter 7.3.69. The only bit that is not
- *        ignored is: Bit 23: Authenticated Payload Timeout Expired event.
+ * @param Event_Mask_Page_2 Event mask page 2. Default: 0
  *        Flags:
  *        - 0x0000000000800000: AUTHENTICATED_PAYLOAD_TIMEOUT_EXPIRED_EVENT
  * @retval Value indicating success or error code.
@@ -561,8 +559,8 @@ tBleStatus hci_write_authenticated_payload_timeout(uint16_t Connection_Handle,
  *        information of the HCI layer. The LMP/PAL Version information defines
  *        the version of the LMP or PAL. The Manufacturer_Name information
  *        indicates the manufacturer of the local device. The HCI Revision and
- *        LMP/PAL Subversion are implementation dependent. (See Bluetooth
- *        Specification v.4.1, Vol. 2, Part E, 7.4.1)
+ *        LMP/PAL Subversion are implementation dependent. (See Core
+ *        Specification [Vol 4, Part E, 7.4.1])
  * @param[out] HCI_Version See Bluetooth Assigned Numbers
  *             (https://www.bluetooth.org/en-us/specification/assigned-numbers)
  * @param[out] HCI_Revision Revision of the Current HCI in the BR/EDR
@@ -587,7 +585,7 @@ tBleStatus hci_read_local_version_information(uint8_t *HCI_Version,
  *        Controller. This command shall return the Supported_Commands
  *        configuration parameter. It is implied that if a command is listed as
  *        supported, the feature underlying that command is also supported. (See
- *        Bluetooth Specification v.4.1, Vol. 2, Part E, 7.4.2)
+ *        Core Specification [Vol 4, Part E, 7.4.2])
  * @param[out] Supported_Commands Bit mask for each HCI Command. If a bit is 1,
  *             the Controller supports the corresponding command and the
  *             features required for the command. Unsupported or undefined
@@ -599,7 +597,7 @@ tBleStatus hci_read_local_supported_commands(uint8_t Supported_Commands[64]);
  * @brief This command requests a list of the supported features for the local
  *        Controller. This command will return a list of the LMP features. For
  *        details see Part C, Link Manager Protocol Specification on page 227.
- *        (See Bluetooth Specification v.4.1, Vol. 2, Part E, 7.4.3)
+ *        (See Core Specification [Vol 4, Part E, 7.4.3])
  * @param[out] LMP_Features Bit Mask List of LMP features.
  * @retval Value indicating success or error code.
  */
@@ -609,8 +607,8 @@ tBleStatus hci_read_local_supported_features(uint8_t LMP_Features[8]);
  *        as defined in [Vol 6] Part B, Section 1.3, Device Address. If this
  *        Controller does not have a Public Device Address, the value
  *        0x000000000000 shall be returned. On an LE Controller, the public
- *        address shall be the same as the BD_ADDR. (See Bluetooth Specification
- *        v.4.1, Vol. 2, Part E, 7.4.6)
+ *        address shall be the same as the BD_ADDR. (See Core Specification [Vol
+ *        4, Part E, 7.4.6])
  * @param[out] BD_ADDR BD_ADDR ( Bluetooth Device Address) of the Device.
  * @retval Value indicating success or error code.
  */
@@ -621,8 +619,7 @@ tBleStatus hci_read_bd_addr(uint8_t BD_ADDR[6]);
  *        used as the Handle command parameter and return parameter. The meaning
  *        of the RSSI metric is an absolute receiver signal strength value in
  *        dBm to +/- 6 dB accuracy. If the RSSI cannot be read, the RSSI metric
- *        shall be set to 127. (See Bluetooth Specification v.4.1, Vol. 2, Part
- *        E, 7.5.4)
+ *        shall be set to 127. (See Core Specification [Vol 4, Part E, 7.5.4])
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
@@ -643,7 +640,7 @@ tBleStatus hci_read_rssi(uint16_t Connection_Handle,
  *        will interrupt it. For LE events to be generated, the LE Meta-Event
  *        bit in the Event_Mask shall also be set. If that bit is not set, then
  *        LE events shall not be generated, regardless of how the LE_Event_Mask
- *        is set. (See Bluetooth Specification v.4.1, Vol. 2, Part E, 7.8.1)
+ *        is set. (See Core Specification [Vol 4, Part E, 7.8.1])
  * @param LE_Event_Mask LE event mask. Default: 0x000000000000001F.
  *        Flags:
  *        - 0x0000000000000000: No LE events specified
@@ -716,8 +713,8 @@ tBleStatus hci_le_set_event_mask(uint8_t LE_Event_Mask[8]);
  *        data buffers of the Controller. The Host determines how the buffers
  *        are to be divided between different Connection Handles. Note: The
  *        HC_LE_ACL_Data_Packet_Length return parameter does not include the
- *        length of the HCI Data Packet header. (See Bluetooth Specification
- *        v.4.1, Vol. 2, Part E, 7.8.2)
+ *        length of the HCI Data Packet header. (See Core Specification [Vol 4,
+ *        Part E, 7.8.2])
  * @param[out] HC_LE_ACL_Data_Packet_Length 0x0000: No dedicated LE Buffer
  *             exists. Use the HCI_Read_Buffer_Size command. 0x001B - 0xFFFF
  *             Maximum length (in octets) of the data portion of each HCI ACL
@@ -738,16 +735,16 @@ tBleStatus hci_le_read_buffer_size(uint16_t *HC_LE_ACL_Data_Packet_Length,
                                    uint8_t *HC_Total_Num_LE_ACL_Data_Packets);
 /**
  * @brief This command requests the list of the supported LE features for the
- *        Controller. (See Bluetooth Specification v.4.1, Vol. 2, Part E, 7.8.3)
+ *        Controller. (See Core Specification [Vol 4, Part E, 7.8.3])
  * @param[out] LE_Features Bit Mask List of LE features. See Core v4.1, Vol. 6,
  *             Part B, Section 4.6.
  * @retval Value indicating success or error code.
  */
-tBleStatus hci_le_read_local_supported_features(uint8_t LE_Features[8]);
+tBleStatus hci_le_read_local_supported_features_page_0(uint8_t LE_Features[8]);
 /**
  * @brief The LE_Set_Random_Address command is used by the Host to set the LE
  *        Random Device Address in the Controller (see [Vol 6] Part B, Section
- *        1.3). (See Bluetooth Specification v.4.1, Vol. 2, Part E, 7.8.4)
+ *        1.3). (See Core Specification [Vol 4, Part E, 7.8.4])
  * @param Random_Address Random Device Address.
  * @retval Value indicating success or error code.
  */
@@ -794,8 +791,8 @@ tBleStatus hci_le_set_random_address(uint8_t Random_Address[6]);
  *        and low duty cycle directed advertising. Time = N * 0.625 msec.
  *        Values:
  *        - 0x0020 (20.000 ms)  ... 0x4000 (10240.000 ms)
- * @param Advertising_Interval_Max Maximum advertising interval. Time = N *
- *        0.625 msec.
+ * @param Advertising_Interval_Max Maximum advertising interval for undirected
+ *        and low duty cycle directed advertising. Time = N * 0.625 msec.
  *        Values:
  *        - 0x0020 (20.000 ms)  ... 0x4000 (10240.000 ms)
  * @param Advertising_Type Advertising type.
@@ -816,17 +813,16 @@ tBleStatus hci_le_set_random_address(uint8_t Random_Address[6]);
  *        Values:
  *        - 0x00: Public Device Address
  *        - 0x01: Random Device Address
- *        - 0x02: Resolvable Private Address or Public Address
- *        - 0x03: Resolvable Private Address or Random Address
- * @param Peer_Address_Type Peer Address type.
+ *        - 0x02: Resolvable Private Address if available, otherwise Public Address
+ *        - 0x03: Resolvable Private Address if available, otherwise Random Address
+ * @param Peer_Address_Type Address type of the peer device.
  *        Values:
  *        - 0x00: Public Device Address or Public Identity Address
  *        - 0x01: Random Device Address or Random (static) Identity Address
  * @param Peer_Address Public Device Address, Random Device Address, Public
  *        Identity Address or Random (static) Identity Address of the device to
  *        be connected.
- * @param Advertising_Channel_Map Advertising channel map. Default: 00000111b
- *        (all channels enabled).
+ * @param Advertising_Channel_Map Advertising channel map.
  *        Flags:
  *        - 0x01: ch 37
  *        - 0x02: ch 38
@@ -858,8 +854,7 @@ tBleStatus hci_le_set_advertising_parameters(uint16_t Advertising_Interval_Min,
 /**
  * @brief The LE_Read_Advertising_Physical_Channel_Tx_Power command is used by
  *        the Host to read the transmit power level used for LE advertising
- *        channel packets. (See Bluetooth Specification v.4.1, Vol. 2, Part E,
- *        7.8.6)
+ *        channel packets. (See Core Specification [Vol 4, Part E, 7.8.6])
  * @param[out] Transmit_Power_Level Size: 1 Octet (signed integer) Units: dBm
  *             Accuracy: +/- 4 dBm
  *             Values:
@@ -876,8 +871,7 @@ tBleStatus hci_le_read_advertising_physical_channel_tx_power(int8_t *Transmit_Po
  *        with Advertising_Enable set to 0x00 (Advertising is disabled) or until
  *        a connection is created or until the Advertising is timed out due to
  *        high duty cycle Directed Advertising. In these cases, advertising is
- *        then disabled. (See Bluetooth Specification v.4.1, Vol. 2, Part E,
- *        7.8.9)
+ *        then disabled. (See Core Specification [Vol 4, Part E, 7.8.9])
  * @param Advertising_Enable Enable/disable advertise. Default is 0 (disabled).
  *        Values:
  *        - 0x00: Disable
@@ -898,9 +892,9 @@ tBleStatus hci_le_set_advertising_enable(uint8_t Advertising_Enable);
  *        used (Public or Random Device Address) when performing active scan.
  *        The Host shall not issue this command when scanning is enabled in the
  *        Controller; if it is the Command Disallowed error code shall be used.
- *        (See Bluetooth Specification v.4.1, Vol. 2, Part E, 7.8.10)
- * @param LE_Scan_Type Passive or active scanning. With active scanning SCAN_REQ
- *        packets are sent.
+ *        (See Core Specification [Vol 4, Part E, 7.8.10])
+ * @param LE_Scan_Type Passive or active scanning. With passive scanning, no
+ *        scan request PDUs are sent.
  *        Values:
  *        - 0x00: Passive Scanning
  *        - 0x01: Active scanning
@@ -909,8 +903,9 @@ tBleStatus hci_le_set_advertising_enable(uint8_t Advertising_Enable);
  *        scan. Time = N * 0.625 msec.
  *        Values:
  *        - 0x0004 (2.500 ms)  ... 0x4000 (10240.000 ms)
- * @param LE_Scan_Window The duration of the LE scan. LE_Scan_Window shall be
- *        less than or equal to LE_Scan_Interval. Time = N * 0.625 msec.
+ * @param LE_Scan_Window Amount of time for the duration of the LE scan.
+ *        LE_Scan_Window shall be less than or equal to LE_Scan_Interval. Time =
+ *        N * 0.625 msec.
  *        Values:
  *        - 0x0004 (2.500 ms)  ... 0x4000 (10240.000 ms)
  * @param Own_Address_Type Own address type.  - 0x00: Public Device Address  -
@@ -924,8 +919,8 @@ tBleStatus hci_le_set_advertising_enable(uint8_t Advertising_Enable);
  *        Values:
  *        - 0x00: Public Device Address
  *        - 0x01: Random Device Address
- *        - 0x02: Resolvable Private Address or Public Address
- *        - 0x03: Resolvable Private Address or Random Address
+ *        - 0x02: Resolvable Private Address if available, otherwise Public Address
+ *        - 0x03: Resolvable Private Address if available, otherwise Random Address
  * @param Scanning_Filter_Policy See Scanning filter policy in Bluetooth Core
  *        specification.
  *        Values:
@@ -945,8 +940,8 @@ tBleStatus hci_le_set_scan_parameters(uint8_t LE_Scan_Type,
  *        used to discover advertising devices nearby. The Filter_Duplicates
  *        parameter controls whether the Link Layer shall filter duplicate
  *        advertising reports to the Host, or if the Link Layer should generate
- *        advertising reports for each packet received. (See Bluetooth
- *        Specification v.4.1, Vol. 2, Part E, 7.8.11)
+ *        advertising reports for each packet received. (See Core Specification
+ *        [Vol 4, Part E, 7.8.11])
  * @param LE_Scan_Enable Enable/disable scan. Default is 0 (disabled).
  *        Values:
  *        - 0x00: Scanning disabled
@@ -990,14 +985,15 @@ tBleStatus hci_le_set_scan_enable(uint8_t LE_Scan_Enable,
  *        The Host shall not issue this command when another
  *        LE_Create_Connection is pending in the Controller; if this does occur
  *        the Controller shall return the Command Disallowed error code shall be
- *        used. (See Bluetooth Specification v.4.1, Vol. 2, Part E, 7.8.12)
+ *        used. (See Core Specification [Vol 4, Part E, 7.8.12])
  * @param LE_Scan_Interval This is defined as the time interval from when the
  *        Controller started its last LE scan until it begins the subsequent LE
  *        scan. Time = N * 0.625 msec.
  *        Values:
  *        - 0x0004 (2.500 ms)  ... 0x4000 (10240.000 ms)
- * @param LE_Scan_Window The duration of the LE scan. LE_Scan_Window shall be
- *        less than or equal to LE_Scan_Interval. Time = N * 0.625 msec.
+ * @param LE_Scan_Window Amount of time for the duration of the LE scan.
+ *        LE_Scan_Window shall be less than or equal to LE_Scan_Interval. Time =
+ *        N * 0.625 msec.
  *        Values:
  *        - 0x0004 (2.500 ms)  ... 0x4000 (10240.000 ms)
  * @param Initiator_Filter_Policy 0x00 Filter Accept List is not used to
@@ -1008,15 +1004,15 @@ tBleStatus hci_le_set_scan_enable(uint8_t LE_Scan_Enable,
  *        Values:
  *        - 0x00: Filter Accept List not used
  *        - 0x01: Filter Accept List used
- * @param Peer_Address_Type 0x00 Public Device Address 0x01 Random Device
- *        Address 0x02 Public Identity Address (Corresponds to Resolved Private
- *        Address) 0x03 Random (Static) Identity Address (Corresponds to
- *        Resolved Private Address)
+ * @param Peer_Address_Type 0x00: Public Device Address; 0x01: Random Device
+ *        Address; 0x02: Public Identity Address (Corresponds to Resolved
+ *        Private Address); 0x03: Random (Static) Identity Address (Corresponds
+ *        to Resolved Private Address).
  *        Values:
  *        - 0x00: Public Device Address
  *        - 0x01: Random Device Address
  *        - 0x02: Public Identity Address
- *        - 0x03: Random (Static) Identity Address
+ *        - 0x03: Random (static) Identity Address
  * @param Peer_Address Public Device Address, Random Device Address, Public
  *        Identity Address or Random (static) Identity Address of the
  *        advertising device.
@@ -1031,8 +1027,8 @@ tBleStatus hci_le_set_scan_enable(uint8_t LE_Scan_Enable,
  *        Values:
  *        - 0x00: Public Device Address
  *        - 0x01: Random Device Address
- *        - 0x02: Resolvable Private Address or Public Address
- *        - 0x03: Resolvable Private Address or Random Address
+ *        - 0x02: Resolvable Private Address if available, otherwise Public Address
+ *        - 0x03: Resolvable Private Address if available, otherwise Random Address
  * @param Connection_Interval_Min Minimum value for the connection event
  *        interval. This shall be less than or equal to Connection_Interval_Max.
  *        Time = N * 1.25 msec.
@@ -1075,8 +1071,8 @@ tBleStatus hci_le_create_connection(uint16_t LE_Scan_Interval,
  *        LE_Create_Connection command. This command shall only be issued after
  *        the LE_Create_Connection command has been issued, a Command Status
  *        event has been received for the LE Create Connection command and
- *        before the LE Connection Complete event. (See Bluetooth Specification
- *        v.4.1, Vol. 2, Part E, 7.8.13)
+ *        before the LE Connection Complete event. (See Core Specification [Vol
+ *        4, Part E, 7.8.13])
  * @retval Value indicating success or error code.
  */
 tBleStatus hci_le_create_connection_cancel(void);
@@ -1153,8 +1149,8 @@ tBleStatus hci_le_remove_device_from_filter_accept_list(uint8_t Address_Type,
  *        minimum and maximum length of the connection events. The Min_CE_Length
  *        shall be less than or equal to the Max_CE_Length. The actual parameter
  *        values selected by the Link Layer may be different from the parameter
- *        values provided by the Host through this command. (See Bluetooth
- *        Specification v.4.1, Vol. 2, Part E, 7.8.18)
+ *        values provided by the Host through this command. (See Core
+ *        Specification [Vol 4, Part E, 7.8.18])
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
@@ -1216,8 +1212,8 @@ tBleStatus hci_le_set_host_channel_classification(uint8_t LE_Channel_Map[5]);
  *        state of the Channel_Map specified by the last transmitted or received
  *        Channel_Map (in a CONNECT_REQ or LL_CHANNEL_MAP_REQ message) for the
  *        specified Connection_Handle, regardless of whether the Central has
- *        received an acknowledgement. (See Bluetooth Specification v.4.1, Vol.
- *        2, Part E, 7.8.20)
+ *        received an acknowledgement. (See Core Specification [Vol 4, Part E,
+ *        7.8.20])
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
@@ -1234,21 +1230,21 @@ tBleStatus hci_le_read_channel_map(uint16_t Connection_Handle,
  * @brief This command requests a list of the used LE features from the remote
  *        device. This command shall return a list of the used LE features. For
  *        details see [Vol 6] Part B, Section 4.6. This command may be issued on
- *        both the central and peripheral. (See Bluetooth Specification v.4.1,
- *        Vol. 2, Part E, 7.8.21)
+ *        both the central and peripheral. (See Core Specification [Vol 4, Part
+ *        E, 7.8.21])
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
  * @retval Value indicating success or error code.
  */
-tBleStatus hci_le_read_remote_features(uint16_t Connection_Handle);
+tBleStatus hci_le_read_remote_features_page_0(uint16_t Connection_Handle);
 /**
  * @brief The LE_Encrypt command is used to request the Controller to encrypt
  *        the Plaintext_Data in the command using the Key given in the command
  *        and returns the Encrypted_Data to the Host. The AES-128 bit block
  *        cypher is defined in NIST Publication FIPS-197
- *        (http://csrc.nist.gov/publications/fips/ fips197/fips-197.pdf). (See
- *        Bluetooth Specification v.4.1, Vol. 2, Part E, 7.8.22)
+ *        (http://csrc.nist.gov/publications/fips/fips197/fips-197.pdf). (See
+ *        Core Specification [Vol 4, Part E, 7.8.22])
  * @param Key 128 bit key for the encryption of the data given in the command.
  * @param Plaintext_Data 128 bit data block that is requested to be encrypted.
  * @param[out] Encrypted_Data 128 bit encrypted data block.
@@ -1261,8 +1257,8 @@ tBleStatus hci_le_encrypt(uint8_t Key[16],
  * @brief The LE_Rand command is used to request the Controller to generate 8
  *        octets of random data to be sent to the Host. The Random_Number shall
  *        be generated according to [Vol 2] Part H, Section 2 if the LE Feature
- *        (LL Encryption) is supported. (See Bluetooth Specification v.4.1, Vol.
- *        2, Part E, 7.8.23)
+ *        (LL Encryption) is supported. (See Core Specification [Vol 4, Part E,
+ *        7.8.23])
  * @param[out] Random_Number Random Number
  * @retval Value indicating success or error code.
  */
@@ -1297,7 +1293,7 @@ tBleStatus hci_le_enable_encryption(uint16_t Connection_Handle,
  *        Long Term Key Request event from the Controller, and specifies the
  *        Long_Term_Key parameter that shall be used for this Connection_Handle.
  *        The Long_Term_Key is used as defined in [Vol 6] Part B, Section 5.1.3.
- *        (See Bluetooth Specification v.4.1, Vol. 2, Part E, 7.8.25)
+ *        (See Core Specification [Vol 4, Part E, 7.8.25])
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
@@ -1309,8 +1305,8 @@ tBleStatus hci_le_long_term_key_request_reply(uint16_t Connection_Handle,
 /**
  * @brief The LE_Long_Term_Key_Request_Negative_Reply command is used to reply
  *        to an LE Long Term Key Request event from the Controller if the Host
- *        cannot provide a Long Term Key for this Connection_Handle. (See
- *        Bluetooth Specification v.4.1, Vol. 2, Part E, 7.8.26)
+ *        cannot provide a Long Term Key for this Connection_Handle. (See Core
+ *        Specification [Vol 4, Part E, 7.8.26])
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
@@ -1328,7 +1324,7 @@ tBleStatus hci_le_long_term_key_request_negative_reply(uint16_t Connection_Handl
  *        Advertising types and Central Role combination are set. All the
  *        Scanning types and the Initiate State combinations shall be set only
  *        if the corresponding Scanning types and Central Role combination are
- *        set. (See Bluetooth Specification v.4.1, Vol. 2, Part E, 7.8.27)
+ *        set. (See Core Specification [Vol 4, Part E, 7.8.27])
  * @param[out] LE_States State or state combination is supported by the
  *             Controller. See Core v4.1, Vol.2, part E, Ch. 7.8.27.
  * @retval Value indicating success or error code.
@@ -1368,13 +1364,14 @@ tBleStatus hci_le_set_data_length(uint16_t Connection_Handle,
  *        connInitialMaxTxTime - see ([Vol 6] Part B, Section 4.5.10).
  * @param[out] SuggestedMaxTxOctets The Host suggested value for the Controller
  *             maximum transmitted number of payload octets to be used for new
- *             connections - connInitialMaxTxOctets. Range 0x001B-0x00FB (0x0000
- *             - 0x001A and 0x00FC - 0xFFFF Reserved for future use) Default:
- *             0x001B
+ *             connections - connInitialMaxTxOctets. Default: 0x001B.
+ *             Values:
+ *             - 0x001B ... 0x00FB
  * @param[out] SuggestedMaxTxTime The Host suggested value for the Controller
  *             maximum packet transmission time to be used for new connections -
- *             connInitialMaxTx-Time. Range 0x0148-0x0848 (0x0000 - 0x0147 and
- *             0x0849 - 0xFFFF Reserved for future use) Default: 0x0148
+ *             connInitialMaxTx-Time. Default: 0x0148.
+ *             Values:
+ *             - 0x0148 ... 0x4290
  * @retval Value indicating success or error code.
  */
 tBleStatus hci_le_read_suggested_default_data_length(uint16_t *SuggestedMaxTxOctets,
@@ -1389,16 +1386,14 @@ tBleStatus hci_le_read_suggested_default_data_length(uint16_t *SuggestedMaxTxOct
  *        information.
  * @param SuggestedMaxTxOctets The Host suggested value for the Controller
  *        maximum transmitted number of payload octets to be used for new
- *        connections - connInitialMaxTxOctets. Range 0x001B-0x00FB (0x0000 -
- *        0x001A and 0x00FC - 0xFFFF Reserved for future use)
+ *        connections - connInitialMaxTxOctets. Default: 0x001B.
  *        Values:
  *        - 0x001B ... 0x00FB
  * @param SuggestedMaxTxTime The Host suggested value for the Controller maximum
  *        packet transmission time to be used for new connections -
- *        connInitialMaxTx-Time. Range 0x0148-0x0848 (0x0000 - 0x0147 and 0x0849
- *        - 0xFFFF Reserved for future use)
+ *        connInitialMaxTx-Time. Default: 0x0148.
  *        Values:
- *        - 0x0148 ... 0x0848
+ *        - 0x0148 ... 0x4290
  * @retval Value indicating success or error code.
  */
 tBleStatus hci_le_write_suggested_default_data_length(uint16_t SuggestedMaxTxOctets,
@@ -1407,7 +1402,7 @@ tBleStatus hci_le_write_suggested_default_data_length(uint16_t SuggestedMaxTxOct
  * @brief The LE_Read_Local_P-256_Public_Key command is used to return the local
  *        P-256 public key from the Controller. The Controller shall generate a
  *        new P-256 public/private key pair upon receipt of this command. (See
- *        Bluetooth Specification v.4.2, Vol. 2, Part E, 7.8.36)
+ *        Core Specification [Vol 4, Part E, 7.8.36])
  * @retval Value indicating success or error code.
  */
 tBleStatus hci_le_read_local_p256_public_key(void);
@@ -1416,10 +1411,10 @@ tBleStatus hci_le_read_local_p256_public_key(void);
  *        Diffie- Hellman key in the Controller for use over the LE transport.
  *        This command takes the remote P-256 public key as input. The Diffie-
  *        Hellman key generation uses the private key generated by
- *        LE_Read_Local_P256_Public_Key command. (See Bluetooth Specification
- *        v.4.2, Vol. 2, Part E, 7.8.37)
- * @param Remote_P256_Public_Key The remote P-256 public key: X, Y format Octets
- *        31-0: X coordinate Octets 63-32: Y coordinate Little Endian Format
+ *        LE_Read_Local_P256_Public_Key command. (See Core Specification [Vol 4,
+ *        Part E, 7.8.37])
+ * @param Remote_P256_Public_Key The remote P-256 public key (X, Y). Octets
+ *        31-0: X coordinate. Octets 63-32: Y coordinate. Little Endian Format.
  * @retval Value indicating success or error code.
  */
 tBleStatus hci_le_generate_dhkey(uint8_t Remote_P256_Public_Key[64]);
@@ -1432,8 +1427,8 @@ tBleStatus hci_le_generate_dhkey(uint8_t Remote_P256_Public_Key[64]);
  *        command can be used at any time when address translation is disabled
  *        in the Controller. When a Controller cannot add a device to the
  *        resolving list because the list is full, it shall respond with error
- *        code 0x07 (Memory Capacity Exceeded). (See Bluetooth Specification
- *        v.4.2, Vol. 2, Part E, 7.8.38)
+ *        code 0x07 (Memory Capacity Exceeded). (See Core Specification [Vol 4,
+ *        Part E, 7.8.38])
  * @param Peer_Identity_Address_Type Identity address type.
  *        Values:
  *        - 0x00: Public Identity Address
@@ -1458,8 +1453,7 @@ tBleStatus hci_le_add_device_to_resolving_list(uint8_t Peer_Identity_Address_Typ
  *        address translation is disabled in the Controller. When a Controller
  *        cannot remove a device from the resolving list because it is not
  *        found, it shall respond with error code 0x02 (Unknown Connection
- *        Identifier). (See Bluetooth Specification v.4.2, Vol. 2, Part E,
- *        7.8.39)
+ *        Identifier). (See Core Specification [Vol 4, Part E, 7.8.39])
  * @param Peer_Identity_Address_Type Identity address type.
  *        Values:
  *        - 0x00: Public Identity Address
@@ -1477,16 +1471,15 @@ tBleStatus hci_le_remove_device_from_resolving_list(uint8_t Peer_Identity_Addres
  *        translation is enabled in the Controller and: - Advertising is enabled
  *        - Scanning is enabled - Create connection command is outstanding This
  *        command can be used at any time when address translation is disabled
- *        in the Controller. (See Bluetooth Specification v.4.2, Vol. 2, Part E,
- *        7.8.40)
+ *        in the Controller. (See Core Specification [Vol 4, Part E, 7.8.40])
  * @retval Value indicating success or error code.
  */
 tBleStatus hci_le_clear_resolving_list(void);
 /**
  * @brief The LE_Read_Resolving_List_Size command is used to read the total
  *        number of address translation entries in the resolving list that can
- *        be stored in the Controller. (See Bluetooth Specification v.4.2, Vol.
- *        2, Part E, 7.8.41)
+ *        be stored in the Controller. (See Core Specification [Vol 4, Part E,
+ *        7.8.41])
  * @param[out] Resolving_List_Size Number of address translation entries in the
  *             resolving list
  * @retval Value indicating success or error code.
@@ -1500,7 +1493,7 @@ tBleStatus hci_le_read_resolving_list_size(uint8_t *Resolving_List_Size);
  *        command can be used at any time. When a Controller cannot find a
  *        Resolvable Private Address associated with the Peer Identity Address,
  *        it shall respond with error code 0x02 (Unknown Connection Identifier).
- *        (See Bluetooth Specification v.4.2, Vol. 2, Part E, 7.8.42)
+ *        (See Core Specification [Vol 4, Part E, 7.8.42])
  * @param Peer_Identity_Address_Type Identity address type.
  *        Values:
  *        - 0x00: Public Identity Address
@@ -1521,8 +1514,8 @@ tBleStatus hci_le_read_peer_resolvable_address(uint8_t Peer_Identity_Address_Typ
  *        being used may change after the command is called. This command can be
  *        used at any time. When a Controller cannot find a Resolvable Private
  *        Address associated with the Peer Identity Address, it shall respond
- *        with error code 0x02 (Unknown Connection Identifier). (See Bluetooth
- *        Specification v.4.2, Vol. 2, Part E, 7.8.43)
+ *        with error code 0x02 (Unknown Connection Identifier). (See Core
+ *        Specification [Vol 4, Part E, 7.8.43])
  * @param Peer_Identity_Address_Type Identity address type.
  *        Values:
  *        - 0x00: Public Identity Address
@@ -1543,7 +1536,7 @@ tBleStatus hci_le_read_local_resolvable_address(uint8_t Peer_Identity_Address_Ty
  *        Controller receives a local or peer Resolvable Private Address. This
  *        command can be used at any time except when: - Advertising is enabled
  *        - Scanning is enabled - Create connection command is outstanding (See
- *        Bluetooth Specification v.4.2, Vol. 2, Part E, 7.8.44)
+ *        Core Specification [Vol 4, Part E, 7.8.44])
  * @param Address_Resolution_Enable Enable/disable address resolution in the
  *        controller. 0x00: Address Resolution in controller disabled (default),
  *        0x01: Address Resolution in controller enabled
@@ -1558,12 +1551,11 @@ tBleStatus hci_le_set_address_resolution_enable(uint8_t Address_Resolution_Enabl
  *        of time the controller uses a Resolvable Private Address before a new
  *        resolvable private address is generated and starts being used. This
  *        timeout applies to all addresses generated by the controller. (See
- *        Bluetooth Specification v.4.2, Vol. 2, Part E, 7.8.45)
+ *        Core Specification [Vol 4, Part E, 7.8.45])
  * @param RPA_Timeout RPA_Timeout measured in seconds. Range for N: 0x0001 -
- *        0xA1B8 (1 sec - approximately 11.5 hours) Default: N= 0x0384 (900 secs
- *        or 15 minutes)
+ *        0x0E10 (1 sec - 1 hour) Default: N= 0x0384 (900 secs or 15 minutes)
  *        Values:
- *        - 0x0001 ... 0xA1B8
+ *        - 0x0001 ... 0x0E10
  * @retval Value indicating success or error code.
  */
 tBleStatus hci_le_set_resolvable_private_address_timeout(uint16_t RPA_Timeout);
@@ -1843,7 +1835,7 @@ tBleStatus hci_le_set_advertising_set_random_address(uint8_t Advertising_Handle,
  *        choose a power level lower than or equal to the one specified by the
  *        Host.
  *        Values:
- *        - -127 ... 126
+ *        - -127 ... 20
  *        - 127: No preference
  * @param Primary_Advertising_PHY The Primary_Advertising_PHY parameter
  *        indicates the PHY on which the advertising packets are transmitted on
@@ -1888,7 +1880,7 @@ tBleStatus hci_le_set_advertising_set_random_address(uint8_t Advertising_Handle,
  *             Controller. The Controller shall not change the transmit power
  *             for this advertising set without being directed to by the Host.
  *             Values:
- *             - -127 ... 126
+ *             - -127 ... 20
  * @retval Value indicating success or error code.
  */
 tBleStatus hci_le_set_extended_advertising_parameters(uint8_t Advertising_Handle,
@@ -2625,9 +2617,9 @@ tBleStatus hci_le_set_privacy_mode(uint8_t Peer_Identity_Address_Type,
  *        it should transmit as many as possible.
  *        Values:
  *        - 0x01 ... 0x10: The number of Constant Tone Extensions to transmit in each periodic advertising interval
- * @param Switching_Pattern_Length
+ * @param Switching_Pattern_Length The number of Antenna IDs in the pattern.
  *        Values:
- *        - 0x02 ... 0x4B: The number of Antenna IDs in the pattern.
+ *        - 0x02 ... 0x4B
  * @param Antenna_IDs List of Antenna IDs in the pattern
  * @retval Value indicating success or error code.
  */
@@ -2784,9 +2776,9 @@ tBleStatus hci_le_set_connectionless_iq_sampling_enable(uint16_t Sync_Handle,
  *        Values:
  *        - 0x01: CTE_SLOT_1us
  *        - 0x02: CTE_SLOT_2us
- * @param Switching_Pattern_Length
+ * @param Switching_Pattern_Length The number of Antenna IDs in the pattern.
  *        Values:
- *        - 0x02 ... 0x4B: The number of Antenna IDs in the pattern.
+ *        - 0x02 ... 0x4B
  * @param Antenna_IDs List of Antenna IDs in the pattern
  * @retval Value indicating success or error code.
  */
@@ -2826,9 +2818,9 @@ tBleStatus hci_le_set_connection_cte_receive_parameters(uint16_t Connection_Hand
  *        - 0x01: Allow AoA Constant Tone Extension Response
  *        - 0x02: Allow AoD Constant Tone Extension Response with 1 microsecond slots
  *        - 0x04: Allow AoD Constant Tone Extension Response with 2 microseconds slots
- * @param Switching_Pattern_Length
+ * @param Switching_Pattern_Length The number of Antenna IDs in the pattern.
  *        Values:
- *        - 0x02 ... 0x4B: The number of Antenna IDs in the pattern.
+ *        - 0x02 ... 0x4B
  * @param Antenna_IDs List of Antenna IDs in the pattern
  * @retval Value indicating success or error code.
  */
@@ -3461,175 +3453,6 @@ tBleStatus hci_le_set_cig_parameters(uint8_t CIG_ID,
                                      CIS_Param_t CIS_Param[],
                                      uint16_t Connection_Handle[]);
 /**
- * @brief The HCI_LE_Set_CIG_Parameters_Test command should only be used for
- *        testing purposes. The command is used by a Central's Host to create a
- *        CIG and to set the parameters of one or more CISes that are associated
- *        with a CIG in the Controller. The CIG_ID parameter identifies a CIG.
- *        This parameter is allocated by the Central's Host and passed to the
- *        Peripheral's Host through the Link Layers during the process of
- *        creating a CIS. If the CIG_ID does not exist, then the Controller
- *        shall first create a new CIG. Once the CIG is created (whether through
- *        this command or previously), the Controller shall modify or add CIS
- *        configurations in the CIG that is identified by the CIG_ID and update
- *        all the parameters that apply to the CIG. The SDU_Interval_C_To_P
- *        parameter specifies the time interval of periodic SDUs from the
- *        Central's Host. The SDU_Interval_P_To_C parameter specifies the time
- *        interval of periodic SDUs from the Peripheral's Host. The FT_C_To_P
- *        parameter identifies the maximum time for a payload from the Central
- *        to Peripheral to be transmitted and re-transmitted, after which it is
- *        flushed (see [Vol 6] Part B, Section 4.5.13.5). This parameter is
- *        expressed in multiples of ISO_Interval. The FT_P_To_C parameter
- *        identifies the maximum time for a payload from the Peripheral to
- *        Central to be transmitted and re-transmitted, after which it is
- *        flushed (see[Vol 6] Part B, Section 4.5.13.5). This parameter is
- *        expressed in multiples of ISO_Interval. The ISO_Interval parameter
- *        specifies the time between two consecutive CIS anchor points. The
- *        CIS_Count parameter contains the number of CIS configurations being
- *        added or modified by this command. The Controller shall set the
- *        CIS_Count return parameter equal to this. The CIS_ID[i] parameter
- *        identifies the CIS and is set by the Central's Host and passed to the
- *        Peripheral's Host through the Link Layers during the process of
- *        establishing a CIS. The Worst_Case_SCA parameter is the worst-case
- *        sleep clock accuracy of all the Peripherals that will participate in
- *        the CIG. The Host should get the sleep clock accuracy from all the
- *        Peripherals before issuing this command. In case the Host cannot get
- *        the sleep clock accuracy from all the Peripherals, it shall set the
- *        Worst_Case_SCA parameter to zero. Note: The Worst_Case_SCA parameter
- *        can be used by the Link Layer to better allow for clock drift when
- *        scheduling the CISes in the CIG. For example, if a CIS has more than
- *        two subevents, the Link Layer of the Central can set the timing of the
- *        subevents such that the worst case drift in the Peripheral's clock
- *        will not exceed 2 x Sub_Interval. This prevents the Peripheral from
- *        synchronizing its timing to the wrong subevent (adjacent subevents
- *        cannot be on the same channel). The Packing parameter is used to
- *        indicate the preferred method of arranging subevents of multiple
- *        CISes. The subevents can be arranged in Sequential or Interleaved
- *        arrangement. This is a recommendation to the Controller which it may
- *        ignore. This parameter shall be ignored when there is only one CIS in
- *        the CIG. The Framing parameter indicates the format of the CIS Data
- *        PDUs of all the CISes. If the Framing parameter is set to 1 then the
- *        CIS Data PDUs of the specified CISes shall be framed, and when set to
- *        0 they shall be unframed (see [Vol 6] Part G, Section 1). The
- *        CIS_ID[i] parameter is used to identify a CIS. The NSE[i] parameter
- *        identifies the maximum number of subevents for each CIS in a CIG
- *        event. The Max_SDU_C_To_P[i] parameter identifies the maximum size of
- *        SDU from the Central's Host. If the CIS is unidirectional from
- *        Peripheral to Central, this parameter shall be set to 0. If a CIS
- *        configuration that is being modified has a data path set in the
- *        Central to Peripheral direction and the Host has specified that
- *        Max_SDU_C_To_P[i] shall be set to zero, the Controller shall return
- *        the error code Command Disallowed (0x0C). The minimum value of the
- *        Max_SDU_Size parameter in the ISO Transmit Test mode when the
- *        Payload_Type = 1 or 2 shall be 4 octets. The Max_SDU_P_To_C[i]
- *        parameter identifies the maximum size of SDU from the Peripheral's
- *        Host. If the CIS is unidirectional from Central to Peripheral, this
- *        parameter shall be set to 0. If a CIS configuration that is being
- *        modified has a data path set in the Peripheral to Central direction
- *        and the Host has specified that Max_SDU_P_To_C[i] shall be set to
- *        zero, the Controller shall return the error code Command Disallowed
- *        (0x0C).The minimum value of the Max_SDU parameter in the ISO Transmit
- *        Test mode when the Payload_Type = 1 or 2 shall be 4 octets. The
- *        Max_PDU_C_To_P[i] parameter identifies the maximum size PDU from the
- *        Central to Peripheral. The Max_PDU_P_To_C[i] parameter identifies the
- *        maximum size PDU from the Peripheral to Central. The PHY_C_To_P[i]
- *        parameter identifies the PHY to be used for transmission of packets
- *        from the Central to the Peripheral. The Host shall set only one bit in
- *        this parameter and the Controller shall use the PHY set by the Host.
- *        The PHY_P_To_C[i] parameter identifies the PHY to be used for
- *        transmission of packets from the Peripheral to the Central. The Host
- *        shall set only one bit in this parameter and the Controller shall use
- *        the PHY set by the Host. The BN_C_To_P[i] parameter identifies the
- *        burst number for Central to Peripheral (see [Vol 6] Part B, Section
- *        4.5.13). If the CIS is unidirectional from Peripheral to Central, this
- *        parameter shall be set to zero. The BN_P_To_C[i] parameter identifies
- *        the burst number for Peripheral to Central (see [Vol 6] Part B,
- *        Section 4.5.13). If the CIS is unidirectional from Central to
- *        Peripheral, this parameter shall be set to zero. If the Status return
- *        parameter is non-zero, then the state of the CIG and its CIS
- *        configurations shall not be changed by the command. If the CIG did not
- *        already exist, it shall not be created. If the Status return parameter
- *        is zero, then the Controller shall set the Connection_Handle arrayed
- *        return parameter to the connection handle(s) corresponding to the CIS
- *        configurations specified in the CIS_IDs command parameter, in the same
- *        order. If the same CIS_ID is being reconfigured, the same connection
- *        handle shall be returned. If the Host issues this command when the CIG
- *        is not in the configurable state, the Controller shall return the
- *        error code Command Disallowed (0x0C). If the Host attempts to create a
- *        CIG or set parameters that exceed the maximum supported resources in
- *        the Controller, the Controller shall return the error code Memory
- *        Capacity Exceeded (0x07). If the Host attempts to set CIS parameters
- *        that exceed the maximum supported connections in the Controller, the
- *        Controller shall return the error code Connection Limit Exceeded
- *        (0x09). If the Host attempts to set an invalid combination of CIS
- *        parameters, the Controller shall return the error code Unsupported
- *        Feature or Parameter Value (0x11). If the Host sets, in the
- *        PHY_C_To_P[i] or PHY_P_To_C[i] parameters, a bit for a PHY that the
- *        Controller does not support, including a bit that is reserved for
- *        future use, the Controller shall return the error code Unsupported
- *        Feature or Parameter Value (0x11). If the Controller does not support
- *        asymmetric PHYs and the Host sets PHY_C_To_P[i] to a different value
- *        than PHY_P_To_C[i], the Controller shall return the error code
- *        Unsupported Feature or Parameter Value (0x11).
- * @param CIG_ID Used to identify the CIG.
- *        Values:
- *        - 0x00 ... 0xEF
- * @param SDU_Interval_C_To_P The interval, in microseconds, of periodic SDUs.
- *        Values:
- *        - 0x0000FF ... 0x0FFFFF
- * @param SDU_Interval_P_To_C The interval, in microseconds, of periodic SDUs.
- *        Values:
- *        - 0x0000FF ... 0x0FFFFF
- * @param FT_C_To_P The flush timeout in multiples of ISO_Interval for each
- *        payload sent from the Central to Peripheral.
- *        Values:
- *        - 0x01 ... 0xFF
- * @param FT_P_To_C The flush timeout in multiples of ISO_Interval for each
- *        payload sent from the Peripheral to Central.
- *        Values:
- *        - 0x01 ... 0xFF
- * @param ISO_Interval Time between consecutive CIS anchor points. Time = N *
- *        1.25 ms
- *        Values:
- *        - 0x0004 (5.00 ms)  ... 0x0C80 (4000.00 ms)
- * @param Worst_Case_SCA Worst-case sleep clock accuracy of all the Peripherals.
- *        Values:
- *        - 0x00: 251 ppm to 500 ppm
- *        - 0x01: 151 ppm to 250 ppm
- *        - 0x02: 101 ppm to 150 ppm
- *        - 0x03: 76 ppm to 100 ppm
- *        - 0x04: 51 ppm to 75 ppm
- *        - 0x05: 31 ppm to 50 ppm
- *        - 0x06: 21 ppm to 30 ppm
- *        - 0x07: 0 ppm to 20 ppm
- * @param Packing Preferred method of arranging subevents of multiple CISes.
- *        Values:
- *        - 0x00: Sequential
- *        - 0x01: Interleaved
- * @param Framing Format of the CIS Data PDUs of the specified CISes.
- *        Values:
- *        - 0x00: Unframed
- *        - 0x01: Framed
- * @param CIS_Count Total number of CIS configurations in the CIG being added or
- *        modified.
- *        Values:
- *        - 0x00 ... 0x1F
- * @param CIS_Param_Test See @ref CIS_Param_Test_t
- * @param[out] Connection_Handle Connection handle of the CIS in the CIG.
- * @retval Value indicating success or error code.
- */
-tBleStatus hci_le_set_cig_parameters_test(uint8_t CIG_ID,
-                                          uint8_t SDU_Interval_C_To_P[3],
-                                          uint8_t SDU_Interval_P_To_C[3],
-                                          uint8_t FT_C_To_P,
-                                          uint8_t FT_P_To_C,
-                                          uint16_t ISO_Interval,
-                                          uint8_t Worst_Case_SCA,
-                                          uint8_t Packing,
-                                          uint8_t Framing,
-                                          uint8_t CIS_Count,
-                                          CIS_Param_Test_t CIS_Param_Test[],
-                                          uint16_t Connection_Handle[]);
-/**
  * @brief The HCI_LE_Create_CIS command is used by the Central's Host to create
  *        one or more CISes using the connections identified by the
  *        ACL_Connection_Handle arrayed parameter. The CIS_Count parameter is
@@ -3796,39 +3619,36 @@ tBleStatus hci_le_reject_cis_request(uint16_t Connection_Handle,
  * @param Num_BIS Total number of BISes in the BIG.
  *        Values:
  *        - 0x01 ... 0x1F
- * @param SDU_Interval The interval, in microseconds, of periodic SDUs.
+ * @param SDU_Interval Interval, in microseconds, of periodic SDUs.
  *        Values:
  *        - 0x0000FF ... 0x0FFFFF
- * @param Max_SDU Maximum size of an SDU, in octets.
+ * @param Max_SDU Maximum size of an SDU in octets.
  *        Values:
  *        - 0x0001 ... 0x0FFF
  * @param Max_Transport_Latency Maximum transport latency, in milliseconds.
  *        Values:
- *        - 0x0005 ... 0x0FA0
- * @param RTN The number of times that every BIS Data PDU should be
- *        retransmitted.
+ *        - 5 ... 4000
+ * @param RTN Number of times that every BIS Data PDU should be retransmitted.
  *        Values:
  *        - 0x00 ... 0x1E
- * @param PHY Transmitter PHY of packets.
+ * @param PHY PHY used for transmission of PDUs of BISes in the BIG.
  *        Flags:
  *        - 0x01: LE_1M_PHY_BIT
  *        - 0x02: LE_2M_PHY_BIT
  *        - 0x04: LE_CODED_PHY_BIT
- * @param Packing Used to indicate the preferred method of arranging subevents
- *        of multiple BISes.
+ * @param Packing Preferred method of arranging subevents of multiple CISes.
  *        Values:
  *        - 0x00: Sequential
  *        - 0x01: Interleaved
- * @param Framing The format for sending BIS Data PDUs.
+ * @param Framing Format of the CIS Data PDUs.
  *        Values:
  *        - 0x00: Unframed
  *        - 0x01: Framed
- * @param Encryption The encryption mode of the BISes.
+ * @param Encryption Encryption mode of the BISes.
  *        Values:
  *        - 0x00: Unencrypted
  *        - 0x01: Encrypted
- * @param Broadcast_Code 128-bit code used for deriving the session key for
- *        decrypting payloads of BISes in the BIG.
+ * @param Broadcast_Code Code used to encrypt and decrypt BIS payloads.
  * @retval Value indicating success or error code.
  */
 tBleStatus hci_le_create_big(uint8_t BIG_Handle,
@@ -3843,84 +3663,6 @@ tBleStatus hci_le_create_big(uint8_t BIG_Handle,
                              uint8_t Framing,
                              uint8_t Encryption,
                              uint8_t Broadcast_Code[16]);
-/**
- * @brief The HCI_LE_Create_BIG_Test command should only be used for testing
- *        purposes. The command is used to create one or more BISes of a BIG.
- *        All BISes in the BIG have the same values for all parameters.
- * @param BIG_Handle Used to identify the BIG.
- *        Values:
- *        - 0x00 ... 0xEF
- * @param Advertising_Handle Used to identify the periodic advertising train.
- *        Values:
- *        - 0x00 ... 0xEF
- * @param Num_BIS Total number of BISes in the BIG.
- *        Values:
- *        - 0x01 ... 0x1F
- * @param SDU_Interval The interval, in microseconds, of periodic SDUs.
- *        Values:
- *        - 0x0000FF ... 0x0FFFFF
- * @param ISO_Interval The time between consecutive BIG anchor points. Time = N
- *        * 1.25 ms Time Range: 5 ms to 4 s
- *        Values:
- *        - 0x0004 (5.00 ms)  ... 0x0C80 (4000.00 ms)
- * @param NSE The total number of subevents in each interval of each BIS in the
- *        BIG.
- *        Values:
- *        - 0x01 ... 0x1F
- * @param Max_SDU Maximum size of an SDU, in octets.
- *        Values:
- *        - 0x0001 ... 0x0FFF
- * @param Max_PDU Maximum size, in octets, of payload
- *        Values:
- *        - 0x0001 ... 0x00FB
- * @param PHY Transmitter PHY of packets.
- *        Flags:
- *        - 0x01: LE_1M_PHY_BIT
- *        - 0x02: LE_2M_PHY_BIT
- *        - 0x04: LE_CODED_PHY_BIT
- * @param Packing Used to indicate the preferred method of arranging subevents
- *        of multiple BISes.
- *        Values:
- *        - 0x00: Sequential
- *        - 0x01: Interleaved
- * @param Framing The format for sending BIS Data PDUs.
- *        Values:
- *        - 0x00: Unframed
- *        - 0x01: Framed
- * @param BN The number of new payloads in each interval for each BIS.
- *        Values:
- *        - 0x01 ... 0x07
- * @param IRC The number of times the scheduled payload(s) are transmitted in a
- *        given event.
- *        Values:
- *        - 0x01 ... 0x0F
- * @param PTO Offset used for pre-transmissions.
- *        Values:
- *        - 0x00 ... 0x0F
- * @param Encryption The encryption mode of the BISes.
- *        Values:
- *        - 0x00: Unencrypted
- *        - 0x01: Encrypted
- * @param Broadcast_Code 128-bit code used for deriving the session key for
- *        decrypting payloads of BISes in the BIG.
- * @retval Value indicating success or error code.
- */
-tBleStatus hci_le_create_big_test(uint8_t BIG_Handle,
-                                  uint8_t Advertising_Handle,
-                                  uint8_t Num_BIS,
-                                  uint8_t SDU_Interval[3],
-                                  uint16_t ISO_Interval,
-                                  uint8_t NSE,
-                                  uint16_t Max_SDU,
-                                  uint16_t Max_PDU,
-                                  uint8_t PHY,
-                                  uint8_t Packing,
-                                  uint8_t Framing,
-                                  uint8_t BN,
-                                  uint8_t IRC,
-                                  uint8_t PTO,
-                                  uint8_t Encryption,
-                                  uint8_t Broadcast_Code[16]);
 /**
  * @brief The HCI_LE_Terminate_BIG command is used to terminate a BIG identified
  *        by the BIG_Handle parameter. The command also terminates the
@@ -4088,90 +3830,6 @@ tBleStatus hci_le_setup_iso_data_path(uint16_t Connection_Handle,
 tBleStatus hci_le_remove_iso_data_path(uint16_t Connection_Handle,
                                        uint8_t Data_Path_Direction);
 /**
- * @brief The HCI_LE_ISO_Transmit_Test command should only be used in the ISO
- *        Test mode and only for testing purposes. The command is used to
- *        configure an established CIS or BIS specified by the Connection_Handle
- *        parameter, and transmit test payloads which are generated by the
- *        Controller. When using this command for a CIS, the Host shall set up a
- *        CIG before invoking this command. When using this command for a BIS,
- *        the Host shall create the BIG before invoking this command. This
- *        command applies to all BISes in the BIG.
- * @param Connection_Handle Connection handle of the CIS or BIS.
- *        Values:
- *        - 0x0000 ... 0x0EFF
- * @param Payload_Type The Payload_Type parameter defines the configuration of
- *        SDUs in the payload.
- *        Values:
- *        - 0x00: ZERO_LENGTH_PAYLOAD
- *        - 0x01: VARIABLE_LENGTH_PAYLOAD
- *        - 0x02: MAXIMUM_LENGTH_PAYLOAD
- * @retval Value indicating success or error code.
- */
-tBleStatus hci_le_iso_transmit_test(uint16_t Connection_Handle,
-                                    uint8_t Payload_Type);
-/**
- * @brief The HCI_LE_ISO_Receive_Test command should only be used in the ISO
- *        Test mode and only for testing purposes. The command is used to
- *        configure an established CIS or a synchronized BIG specified by the
- *        Connection_Handle parameter to receive payloads. When using this
- *        command for a BIS, the Host shall synchronize with a BIG using the
- *        HCI_LE_BIG_Create_Sync command before invoking this command.
- * @param Connection_Handle Connection handle of the CIS or BIS.
- *        Values:
- *        - 0x0000 ... 0x0EFF
- * @param Payload_Type The Payload_Type parameter defines the configuration of
- *        SDUs in the payload.
- *        Values:
- *        - 0x00: ZERO_LENGTH_PAYLOAD
- *        - 0x01: VARIABLE_LENGTH_PAYLOAD
- *        - 0x02: MAXIMUM_LENGTH_PAYLOAD
- * @retval Value indicating success or error code.
- */
-tBleStatus hci_le_iso_receive_test(uint16_t Connection_Handle,
-                                   uint8_t Payload_Type);
-/**
- * @brief The HCI_LE_ISO_Read_Test_Counters command should only be used in the
- *        ISO Test mode and only for testing purposes. The command is used to
- *        read the test counters (see Core 5.2 [Vol 6] Part B, Section 7) in the
- *        Controller which is configured in ISO Receive Test mode for a CIS or
- *        BIS specified by the Connection_Handle. Reading the test counters does
- *        not reset the test counters.
- * @param Connection_Handle Connection handle of the CIS or BIS.
- *        Values:
- *        - 0x0000 ... 0x0EFF
- * @param[out] Received_Packet_Count Number in the Received_Packet_Count.
- * @param[out] Missed_Packet_Count Number in the Missed_Packet_Count.
- * @param[out] Failed_Packet_Count Number in the Failed_Packet_Count.
- * @retval Value indicating success or error code.
- */
-tBleStatus hci_le_iso_read_test_counters(uint16_t Connection_Handle,
-                                         uint32_t *Received_Packet_Count,
-                                         uint32_t *Missed_Packet_Count,
-                                         uint32_t *Failed_Packet_Count);
-/**
- * @brief The HCI_LE_ISO_Test_End command should only be used in the ISO Test
- *        mode and only for testing purposes. The command is used to terminate
- *        the ISO Transmit and/or Receive Test mode for a CIS or BIS specified
- *        by the Connection_Handle parameter but does not terminate the CIS or
- *        BIS. When the Host terminates the ISO Test mode for a CIS or BIS that
- *        is set to ISO Transmit Test mode only, the test counters in the return
- *        parameters shall be set to zero. When the Host terminates the ISO Test
- *        mode for a CIS or BIS that is set to the ISO Receive Test mode, the
- *        return parameters contain the values of the test counters as defined
- *        in [Vol 6] Part B, Section 7.
- * @param Connection_Handle Connection handle of the CIS or BIS.
- *        Values:
- *        - 0x0000 ... 0x0EFF
- * @param[out] Received_Packet_Count Number in the Received_Packet_Count.
- * @param[out] Missed_Packet_Count Number in the Missed_Packet_Count.
- * @param[out] Failed_Packet_Count Number in the Failed_Packet_Count.
- * @retval Value indicating success or error code.
- */
-tBleStatus hci_le_iso_test_end(uint16_t Connection_Handle,
-                               uint32_t *Received_Packet_Count,
-                               uint32_t *Missed_Packet_Count,
-                               uint32_t *Failed_Packet_Count);
-/**
  * @brief The HCI_LE_Set_Host_Feature command is used by the Host to set or
  *        clear a bit controlled by the Host in the Link Layer FeatureSet stored
  *        in the Controller (see [Vol 6] Part B, Section 4.6). The Bit_Number
@@ -4186,8 +3844,6 @@ tBleStatus hci_le_iso_test_end(uint16_t Connection_Handle,
  *        this command while the Controller has a connection to another device,
  *        the Controller shall return the error code Command Disallowed (0x0C).
  * @param Bit_Number Bit position in the FeatureSet.
- *        Values:
- *        - 0x00 ... 0x3F
  * @param Bit_Value If 0, the Host feature is disabled, if 1 the Host feature is
  *        enablded.
  *        Values:
@@ -4591,7 +4247,7 @@ tBleStatus hci_le_subrate_request(uint16_t Connection_Handle,
  *        choose a power level lower than or equal to the one specified by the
  *        Host.
  *        Values:
- *        - -127 ... 126
+ *        - -127 ... 20
  *        - 127: No preference
  * @param Primary_Advertising_PHY The Primary_Advertising_PHY parameter
  *        indicates the PHY on which the advertising packets are transmitted on
@@ -4652,7 +4308,7 @@ tBleStatus hci_le_subrate_request(uint16_t Connection_Handle,
  *             Controller. The Controller shall not change the transmit power
  *             for this advertising set without being directed to by the Host.
  *             Values:
- *             - -127 ... 126
+ *             - -127 ... 20
  * @retval Value indicating success or error code.
  */
 tBleStatus hci_le_set_extended_advertising_parameters_v2(uint8_t Advertising_Handle,
@@ -4883,6 +4539,121 @@ tBleStatus hci_le_set_periodic_advertising_parameters_v2(uint8_t Advertising_Han
                                                          uint8_t Response_Slot_Spacing,
                                                          uint8_t Num_Response_Slots);
 /**
+ * @brief This command requests the supported LE features for the Controller.
+ *        See Core Specification [Vol 4, Part E, 7.8.128].
+ * @param[out] Max_Page The number of the highest-numbered page of the supported
+ *             LE features that contains at least one bit set to 1.
+ *             Values:
+ *             - 0x01 ... 0x0A
+ * @param[out] LE_Features Bit Mask List of the supported LE features. See
+ *             Bluetooth spec. [Vol 6] Part B, Section 4.6.
+ * @retval Value indicating success or error code.
+ */
+tBleStatus hci_le_read_all_local_supported_features(uint8_t *Max_Page,
+                                                    uint8_t LE_Features[248]);
+/**
+ * @brief This command requests, from the remote device identified by the
+ *        Connection_Handle, the features used on the connection and the
+ *        features supported by the remote device. See Core Specification [Vol
+ *        4, Part E, 7.8.129].
+ * @param Connection_Handle Connection handle that identifies the connection.
+ *        Values:
+ *        - 0x0000 ... 0x0EFF
+ * @param Pages_Requested The number of the highest-numbered page of features
+ *        that the Host requires and the Controller shall obtain.
+ *        Values:
+ *        - 0x01 ... 0x0A
+ * @retval Value indicating success or error code.
+ */
+tBleStatus hci_le_read_all_remote_features(uint16_t Connection_Handle,
+                                           uint8_t Pages_Requested);
+/**
+ * @brief This command is used by the Host to set or clear a bit controlled by
+ *        the Host in the Link Layer FeatureSet stored in the Controller. See
+ *        Core Specification [Vol 4, Part E, 7.8.115].
+ * @param Bit_Number Bit position in the FeatureSet.
+ *        Values:
+ *        - 0x0000 ... 0x07BF
+ * @param Bit_Value If 0, the Host feature is disabled, if 1 the Host feature is
+ *        enablded.
+ *        Values:
+ *        - 0x00: DISABLED
+ *        - 0x01: ENABLED
+ * @retval Value indicating success or error code.
+ */
+tBleStatus hci_le_set_host_feature_v2(uint16_t Bit_Number,
+                                      uint8_t Bit_Value);
+/**
+ * @brief This command is used to add a single device to a list of devices
+ *        monitored while scanning. See Core Specification [Vol 4, Part E,
+ *        7.8.146].
+ * @param Address_Type Address type of the advertising device.
+ *        Values:
+ *        - 0x00: Public Device Address
+ *        - 0x01: Random Device Address
+ * @param Address Address  of the advertising device.
+ * @param RSSI_Low_Threshold RSSI value below which an
+ *        HCI_LE_Monitored_Advertisers_Report event shall be generated when the
+ *        associated timer expires for that device. Units: dBm.
+ *        Values:
+ *        - -127 ... 20
+ * @param RSSI_High_Threshold RSSI value equal to or above which an
+ *        HCI_LE_Monitored_Advertisers_Report event may be triggered for that
+ *        device. Units: dBm.
+ *        Values:
+ *        - -127 ... 20
+ * @param Timeout Time (in seconds) that the device from which advertisements
+ *        are received has an RSSI value that remains below the
+ *        RSSI_Threshold_Low before an event is generated.
+ *        Values:
+ *        - 0x01 ... 0xFF
+ * @retval Value indicating success or error code.
+ */
+tBleStatus hci_le_add_device_to_monitored_advertisers_list(uint8_t Address_Type,
+                                                           uint8_t Address[6],
+                                                           int8_t RSSI_Low_Threshold,
+                                                           int8_t RSSI_High_Threshold,
+                                                           uint8_t Timeout);
+/**
+ * @brief This command is used to remove a single device from the Monitored
+ *        Advertisers List.. See Core Specification [Vol 4, Part E, 7.8.147].
+ * @param Address_Type Address type of the advertising device.
+ *        Values:
+ *        - 0x00: Public Device Address
+ *        - 0x01: Random Device Address
+ * @param Address Address of the advertising device.
+ * @retval Value indicating success or error code.
+ */
+tBleStatus hci_le_remove_device_from_monitored_advertisers_list(uint8_t Address_Type,
+                                                                uint8_t Address[6]);
+/**
+ * @brief This command is used to remove all devices from the Monitored
+ *        Advertisers List. See Core Specification [Vol 4, Part E, 7.8.148].
+ * @retval Value indicating success or error code.
+ */
+tBleStatus hci_le_clear_monitored_advertisers_list(void);
+/**
+ * @brief This command is used to read the total number of entries in the
+ *        Monitored Advertisers List that the Controller can store. See Core
+ *        Specification [Vol 4, Part E, 7.8.150].
+ * @param[out] Number Number of entries allowed in the Monitored Advertisers
+ *             List.
+ * @retval Value indicating success or error code.
+ */
+tBleStatus hci_le_read_monitored_advertisers_list_size(uint8_t *Number);
+/**
+ * @brief This command is used by a Host to request the Controller to enable or
+ *        disable the monitoring of advertisers in the Monitored Advertisers
+ *        List and generate the HCI_LE_MONITORED_ADVERTISERS_REPORT_EVENT when
+ *        necessary. See Core Specification [Vol 4, Part E, 7.8.149].
+ * @param Enable Enables or disables the monitoring of advertisers.
+ *        Values:
+ *        - 0x00: Disable
+ *        - 0x01: Enable
+ * @retval Value indicating success or error code.
+ */
+tBleStatus hci_le_enable_monitoring_advertisers(uint8_t Enable);
+/**
  * @brief API used to send HCI ACL Data Packets to exchange data between the Host and Controller.
  *
  * @note The API name is only available in link layer only mode.
@@ -4927,22 +4698,21 @@ tBleStatus hci_tx_iso_data(uint16_t Connection_Handle,
 
 /**
  *@addtogroup HCI HCI
- *@brief Host Controller Interface.
+ *@brief Standard Host Controller Interface.
  *@{
  */
 /**
  *@defgroup HCI_Test_Commands HCI Test Commands
- *@brief Standard HCI commands for testing.
+ * Standard HCI commands for testing.
  *@{
  */
 /**
  * @brief This command is used to start a test where the DUT receives test
  *        reference packets at a fixed interval. The tester generates the test
- *        reference packets. (See Bluetooth Specification v.4.1, Vol. 2, Part E,
- *        7.8.28)
- * @param RX_Frequency
+ *        reference packets. (See Core Specification [Vol 4, Part E, 7.8.28])
+ * @param RX_Frequency N = (F - 2402) / 2 Frequency Range: 2402 MHz to 2480 MHz
  *        Values:
- *        - 0x00 ... 0x27: N = (F - 2402) / 2.Frequency Range : 2402 MHz to 2480 MHz
+ *        - 0x00 ... 0x27
  * @retval Value indicating success or error code.
  */
 tBleStatus hci_le_receiver_test(uint8_t RX_Frequency);
@@ -4951,15 +4721,14 @@ tBleStatus hci_le_receiver_test(uint8_t RX_Frequency);
  *        reference packets at a fixed interval. The Controller shall transmit
  *        at maximum power. An LE Controller supporting the LE_Transmitter_Test
  *        command shall support Packet_Payload values 0x00, 0x01 and 0x02. An LE
- *        Controller may support other values of Packet_Payload. (See Bluetooth
- *        Specification v.4.1, Vol. 2, Part E, 7.8.29)
- * @param TX_Frequency N = (F - 2402) / 2. Frequency Range : 2402 MHz to 2480
- *        MHz
+ *        Controller may support other values of Packet_Payload. (See Core
+ *        Specification [Vol 4, Part E, 7.8.29])
+ * @param TX_Frequency N = (F - 2402) / 2 Frequency Range: 2402 MHz to 2480 MHz
  *        Values:
  *        - 0x00 ... 0x27
  * @param Length_Of_Test_Data Length in bytes of payload data in each packet.
- *        Supported ranges:       - (0x00,0x25) if data length extension is
- *        disabled.       - (0x00,0xFF) if data length extension is enabled.
+ *        Supported ranges: (0x00,0x25) if data length extension is disabled;
+ *        (0x00,0xFF) if data length extension is enabled.
  *        Values:
  *        - 0x00 ... 0xFF
  * @param Packet_Payload Content of the Payload of the test reference packets.
@@ -4988,8 +4757,7 @@ tBleStatus hci_le_transmitter_test(uint8_t TX_Frequency,
  * @brief This command is used to stop any test which is in progress. The
  *        Number_Of_Packets for a transmitter test shall be reported as 0x0000.
  *        The Number_Of_Packets is an unsigned number and contains the number of
- *        received packets. (See Bluetooth Specification v.4.1, Vol. 2, Part E,
- *        7.8.30)
+ *        received packets. (See Core Specification [Vol 4, Part E, 7.8.30])
  * @param[out] Number_Of_Packets Number of packets received.
  * @retval Value indicating success or error code.
  */
@@ -5029,8 +4797,8 @@ tBleStatus hci_le_receiver_test_v2(uint8_t RX_Channel,
  *        Values:
  *        - 0x00 ... 0x27: Frequency Range: 2402 MHz to 2480 MHz
  * @param Length_Of_Test_Data Length in bytes of payload data in each packet.
- *        Supported ranges:       - (0x00,0x25) if data length extension is
- *        disabled.       - (0x00,0xFF) if data length extension is enabled.
+ *        Supported ranges: (0x00,0x25) if data length extension is disabled;
+ *        (0x00,0xFF) if data length extension is enabled.
  *        Values:
  *        - 0x00 ... 0xFF
  * @param Packet_Payload Content of the Payload of the test reference packets.
@@ -5091,9 +4859,9 @@ tBleStatus hci_le_transmitter_test_v2(uint8_t TX_Channel,
  *        error code Unsupported Feature or Parameter Value (0x11). Note: Some
  *        Controllers may be unable to determine which values do or do not
  *        identify an antenna.
- * @param RX_Channel
+ * @param RX_Channel N = (F - 2402) / 2 Frequency Range: 2402 MHz to 2480 MHz
  *        Values:
- *        - 0x00 ... 0x27: N = (F - 2402) / 2.Frequency Range : 2402 MHz to 2480 MHz
+ *        - 0x00 ... 0x27
  * @param PHY PHY to be used by the receiver.
  *        Values:
  *        - 0x01: LE_1M_PHY
@@ -5116,9 +4884,9 @@ tBleStatus hci_le_transmitter_test_v2(uint8_t TX_Channel,
  *        Values:
  *        - 0x01: CTE_SLOT_1us
  *        - 0x02: CTE_SLOT_2us
- * @param Switching_Pattern_Length
+ * @param Switching_Pattern_Length The number of Antenna IDs in the pattern.
  *        Values:
- *        - 0x02 ... 0x4B: The number of Antenna IDs in the pattern.
+ *        - 0x02 ... 0x4B
  * @param Antenna_IDs List of Antenna IDs in the pattern
  * @retval Value indicating success or error code.
  */
@@ -5164,12 +4932,12 @@ tBleStatus hci_le_receiver_test_v3(uint8_t RX_Channel,
  *        be used by the transmitter. If the parameter is set to a value other
  *        than 0x7E or 0x7F, then the Controller shall make the requested change
  *        or shall make the nearest change that it is capable of doing.
- * @param TX_Channel N = (F - 2402) / 2. Frequency Range : 2402 MHz to 2480 MHz
+ * @param TX_Channel N = (F - 2402) / 2 Frequency Range: 2402 MHz to 2480 MHz
  *        Values:
  *        - 0x00 ... 0x27
  * @param Test_Data_Length Length in bytes of payload data in each packet.
- *        Supported ranges:       - (0x00,0x25) if data length extension is
- *        disabled.       - (0x00,0xFF) if data length extension is enabled.
+ *        Supported ranges: (0x00,0x25) if data length extension is disabled;
+ *        (0x00,0xFF) if data length extension is enabled.
  *        Values:
  *        - 0x00 ... 0xFF
  * @param Packet_Payload Content of the Payload of the test reference packets.
@@ -5219,6 +4987,334 @@ tBleStatus hci_le_transmitter_test_v3(uint8_t TX_Channel,
                                       uint8_t Switching_Pattern_Length,
                                       uint8_t Antenna_IDs[]);
 /**
+ * @brief The HCI_LE_Set_CIG_Parameters_Test command should only be used for
+ *        testing purposes. The command is used by a Central's Host to create a
+ *        CIG and to set the parameters of one or more CISes that are associated
+ *        with a CIG in the Controller. The CIG_ID parameter identifies a CIG.
+ *        This parameter is allocated by the Central's Host and passed to the
+ *        Peripheral's Host through the Link Layers during the process of
+ *        creating a CIS. If the CIG_ID does not exist, then the Controller
+ *        shall first create a new CIG. Once the CIG is created (whether through
+ *        this command or previously), the Controller shall modify or add CIS
+ *        configurations in the CIG that is identified by the CIG_ID and update
+ *        all the parameters that apply to the CIG. The SDU_Interval_C_To_P
+ *        parameter specifies the time interval of periodic SDUs from the
+ *        Central's Host. The SDU_Interval_P_To_C parameter specifies the time
+ *        interval of periodic SDUs from the Peripheral's Host. The FT_C_To_P
+ *        parameter identifies the maximum time for a payload from the Central
+ *        to Peripheral to be transmitted and re-transmitted, after which it is
+ *        flushed (see [Vol 6] Part B, Section 4.5.13.5). This parameter is
+ *        expressed in multiples of ISO_Interval. The FT_P_To_C parameter
+ *        identifies the maximum time for a payload from the Peripheral to
+ *        Central to be transmitted and re-transmitted, after which it is
+ *        flushed (see[Vol 6] Part B, Section 4.5.13.5). This parameter is
+ *        expressed in multiples of ISO_Interval. The ISO_Interval parameter
+ *        specifies the time between two consecutive CIS anchor points. The
+ *        CIS_Count parameter contains the number of CIS configurations being
+ *        added or modified by this command. The Controller shall set the
+ *        CIS_Count return parameter equal to this. The CIS_ID[i] parameter
+ *        identifies the CIS and is set by the Central's Host and passed to the
+ *        Peripheral's Host through the Link Layers during the process of
+ *        establishing a CIS. The Worst_Case_SCA parameter is the worst-case
+ *        sleep clock accuracy of all the Peripherals that will participate in
+ *        the CIG. The Host should get the sleep clock accuracy from all the
+ *        Peripherals before issuing this command. In case the Host cannot get
+ *        the sleep clock accuracy from all the Peripherals, it shall set the
+ *        Worst_Case_SCA parameter to zero. Note: The Worst_Case_SCA parameter
+ *        can be used by the Link Layer to better allow for clock drift when
+ *        scheduling the CISes in the CIG. For example, if a CIS has more than
+ *        two subevents, the Link Layer of the Central can set the timing of the
+ *        subevents such that the worst case drift in the Peripheral's clock
+ *        will not exceed 2 x Sub_Interval. This prevents the Peripheral from
+ *        synchronizing its timing to the wrong subevent (adjacent subevents
+ *        cannot be on the same channel). The Packing parameter is used to
+ *        indicate the preferred method of arranging subevents of multiple
+ *        CISes. The subevents can be arranged in Sequential or Interleaved
+ *        arrangement. This is a recommendation to the Controller which it may
+ *        ignore. This parameter shall be ignored when there is only one CIS in
+ *        the CIG. The Framing parameter indicates the format of the CIS Data
+ *        PDUs of all the CISes. If the Framing parameter is set to 1 then the
+ *        CIS Data PDUs of the specified CISes shall be framed, and when set to
+ *        0 they shall be unframed (see [Vol 6] Part G, Section 1). The
+ *        CIS_ID[i] parameter is used to identify a CIS. The NSE[i] parameter
+ *        identifies the maximum number of subevents for each CIS in a CIG
+ *        event. The Max_SDU_C_To_P[i] parameter identifies the maximum size of
+ *        SDU from the Central's Host. If the CIS is unidirectional from
+ *        Peripheral to Central, this parameter shall be set to 0. If a CIS
+ *        configuration that is being modified has a data path set in the
+ *        Central to Peripheral direction and the Host has specified that
+ *        Max_SDU_C_To_P[i] shall be set to zero, the Controller shall return
+ *        the error code Command Disallowed (0x0C). The minimum value of the
+ *        Max_SDU_Size parameter in the ISO Transmit Test mode when the
+ *        Payload_Type = 1 or 2 shall be 4 octets. The Max_SDU_P_To_C[i]
+ *        parameter identifies the maximum size of SDU from the Peripheral's
+ *        Host. If the CIS is unidirectional from Central to Peripheral, this
+ *        parameter shall be set to 0. If a CIS configuration that is being
+ *        modified has a data path set in the Peripheral to Central direction
+ *        and the Host has specified that Max_SDU_P_To_C[i] shall be set to
+ *        zero, the Controller shall return the error code Command Disallowed
+ *        (0x0C).The minimum value of the Max_SDU parameter in the ISO Transmit
+ *        Test mode when the Payload_Type = 1 or 2 shall be 4 octets. The
+ *        Max_PDU_C_To_P[i] parameter identifies the maximum size PDU from the
+ *        Central to Peripheral. The Max_PDU_P_To_C[i] parameter identifies the
+ *        maximum size PDU from the Peripheral to Central. The PHY_C_To_P[i]
+ *        parameter identifies the PHY to be used for transmission of packets
+ *        from the Central to the Peripheral. The Host shall set only one bit in
+ *        this parameter and the Controller shall use the PHY set by the Host.
+ *        The PHY_P_To_C[i] parameter identifies the PHY to be used for
+ *        transmission of packets from the Peripheral to the Central. The Host
+ *        shall set only one bit in this parameter and the Controller shall use
+ *        the PHY set by the Host. The BN_C_To_P[i] parameter identifies the
+ *        burst number for Central to Peripheral (see [Vol 6] Part B, Section
+ *        4.5.13). If the CIS is unidirectional from Peripheral to Central, this
+ *        parameter shall be set to zero. The BN_P_To_C[i] parameter identifies
+ *        the burst number for Peripheral to Central (see [Vol 6] Part B,
+ *        Section 4.5.13). If the CIS is unidirectional from Central to
+ *        Peripheral, this parameter shall be set to zero. If the Status return
+ *        parameter is non-zero, then the state of the CIG and its CIS
+ *        configurations shall not be changed by the command. If the CIG did not
+ *        already exist, it shall not be created. If the Status return parameter
+ *        is zero, then the Controller shall set the Connection_Handle arrayed
+ *        return parameter to the connection handle(s) corresponding to the CIS
+ *        configurations specified in the CIS_IDs command parameter, in the same
+ *        order. If the same CIS_ID is being reconfigured, the same connection
+ *        handle shall be returned. If the Host issues this command when the CIG
+ *        is not in the configurable state, the Controller shall return the
+ *        error code Command Disallowed (0x0C). If the Host attempts to create a
+ *        CIG or set parameters that exceed the maximum supported resources in
+ *        the Controller, the Controller shall return the error code Memory
+ *        Capacity Exceeded (0x07). If the Host attempts to set CIS parameters
+ *        that exceed the maximum supported connections in the Controller, the
+ *        Controller shall return the error code Connection Limit Exceeded
+ *        (0x09). If the Host attempts to set an invalid combination of CIS
+ *        parameters, the Controller shall return the error code Unsupported
+ *        Feature or Parameter Value (0x11). If the Host sets, in the
+ *        PHY_C_To_P[i] or PHY_P_To_C[i] parameters, a bit for a PHY that the
+ *        Controller does not support, including a bit that is reserved for
+ *        future use, the Controller shall return the error code Unsupported
+ *        Feature or Parameter Value (0x11). If the Controller does not support
+ *        asymmetric PHYs and the Host sets PHY_C_To_P[i] to a different value
+ *        than PHY_P_To_C[i], the Controller shall return the error code
+ *        Unsupported Feature or Parameter Value (0x11).
+ * @param CIG_ID Used to identify the CIG.
+ *        Values:
+ *        - 0x00 ... 0xEF
+ * @param SDU_Interval_C_To_P The interval, in microseconds, of periodic SDUs.
+ *        Values:
+ *        - 0x0000FF ... 0x0FFFFF
+ * @param SDU_Interval_P_To_C The interval, in microseconds, of periodic SDUs.
+ *        Values:
+ *        - 0x0000FF ... 0x0FFFFF
+ * @param FT_C_To_P The flush timeout in multiples of ISO_Interval for each
+ *        payload sent from the Central to Peripheral.
+ *        Values:
+ *        - 0x01 ... 0xFF
+ * @param FT_P_To_C The flush timeout in multiples of ISO_Interval for each
+ *        payload sent from the Peripheral to Central.
+ *        Values:
+ *        - 0x01 ... 0xFF
+ * @param ISO_Interval Time between consecutive CIS anchor points. Time = N *
+ *        1.25 ms
+ *        Values:
+ *        - 0x0004 (5.00 ms)  ... 0x0C80 (4000.00 ms)
+ * @param Worst_Case_SCA Worst-case sleep clock accuracy of all the Peripherals.
+ *        Values:
+ *        - 0x00: 251 ppm to 500 ppm
+ *        - 0x01: 151 ppm to 250 ppm
+ *        - 0x02: 101 ppm to 150 ppm
+ *        - 0x03: 76 ppm to 100 ppm
+ *        - 0x04: 51 ppm to 75 ppm
+ *        - 0x05: 31 ppm to 50 ppm
+ *        - 0x06: 21 ppm to 30 ppm
+ *        - 0x07: 0 ppm to 20 ppm
+ * @param Packing Preferred method of arranging subevents of multiple CISes.
+ *        Values:
+ *        - 0x00: Sequential
+ *        - 0x01: Interleaved
+ * @param Framing Format of the CIS Data PDUs of the specified CISes.
+ *        Values:
+ *        - 0x00: Unframed
+ *        - 0x01: Framed
+ * @param CIS_Count Total number of CIS configurations in the CIG being added or
+ *        modified.
+ *        Values:
+ *        - 0x00 ... 0x1F
+ * @param CIS_Param_Test See @ref CIS_Param_Test_t
+ * @param[out] Connection_Handle Connection handle of the CIS in the CIG.
+ * @retval Value indicating success or error code.
+ */
+tBleStatus hci_le_set_cig_parameters_test(uint8_t CIG_ID,
+                                          uint8_t SDU_Interval_C_To_P[3],
+                                          uint8_t SDU_Interval_P_To_C[3],
+                                          uint8_t FT_C_To_P,
+                                          uint8_t FT_P_To_C,
+                                          uint16_t ISO_Interval,
+                                          uint8_t Worst_Case_SCA,
+                                          uint8_t Packing,
+                                          uint8_t Framing,
+                                          uint8_t CIS_Count,
+                                          CIS_Param_Test_t CIS_Param_Test[],
+                                          uint16_t Connection_Handle[]);
+/**
+ * @brief The HCI_LE_Create_BIG_Test command should only be used for testing
+ *        purposes. The command is used to create one or more BISes of a BIG.
+ *        All BISes in the BIG have the same values for all parameters.
+ * @param BIG_Handle Used to identify the BIG.
+ *        Values:
+ *        - 0x00 ... 0xEF
+ * @param Advertising_Handle Used to identify the periodic advertising train.
+ *        Values:
+ *        - 0x00 ... 0xEF
+ * @param Num_BIS Total number of BISes in the BIG.
+ *        Values:
+ *        - 0x01 ... 0x1F
+ * @param SDU_Interval Interval, in microseconds, of periodic SDUs.
+ *        Values:
+ *        - 0x0000FF ... 0x0FFFFF
+ * @param ISO_Interval Time between consecutive BIG anchor points. Time = N *
+ *        1.25 ms.
+ *        Values:
+ *        - 0x0004 (5.00 ms)  ... 0x0C80 (4000.00 ms)
+ * @param NSE Total number of BISes in the BIG.
+ *        Values:
+ *        - 0x01 ... 0x1F
+ * @param Max_SDU Maximum size of an SDU in octets.
+ *        Values:
+ *        - 0x0001 ... 0x0FFF
+ * @param Max_PDU Maximum size, in octets, of payload.
+ *        Values:
+ *        - 0x0001 ... 0x00FB
+ * @param PHY PHY used for transmission of PDUs of BISes in the BIG.
+ *        Flags:
+ *        - 0x01: LE_1M_PHY_BIT
+ *        - 0x02: LE_2M_PHY_BIT
+ *        - 0x04: LE_CODED_PHY_BIT
+ * @param Packing Preferred method of arranging subevents of multiple CISes.
+ *        Values:
+ *        - 0x00: Sequential
+ *        - 0x01: Interleaved
+ * @param Framing Format of the CIS Data PDUs.
+ *        Values:
+ *        - 0x00: Unframed
+ *        - 0x01: Framed
+ * @param BN Number of new payloads in each interval for each BIS.
+ *        Values:
+ *        - 0x01 ... 0x07
+ * @param IRC Number of times the scheduled payloads are transmitted in a given
+ *        event.
+ *        Values:
+ *        - 0x01 ... 0x0F
+ * @param PTO Offset used for pre-transmissions.
+ *        Values:
+ *        - 0x00 ... 0x0F
+ * @param Encryption Encryption mode of the BISes.
+ *        Values:
+ *        - 0x00: Unencrypted
+ *        - 0x01: Encrypted
+ * @param Broadcast_Code Code used to encrypt and decrypt BIS payloads.
+ * @retval Value indicating success or error code.
+ */
+tBleStatus hci_le_create_big_test(uint8_t BIG_Handle,
+                                  uint8_t Advertising_Handle,
+                                  uint8_t Num_BIS,
+                                  uint8_t SDU_Interval[3],
+                                  uint16_t ISO_Interval,
+                                  uint8_t NSE,
+                                  uint16_t Max_SDU,
+                                  uint16_t Max_PDU,
+                                  uint8_t PHY,
+                                  uint8_t Packing,
+                                  uint8_t Framing,
+                                  uint8_t BN,
+                                  uint8_t IRC,
+                                  uint8_t PTO,
+                                  uint8_t Encryption,
+                                  uint8_t Broadcast_Code[16]);
+/**
+ * @brief The HCI_LE_ISO_Transmit_Test command should only be used in the ISO
+ *        Test mode and only for testing purposes. The command is used to
+ *        configure an established CIS or BIS specified by the Connection_Handle
+ *        parameter, and transmit test payloads which are generated by the
+ *        Controller. When using this command for a CIS, the Host shall set up a
+ *        CIG before invoking this command. When using this command for a BIS,
+ *        the Host shall create the BIG before invoking this command. This
+ *        command applies to all BISes in the BIG.
+ * @param Connection_Handle Connection handle of the CIS or BIS.
+ *        Values:
+ *        - 0x0000 ... 0x0EFF
+ * @param Payload_Type The Payload_Type parameter defines the configuration of
+ *        SDUs in the payload.
+ *        Values:
+ *        - 0x00: ZERO_LENGTH_PAYLOAD
+ *        - 0x01: VARIABLE_LENGTH_PAYLOAD
+ *        - 0x02: MAXIMUM_LENGTH_PAYLOAD
+ * @retval Value indicating success or error code.
+ */
+tBleStatus hci_le_iso_transmit_test(uint16_t Connection_Handle,
+                                    uint8_t Payload_Type);
+/**
+ * @brief The HCI_LE_ISO_Receive_Test command should only be used in the ISO
+ *        Test mode and only for testing purposes. The command is used to
+ *        configure an established CIS or a synchronized BIG specified by the
+ *        Connection_Handle parameter to receive payloads. When using this
+ *        command for a BIS, the Host shall synchronize with a BIG using the
+ *        HCI_LE_BIG_Create_Sync command before invoking this command.
+ * @param Connection_Handle Connection handle of the CIS or BIS.
+ *        Values:
+ *        - 0x0000 ... 0x0EFF
+ * @param Payload_Type The Payload_Type parameter defines the configuration of
+ *        SDUs in the payload.
+ *        Values:
+ *        - 0x00: ZERO_LENGTH_PAYLOAD
+ *        - 0x01: VARIABLE_LENGTH_PAYLOAD
+ *        - 0x02: MAXIMUM_LENGTH_PAYLOAD
+ * @retval Value indicating success or error code.
+ */
+tBleStatus hci_le_iso_receive_test(uint16_t Connection_Handle,
+                                   uint8_t Payload_Type);
+/**
+ * @brief The HCI_LE_ISO_Read_Test_Counters command should only be used in the
+ *        ISO Test mode and only for testing purposes. The command is used to
+ *        read the test counters (see Core 5.2 [Vol 6] Part B, Section 7) in the
+ *        Controller which is configured in ISO Receive Test mode for a CIS or
+ *        BIS specified by the Connection_Handle. Reading the test counters does
+ *        not reset the test counters.
+ * @param Connection_Handle Connection handle of the CIS or BIS.
+ *        Values:
+ *        - 0x0000 ... 0x0EFF
+ * @param[out] Received_Packet_Count Number in the Received_Packet_Count.
+ * @param[out] Missed_Packet_Count Number in the Missed_Packet_Count.
+ * @param[out] Failed_Packet_Count Number in the Failed_Packet_Count.
+ * @retval Value indicating success or error code.
+ */
+tBleStatus hci_le_iso_read_test_counters(uint16_t Connection_Handle,
+                                         uint32_t *Received_Packet_Count,
+                                         uint32_t *Missed_Packet_Count,
+                                         uint32_t *Failed_Packet_Count);
+/**
+ * @brief The HCI_LE_ISO_Test_End command should only be used in the ISO Test
+ *        mode and only for testing purposes. The command is used to terminate
+ *        the ISO Transmit and/or Receive Test mode for a CIS or BIS specified
+ *        by the Connection_Handle parameter but does not terminate the CIS or
+ *        BIS. When the Host terminates the ISO Test mode for a CIS or BIS that
+ *        is set to ISO Transmit Test mode only, the test counters in the return
+ *        parameters shall be set to zero. When the Host terminates the ISO Test
+ *        mode for a CIS or BIS that is set to the ISO Receive Test mode, the
+ *        return parameters contain the values of the test counters as defined
+ *        in [Vol 6] Part B, Section 7.
+ * @param Connection_Handle Connection handle of the CIS or BIS.
+ *        Values:
+ *        - 0x0000 ... 0x0EFF
+ * @param[out] Received_Packet_Count Number in the Received_Packet_Count.
+ * @param[out] Missed_Packet_Count Number in the Missed_Packet_Count.
+ * @param[out] Failed_Packet_Count Number in the Failed_Packet_Count.
+ * @retval Value indicating success or error code.
+ */
+tBleStatus hci_le_iso_test_end(uint16_t Connection_Handle,
+                               uint32_t *Received_Packet_Count,
+                               uint32_t *Missed_Packet_Count,
+                               uint32_t *Failed_Packet_Count);
+/**
  * @brief This command is used to start a test where the DUT generates test
  *        reference packets at a fixed interval. The Controller shall transmit
  *        at the power level indicated by the Transmit_Power_Level parameter.
@@ -5252,12 +5348,12 @@ tBleStatus hci_le_transmitter_test_v3(uint8_t TX_Channel,
  *        be used by the transmitter. If the parameter is set to a value other
  *        than 0x7E or 0x7F, then the Controller shall make the requested change
  *        or shall make the nearest change that it is capable of doing.
- * @param TX_Channel N = (F - 2402) / 2. Frequency Range : 2402 MHz to 2480 MHz
+ * @param TX_Channel N = (F - 2402) / 2 Frequency Range: 2402 MHz to 2480 MHz
  *        Values:
  *        - 0x00 ... 0x27
  * @param Test_Data_Length Length in bytes of payload data in each packet.
- *        Supported ranges:       - (0x00,0x25) if data length extension is
- *        disabled.       - (0x00,0xFF) if data length extension is enabled.
+ *        Supported ranges: (0x00,0x25) if data length extension is disabled;
+ *        (0x00,0xFF) if data length extension is enabled.
  *        Values:
  *        - 0x00 ... 0xFF
  * @param Packet_Payload Content of the Payload of the test reference packets.
@@ -5292,9 +5388,9 @@ tBleStatus hci_le_transmitter_test_v3(uint8_t TX_Channel,
  *        - 0x00: Expect AoA Constant Tone Extension
  *        - 0x01: Expect AoD Constant Tone Extension with 1 microsecond slots
  *        - 0x02: Expect AoD Constant Tone Extension with 2 microseconds slots
- * @param Switching_Pattern_Length
+ * @param Switching_Pattern_Length The number of Antenna IDs in the pattern.
  *        Values:
- *        - 0x02 ... 0x4B: The number of Antenna IDs in the pattern.
+ *        - 0x02 ... 0x4B
  * @param Antenna_IDs List of Antenna IDs in the pattern
  * @param Transmit_Power_Level
  *        Values:
@@ -5328,7 +5424,7 @@ tBleStatus hci_le_transmitter_test_v4(uint8_t TX_Channel,
  */
 /**
  *@defgroup ACI_HAL_Commands ACI HAL Commands
- *@brief Commands for HAL and proprietary LL.
+ * Commands for HAL and proprietary LL.
  *@{
  */
 /**
@@ -5356,12 +5452,13 @@ tBleStatus aci_hal_get_fw_build_number(uint16_t *Build_Number);
  *        of the one stored in NVM. - 0x2F: Value is a bit field that indicates
  *        the advertising channel indices that shall be used when scanning. At
  *        least one channel bit shall be set. Bit 0: ch. 37; bit 1: ch. 38; bit
- *        2: ch 39. - 0xD0: Use debug key for Secure connection: 1 byte - 0xD1:
- *        Set the maximum allowed parameter values for Data Length Extension: 8
- *        bytes, 2 bytes for each of the following parameters:
- *        supportedMaxTxOctets, supportedMaxTxTime, supportedMaxRxOctets,
- *        supportedMaxRxTime, in little-endian order.         (default
- *        251,2120,251,2120).
+ *        2: ch 39. - 0x50: Minimum proprietary connection interval in 1.25 ms
+ *        units, from 4 to 5 (i.e. from 5 ms to 6.25 ms): 2 bytes. - 0xD0: Use
+ *        debug key for Secure connection: 1 byte - 0xD1: Set the maximum
+ *        allowed parameter values for Data Length Extension: 8 bytes, 2 bytes
+ *        for each of the following parameters:         supportedMaxTxOctets,
+ *        supportedMaxTxTime, supportedMaxRxOctets, supportedMaxRxTime, in
+ *        little-endian order.         (default 251,2120,251,2120).
  *        Values:
  *        - 0x00: CONFIG_DATA_PUBADDR_OFFSET
  *        - 0x08: CONFIG_DATA_ER_OFFSET
@@ -5369,6 +5466,7 @@ tBleStatus aci_hal_get_fw_build_number(uint16_t *Build_Number);
  *        - 0x2C: LL_WITHOUT_HOST
  *        - 0x2E: CONFIG_DATA_STATIC_RANDOM_ADDRESS
  *        - 0x2F: CONFIG_DATA_SCAN_CH_MAP
+ *        - 0x50: CONFIG_DATA_MIN_CONN_INTERVAL
  *        - 0xD0: CONFIG_DATA_DEBUG_KEY
  *        - 0xD1: CONFIG_DATA_DLE
  * @param Length Length of data to be written
@@ -5521,9 +5619,9 @@ tBleStatus aci_hal_get_link_status(uint8_t Bank_index,
                                    uint16_t Link_Connection_Handle[16 / 2]);
 /**
  * @brief This command set the bitmask associated to @ref
- *        aci_hal_end_of_radio_activity_event.  Only the radio activities
+ *        aci_hal_end_of_radio_activity_event_rp0.  Only the radio activities
  *        enabled in the mask will be reported to application by @ref
- *        aci_hal_end_of_radio_activity_event
+ *        aci_hal_end_of_radio_activity_event_rp0
  * @param Radio_Activity_Mask Bitmask of radio events
  *        Flags:
  *        - 0x0001: Idle
@@ -5621,7 +5719,7 @@ tBleStatus aci_hal_peripheral_latency_enable(uint16_t Connection_Handle,
  *        internal FIFO queues: isr1_fifo, isr2_fifo and user_fifo. These values
  *        can be used to chose the maximum correct size for the queues, which
  *        can be set through the BLE_STACK_Init() function. If one of these
- *        queues reaches the maximum size, an hci_hardware_error_event is
+ *        queues reaches the maximum size, an hci_hardware_error_event_rp0 is
  *        raised, with error code 0x03.
  * @param[out] ISR0_FIFO_Max_Level Maximum size reached by the FIFO used for
  *             critical controller events produced by the ISR (e.g. rx data
@@ -5671,7 +5769,7 @@ tBleStatus ll_set_legacy_scan_reponse_data_ptr(uint8_t Data_Length,
  * @param Advertising_Data Pointer to the buffer containing properly formatted
  *        advertising data (see Core v5.2 Vol 3, part C, chapter 11). Its
  *        content must not change, until an
- *        aci_hal_adv_scan_resp_data_update_event is received, which informs the
+ *        aci_hal_adv_scan_resp_data_update_event_rp0 is received, which informs the
  *        application that the buffer is no more used by the Bluetooth stack.
  * @retval Value indicating success or error code.
  */
@@ -5691,7 +5789,7 @@ tBleStatus ll_set_advertising_data_ptr(uint16_t Advertising_Handle,
  * @param Scan_Response_Data Pointer to the buffer containing properly formatted
  *        scan response data (see Core v5.1 Vol 3, part C, chapter 11). Its
  *        content must not change, until an
- *        aci_hal_adv_scan_resp_data_update_event is received, which informs the
+ *        aci_hal_adv_scan_resp_data_update_event_rp0 is received, which informs the
  *        application that the buffer is no more used by the Bluetooth stack.
  * @retval Value indicating success or error code.
  */
@@ -5736,7 +5834,7 @@ tBleStatus ll_get_advertising_info(uint16_t Advertising_Handle,
  * @param Advertising_Data Pointer to the buffer containing properly formatted
  *        periodic advertising data (see Core v5.2 Vol 3, part C, chapter 11).
  *        Its content must not change, until an
- *        aci_hal_adv_scan_resp_data_update_event is received, which informs the
+ *        aci_hal_adv_scan_resp_data_update_event_rp0 is received, which informs the
  *        application that the buffer is no more used by the Bluetooth stack.
  * @retval Value indicating success or error code.
  */
@@ -5838,7 +5936,7 @@ tBleStatus ll_set_periodic_advertising_response_data_ptr(uint16_t Sync_Handle,
  */
 /**
  *@defgroup ACI_GAP_Commands ACI GAP Commands
- *@brief Commands for GAP layer.
+ * Commands for GAP layer.
  *@{
  */
 /**
@@ -5848,7 +5946,7 @@ tBleStatus ll_set_periodic_advertising_response_data_ptr(uint16_t Sync_Handle,
  *        when the command is executed for the first time (unless the section is
  *        erased). Do not power off the device while this function is writing
  *        into Flash memory.
- * @param Privacy_Type Specify if privacy is enabled or not and which one .
+ * @param Privacy_Type Specify if privacy is enabled or not and which one.
  *        Values:
  *        - 0x00: Privacy disabled
  *        - 0x01: Privacy host enabled
@@ -5868,11 +5966,11 @@ tBleStatus aci_gap_init(uint8_t Privacy_Type,
  *        during a pairing procedure.
  * @param IO_Capability IO capability of the device.
  *        Values:
- *        - 0x00: IO_CAP_DISPLAY_ONLY
- *        - 0x01: IO_CAP_DISPLAY_YES_NO
- *        - 0x02: IO_CAP_KEYBOARD_ONLY
- *        - 0x03: IO_CAP_NO_INPUT_NO_OUTPUT
- *        - 0x04: IO_CAP_KEYBOARD_DISPLAY
+ *        - 0x00: GAP_IO_CAP_DISPLAY_ONLY
+ *        - 0x01: GAP_IO_CAP_DISPLAY_YES_NO
+ *        - 0x02: GAP_IO_CAP_KEYBOARD_ONLY
+ *        - 0x03: GAP_IO_CAP_NO_INPUT_NO_OUTPUT
+ *        - 0x04: GAP_IO_CAP_KEYBOARD_DISPLAY
  * @retval Value indicating success or error code.
  */
 tBleStatus aci_gap_set_io_capability(uint8_t IO_Capability);
@@ -5890,10 +5988,10 @@ tBleStatus aci_gap_set_io_capability(uint8_t IO_Capability);
  *        Library.  If set to 1 (pairing response required for bonded devices
  *        only), the pairing is automatically accepted (no user interaction)
  *        except when the request comes from an already bonded device; in this
- *        case aci_gap_pairing_event is notified and the application has to give
+ *        case aci_gap_pairing_event_rp0 is notified and the application has to give
  *        a confirmation through aci_gap_pairing_resp to accept the request to
  *        rebond. If Pairing_Response is set to 2 (explicit pairing response) a
- *        pairing confirmation is always required since aci_gap_pairing_event is
+ *        pairing confirmation is always required since aci_gap_pairing_event_rp0 is
  *        always raised when a Pairing Request from a Central or a Peripheral
  *        Security Request form a Peripheral is received.   If the command is
  *        given during pairing, the command returns BLE_STATUS_NOT_ALLOWED.  The
@@ -5917,13 +6015,13 @@ tBleStatus aci_gap_set_io_capability(uint8_t IO_Capability);
  *        supported but optional. - 0x02: Secure Connections Pairing supported
  *        and mandatory (SC Only Mode). This is the recommended value.
  *        Values:
- *        - 0x00: SC_IS_NOT_SUPPORTED
- *        - 0x01: SC_IS_SUPPORTED
- *        - 0x02: SC_IS_MANDATORY
+ *        - 0x00: GAP_SC_NOT_SUPPORTED
+ *        - 0x01: GAP_SC_OPTIONAL
+ *        - 0x02: GAP_SC_MANDATORY
  * @param KeyPress_Notification_Support Keypress notification support
  *        Values:
- *        - 0x00: KEYPRESS_IS_NOT_SUPPORTED
- *        - 0x01: KEYPRESS_IS_SUPPORTED
+ *        - 0x00: GAP_KEYPRESS_NOT_SUPPORTED
+ *        - 0x01: GAP_KEYPRESS_SUPPORTED
  * @param Min_Encryption_Key_Size Minimum encryption key size to be used during
  *        pairing
  *        Values:
@@ -5949,7 +6047,7 @@ tBleStatus aci_gap_set_security_requirements(uint8_t Bonding_Mode,
                                              uint8_t Pairing_Response);
 /**
  * @brief This command should be send by the host in response to @ref
- *        aci_gap_passkey_req_event event. The command parameter contains the
+ *        aci_gap_passkey_req_event_rp0 event. The command parameter contains the
  *        pass key which will be used during the pairing process.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
@@ -5973,7 +6071,13 @@ tBleStatus aci_gap_passkey_resp(uint16_t Connection_Handle,
  *        encryption), 2 for unauthenticated pairing with encryption, 3 for
  *        authenticated pairing with encryption, 4 for authenticated LE Secure
  *        Connections pairing with encryption using a 128-bit strength
- *        encryption key.
+ *        encryption key. The security level is achieved in a best-effort way.
+ *        The pairing may be completed with an higher security level if it is
+ *        requested by the peer. The pairing may also be completed with a lower
+ *        security level than the one specified if it is not allowed by the
+ *        peer, because of its security settings. Application can use the
+ *        aci_gap_get_security_level command after the pairing complete event to
+ *        determine the reached security level.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
@@ -5983,22 +6087,27 @@ tBleStatus aci_gap_passkey_resp(uint16_t Connection_Handle,
  *        - 0x02: GAP_SECURITY_LEVEL_2
  *        - 0x03: GAP_SECURITY_LEVEL_3
  *        - 0x04: GAP_SECURITY_LEVEL_4
- * @param Force_Pairing
+ * @param Force_Pairing Valid only for Central role. Ignored if role is
+ *        Peripheral.  The bit b0 indicates whether pairing request has to be
+ *        sent even if the peer device is bonded.   The bit b1 indicates whether
+ *        the link has to be re-encrypted after the key exchange.
+ *        Flags:
+ *        - 0x01: FORCE_PAIRING
+ *        - 0x02: ENCRYPT_AFTER_KEY_EXCHANGE
  * @retval Value indicating success or error code.
  */
 tBleStatus aci_gap_set_security(uint16_t Connection_Handle,
                                 uint8_t Security_Level,
                                 uint8_t Force_Pairing);
 /**
- * @brief This command can be used to get the current security settings of the
- *        device.
+ * @brief This command can be used to get the current security level of a
+ *        connection.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
- * @param[out] Security_Mode Security mode.
+ * @param[out] Security_Mode Security mode (deprecated, always 1).
  *             Values:
  *             - 0x01: Security Mode 1
- *             - 0x02: Security Mode 2
  * @param[out] Security_Level Security Level.
  *             Values:
  *             - 0x01: Security Level 1
@@ -6011,7 +6120,8 @@ tBleStatus aci_gap_get_security_level(uint16_t Connection_Handle,
                                       uint8_t *Security_Mode,
                                       uint8_t *Security_Level);
 /**
- * @brief
+ * @brief The command safely masks or unmasks HCI LE events. Events unmasked by
+ *        Host cannot be masked with this command.
  * @param LE_Event_Mask LE event mask. Default: 0x000000000000001F.
  *        Flags:
  *        - 0x0000000000000000: No LE events specified
@@ -6061,11 +6171,11 @@ tBleStatus aci_gap_get_security_level(uint16_t Connection_Handle,
 tBleStatus aci_gap_set_le_event_mask(uint8_t LE_Event_Mask[8]);
 /**
  * @brief Command the controller to terminate the connection. A @ref
- *        hci_disconnection_complete_event will be generated when the link is
+ *        hci_disconnection_complete_event_rp0 will be generated when the link is
  *        disconnected. After this event is received, the Bluetooth stack may
  *        request to save GATT database information in non-volatile memory. So
  *        it is important not to reset or power off the system immediately after
- *        @ref hci_disconnection_complete_event is received. This operation is
+ *        @ref hci_disconnection_complete_event_rp0 is received. This operation is
  *        normally completed within less than few milliseconds.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
@@ -6090,12 +6200,13 @@ tBleStatus aci_gap_terminate(uint16_t Connection_Handle,
  *        scanning), since it will trigger an erase of a Flash sector. After
  *        this command, all devices previously recorded in the bonding table and
  *        connected when command has been submitted will remain connected,
- *        preserving authentication and encryption of the link.
+ *        preserving authentication and encryption of the link. Note also that
+ *        devices are not removed from filter accept and resolving lists.
  * @retval Value indicating success or error code.
  */
 tBleStatus aci_gap_clear_security_db(void);
 /**
- * @brief This command shall be given in response to an aci_gap_paring_event, to
+ * @brief This command shall be given in response to an aci_gap_paring_event_rp0, to
  *        allow or reject either the pairing request from the Central or the
  *        security request from the Peripheral.
  * @param Connection_Handle Connection handle that identifies the connection.
@@ -6132,7 +6243,7 @@ tBleStatus aci_gap_create_connection(uint8_t Initiating_PHY,
                                      uint8_t Peer_Address[6]);
 /**
  * @brief Terminate the specified GAP procedure. An @ref
- *        aci_gap_proc_complete_event event is generated when the procedure has
+ *        aci_gap_proc_complete_event_rp0 event is generated when the procedure has
  *        been completed, with the procedure code set to the corresponding
  *        procedure.
  * @param Procedure_Code Code identifying the procedure.
@@ -6151,7 +6262,7 @@ tBleStatus aci_gap_terminate_proc(uint8_t Procedure_Code);
 /**
  * @brief Start the connection update procedure (only when role is Central). A
  *        @ref hci_le_connection_update is called. On completion of the
- *        procedure, an @ref hci_le_connection_update_complete_event event is
+ *        procedure, an @ref hci_le_connection_update_complete_event_rp0 event is
  *        returned to the upper layer.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
@@ -6323,13 +6434,13 @@ tBleStatus aci_gap_get_oob_data(uint8_t OOB_Data_Type,
  *        Values:
  *        - 0x00: Local device
  *        - 0x01: Remote device
- * @param Address_Type Identity address type of the remote device. Ignored if
- *        Device_Type is 0.
+ * @param Address_Type Address type of the remote device. Ignored if Device_Type
+ *        is 0.
  *        Values:
- *        - 0x00: Public Identity Address
- *        - 0x01: Random (static) Identity Address
- * @param Address Public or Random (static) address of the peer device. Ignored
- *        if Device_Type is 0.
+ *        - 0x00: Public Address
+ *        - 0x01: Random Address
+ * @param Address Public or Random address of the peer device. Ignored if
+ *        Device_Type is 0.
  * @param OOB_Data_Type OOB Data type. - 0x00: Legacy Pairing (LP) v.4.1 TK
  *        (Temporary Key) - 0x01: Secure Connections (SC) v.4.2 Random value r
  *        used for generation of Confirm value - 0x02: Secure Connections (SC)
@@ -6443,7 +6554,7 @@ tBleStatus aci_gap_remove_bonded_device(uint8_t Peer_Identity_Address_Type,
  *        (Units: dBm). This parameter is ignored if extended advertising is not
  *        enabled.
  *        Values:
- *        - -127 ... 126
+ *        - -127 ... 20
  *        - 127: No preference
  * @param Primary_Advertising_PHY The Primary_Advertising_PHY parameter
  *        indicates the PHY on which the advertising packets are transmitted on
@@ -6740,19 +6851,73 @@ tBleStatus aci_gap_remove_advertising_set(uint8_t Advertising_Handle);
  */
 tBleStatus aci_gap_clear_advertising_sets(void);
 /**
- * @brief The aci_gap_clear_advertising_sets
- * @param Advertising_Handle
- * @param Subevent
- * @param Initiator_Filter_Policy
- * @param Own_Address_Type
- * @param Peer_Address_Type
- * @param Peer_Address
- * @param Connection_Interval_Min
- * @param Connection_Interval_Max
- * @param Max_Latency
- * @param Supervision_Timeout
- * @param Min_CE_Length
- * @param Max_CE_Length
+ * @brief This command is used to create a connection between a periodic
+ *        advertiser and a synchronized device. See LE Extended Create
+ *        Connection [v2] command.
+ * @param Advertising_Handle Advertising_Handle identifying the periodic
+ *        advertising train.
+ *        Values:
+ *        - 0x00 ... 0xEF
+ *        - 0xFF: Not specified
+ * @param Subevent Subevent where the connection request is to be sent.
+ *        Values:
+ *        - 0x00 ... 0x7F
+ *        - 0xFF: Not specified
+ * @param Initiator_Filter_Policy The Initiator_Filter_Policy parameter is used
+ *        to determine whether the Filter Accept List is used. If the Filter
+ *        Accept List is not used, the Peer_Address_Type and the Peer_Address
+ *        parameters specify the address type and address of the device to
+ *        connect to.  0x00 - Filter Accept List is not used to determine which
+ *        device to connect to. Peer_Address_Type and Peer_Address shall be
+ *        used. 0x01 - Filter Accept List is used to determine which device to
+ *        connect to. Peer_Address_Type and Peer_Address shall be ignored.
+ *        Values:
+ *        - 0x00: FILTER_ACCEPT_LIST_NOT_USED
+ *        - 0x01: FILTER_ACCEPT_LIST_USED
+ * @param Own_Address_Type The Own_Address_Type parameter indicates the type of
+ *        address being used in the connection request packets.
+ *        Values:
+ *        - 0x00: Public Device Address
+ *        - 0x01: Random Device Address
+ *        - 0x02: Controller generates the Resolvable Private Address based on the local
+IRK from the resolving list. If the resolving list contains no matching
+entry, then use the public address.
+ *        - 0x03: Controller generates the Resolvable Private Address based on the local
+IRK from the resolving list. If the resolving list contains no matching
+entry, then use the random address from the most recent successful
+LE_Set_Random_Address Command.
+ * @param Peer_Address_Type The Peer_Address_Type parameter indicates the type
+ *        of address used in the connectable advertisement sent by the peer.
+ *        0x00: Public Device Address or Public Identity Address 0x01: Random
+ *        Device Address or Random (static) Identity Address
+ *        Values:
+ *        - 0x00: Public Address
+ *        - 0x01: Random Address
+ * @param Peer_Address Public Device Address, Random Device Address, Public
+ *        Identity Address, or Random (static) Identity Address of the device to
+ *        be connected.
+ * @param Connection_Interval_Min Minimum value for the connection interval.
+ *        This shall be less than or equal to Connection_Interval_Max. Time = N
+ *        x 1.25 ms.
+ *        Values:
+ *        - 0x0006 ... 0x0C80
+ * @param Connection_Interval_Max Maximum value for the connection interval.
+ *        This shall be greater than or equal to Connection_Interval_Min.  Time
+ *        = N x 1.25 ms
+ *        Values:
+ *        - 0x0006 ... 0x0C80
+ * @param Max_Latency Maximum Peripheral latency for the connection in number of
+ *        connection events.
+ *        Values:
+ *        - 0x0000 ... 0x01F3
+ * @param Supervision_Timeout Supervision timeout for the LE Link.  Time = N x
+ *        10 ms
+ *        Values:
+ *        - 0x000A ... 0x0C80
+ * @param Min_CE_Length The minimum length of connection event recommended for
+ *        this LE connection.
+ * @param Max_CE_Length The maximum length of connection event recommended for
+ *        this LE connection.
  * @retval Value indicating success or error code.
  */
 tBleStatus aci_gap_create_periodic_advertising_connection(uint8_t Advertising_Handle,
@@ -6803,7 +6968,7 @@ tBleStatus aci_gap_create_periodic_advertising_connection(uint8_t Advertising_Ha
  * @param Advertising_Data Pointer to the buffer containing properly formatted
  *        advertising data (see Core v5.1 Vol 3, part C, chapter 11). Its
  *        content must not change, until an
- *        aci_hal_adv_scan_resp_data_update_event is received, which informs the
+ *        aci_hal_adv_scan_resp_data_update_event_rp0 is received, which informs the
  *        application that the buffer is no more used by the Bluetooth stack.
  * @retval Value indicating success or error code.
  */
@@ -6824,7 +6989,7 @@ tBleStatus aci_gap_set_advertising_data(uint8_t Advertising_Handle,
  * @param Scan_Response_Data Pointer to the buffer containing properly formatted
  *        scan response data (see Core v5.1 Vol 3, part C, chapter 11). Its
  *        content must not change, until an
- *        aci_hal_adv_scan_resp_data_update_event is received, which informs the
+ *        aci_hal_adv_scan_resp_data_update_event_rp0 is received, which informs the
  *        application that the buffer is no more used by the Bluetooth stack.
  * @retval Value indicating success or error code.
  */
@@ -6832,12 +6997,19 @@ tBleStatus aci_gap_set_scan_response_data(uint8_t Advertising_Handle,
                                           uint16_t Scan_Response_Data_Length,
                                           uint8_t Scan_Response_Data[]);
 /**
- * @brief
- * @param Session_Key
- * @param IV
- * @param Data_Length
- * @param Data
- * @param[out] Encrypted_Data
+ * @brief This command is used by the application to encrypt data used in
+ *        advertising packets. The Encrypted_Data buffer will contain the data
+ *        formatted as described in Supplement to the Bluetooth Core
+ *        Specification, part A, section 1.23 (Encrypted Data), including
+ *        Randomizer (5 bytes) and MIC (4 bytes). So, the size of the output
+ *        buffer must be 9 bytes larger than the length of input data.
+ * @param Session_Key The shared session key.
+ * @param IV The initialization vector.
+ * @param Data_Length Length of data.
+ * @param Data Plain data to be encrypted.
+ * @param[out] Encrypted_Data Pointer to the buffer that will contain encrypted
+ *             data. Size of the buffer must be at least equal to Data_Length +
+ *             9.
  * @retval Value indicating success or error code.
  */
 tBleStatus aci_gap_encrypt_adv_data(uint8_t Session_Key[16],
@@ -6846,12 +7018,19 @@ tBleStatus aci_gap_encrypt_adv_data(uint8_t Session_Key[16],
                                     uint32_t * Data,
                                     uint8_t *Encrypted_Data);
 /**
- * @brief
- * @param Session_Key
- * @param IV
- * @param Encrypted_Data_Length
- * @param Encrypted_Data
- * @param[out] Decrypted_Data
+ * @brief Decrypt encrypted advertsing data. The input data must be formatted as
+ *        described in Supplement to the Bluetooth Core Specification, part A,
+ *        section 1.23 (Encrypted Data), so it must include Randomizer (5 bytes)
+ *        and MIC (4 bytes). The decrypted data, generated inside buffer pointed
+ *        by Decrypted_Data, only contains payload data, i.e. without Randomizer
+ *        and MIC.
+ * @param Session_Key The shared session key.
+ * @param IV The initialization vector.
+ * @param Encrypted_Data_Length Length of encrypted data.
+ * @param Encrypted_Data Encrypted data, including Randomizer and MIC.
+ * @param[out] Decrypted_Data Pointer to the buffer that will contain decrypted
+ *             data. Size of this buffer must be at least equal to
+ *             Encrypted_Data_Length - 9.
  * @retval Value indicating success or error code.
  */
 tBleStatus aci_gap_decrypt_adv_data(uint8_t Session_Key[16],
@@ -6875,14 +7054,14 @@ tBleStatus aci_gap_decrypt_adv_data(uint8_t Session_Key[16],
  */
 /**
  *@defgroup ACI_GATT_Commands ACI GATT Commands
- *@brief Commands for GATT layer.
+ * Commands for GATT layer.
  *@{
  */
 /**
  * @brief Masks events from the GATT. The default configuration is all the
  *        events unmasked (enabled).
  * @param GATT_Evt_Mask GATT/ATT event mask.
- *        Values:
+ *        Flags:
  *        - 0x00000001: ACI_GATT_ATTRIBUTE_MODIFIED_EVENT
  *        - 0x00000002: ACI_GATT_PROC_TIMEOUT_EVENT
  *        - 0x00000004: ACI_ATT_EXCHANGE_MTU_RESP_EVENT
@@ -6906,8 +7085,8 @@ tBleStatus aci_gap_decrypt_adv_data(uint8_t Session_Key[16],
 tBleStatus aci_gatt_set_event_mask(uint32_t GATT_Evt_Mask);
 /**
  * @brief Performs an ATT MTU exchange procedure. When the ATT MTU exchange
- *        procedure is completed, a @ref aci_att_exchange_mtu_resp_event event
- *        is generated. A @ref aci_gatt_clt_proc_complete_event event is also
+ *        procedure is completed, a @ref aci_att_exchange_mtu_resp_event_rp0 event
+ *        is generated. A @ref aci_gatt_clt_proc_complete_event_rp0 event is also
  *        generated to indicate the end of the procedure.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
@@ -6919,8 +7098,8 @@ tBleStatus aci_gatt_clt_exchange_config(uint16_t Connection_Handle);
  * @brief Sends a Prepare Write Request. The Prepare Write Request is used to
  *        request the server to prepare to write the value of an attribute.  The
  *        responses of the procedure are given through the @ref
- *        aci_att_clt_prepare_write_resp_event event.  The end of the procedure
- *        is indicated by a @ref aci_gatt_clt_proc_complete_event.
+ *        aci_att_clt_prepare_write_resp_event_rp0 event.  The end of the procedure
+ *        is indicated by a @ref aci_gatt_clt_proc_complete_event_rp0.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
@@ -6948,8 +7127,8 @@ tBleStatus aci_gatt_clt_prepare_write_req(uint16_t Connection_Handle,
  *        request the server to write or cancel the write of all the prepared
  *        values currently held in the prepare queue from this client.  The
  *        result of the procedure is given through the @ref
- *        aci_att_clt_exec_write_resp_event event.  The end of the procedure is
- *        indicated by a @ref aci_gatt_clt_proc_complete_event event.
+ *        aci_att_clt_exec_write_resp_event_rp0 event.  The end of the procedure is
+ *        indicated by a @ref aci_gatt_clt_proc_complete_event_rp0 event.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
@@ -6967,7 +7146,7 @@ tBleStatus aci_gatt_clt_execute_write_req(uint16_t Connection_Handle,
 /**
  * @brief Starts the GATT client procedure to discover all primary services on
  *        the server. The responses of the procedure are given through the @ref
- *        aci_att_clt_read_by_group_type_resp_event event.
+ *        aci_att_clt_read_by_group_type_resp_event_rp0 event.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
@@ -6980,8 +7159,8 @@ tBleStatus aci_gatt_clt_disc_all_primary_services(uint16_t Connection_Handle,
 /**
  * @brief Starts the procedure to discover the primary services of the specified
  *        UUID on the server. The responses of the procedure are given through
- *        the @ref aci_att_clt_find_by_type_value_resp_event event. The end of
- *        the procedure is indicated by a @ref aci_gatt_clt_proc_complete_event
+ *        the @ref aci_att_clt_find_by_type_value_resp_event_rp0 event. The end of
+ *        the procedure is indicated by a @ref aci_gatt_clt_proc_complete_event_rp0
  *        event.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
@@ -7002,8 +7181,8 @@ tBleStatus aci_gatt_clt_disc_primary_service_by_uuid(uint16_t Connection_Handle,
 /**
  * @brief Starts the procedure to find all included services. The responses of
  *        the procedure are given through the @ref
- *        aci_att_clt_read_by_type_resp_event event. The end of the procedure is
- *        indicated by a @ref aci_gatt_clt_proc_complete_event event.
+ *        aci_att_clt_read_by_type_resp_event_rp0 event. The end of the procedure is
+ *        indicated by a @ref aci_gatt_clt_proc_complete_event_rp0 event.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
@@ -7024,9 +7203,9 @@ tBleStatus aci_gatt_clt_find_included_services(uint16_t Connection_Handle,
 /**
  * @brief Starts the procedure to discover all the characteristics of a given
  *        service. When the procedure is completed, a @ref
- *        aci_gatt_clt_proc_complete_event event is generated. Before procedure
+ *        aci_gatt_clt_proc_complete_event_rp0 event is generated. Before procedure
  *        completion the response packets are given through @ref
- *        aci_att_clt_read_by_type_resp_event event.
+ *        aci_att_clt_read_by_type_resp_event_rp0 event.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
@@ -7047,9 +7226,9 @@ tBleStatus aci_gatt_clt_disc_all_char_of_service(uint16_t Connection_Handle,
 /**
  * @brief Starts the procedure to discover all the characteristics specified by
  *        a UUID. When the procedure is completed, a @ref
- *        aci_gatt_clt_proc_complete_event event is generated. Before procedure
+ *        aci_gatt_clt_proc_complete_event_rp0 event is generated. Before procedure
  *        completion the response packets are given through @ref
- *        aci_gatt_clt_disc_read_char_by_uuid_resp_event event.
+ *        aci_gatt_clt_disc_read_char_by_uuid_resp_event_rp0 event.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
@@ -7077,9 +7256,9 @@ tBleStatus aci_gatt_clt_disc_char_by_uuid(uint16_t Connection_Handle,
 /**
  * @brief Starts the procedure to discover all characteristic descriptors on the
  *        server. When the procedure is completed, a @ref
- *        aci_gatt_clt_proc_complete_event event is generated. Before procedure
+ *        aci_gatt_clt_proc_complete_event_rp0 event is generated. Before procedure
  *        completion the response packets are given through @ref
- *        aci_att_clt_find_info_resp_event event.
+ *        aci_att_clt_find_info_resp_event_rp0 event.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
@@ -7099,9 +7278,9 @@ tBleStatus aci_gatt_clt_disc_all_char_desc(uint16_t Connection_Handle,
                                            uint16_t End_Handle);
 /**
  * @brief Starts the procedure to read an attribute value. When the procedure is
- *        completed, a @ref aci_gatt_clt_proc_complete_event event is generated.
+ *        completed, a @ref aci_gatt_clt_proc_complete_event_rp0 event is generated.
  *        Before procedure completion the response packet is given through @ref
- *        aci_att_clt_read_resp_event event.
+ *        aci_att_clt_read_resp_event_rp0 event.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
@@ -7118,9 +7297,9 @@ tBleStatus aci_gatt_clt_read(uint16_t Connection_Handle,
 /**
  * @brief Starts the procedure to read all the characteristics specified by the
  *        UUID. When the procedure is completed, a @ref
- *        aci_gatt_clt_proc_complete_event event is generated. Before procedure
+ *        aci_gatt_clt_proc_complete_event_rp0 event is generated. Before procedure
  *        completion the response packets are given through @ref
- *        aci_gatt_clt_disc_read_char_by_uuid_resp_event event.
+ *        aci_gatt_clt_disc_read_char_by_uuid_resp_event_rp0 event.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
@@ -7147,9 +7326,9 @@ tBleStatus aci_gatt_clt_read_using_char_uuid(uint16_t Connection_Handle,
                                              UUID_t *UUID);
 /**
  * @brief Starts the procedure to read a long attribute value. the procedure is
- *        completed, a @ref aci_gatt_clt_proc_complete_event event is generated.
+ *        completed, a @ref aci_gatt_clt_proc_complete_event_rp0 event is generated.
  *        Before procedure completion the response packets are given through
- *        @ref aci_att_clt_read_blob_resp_event event.
+ *        @ref aci_att_clt_read_blob_resp_event_rp0 event.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
@@ -7173,9 +7352,9 @@ tBleStatus aci_gatt_clt_read_long(uint16_t Connection_Handle,
  *        Values from a server when the client knows the Characteristic Value
  *        Handles. Only values that have a known fixed size can be read, with
  *        the exception of the last value that can have a variable length. When
- *        the procedure is completed, a @ref aci_gatt_clt_proc_complete_event
+ *        the procedure is completed, a @ref aci_gatt_clt_proc_complete_event_rp0
  *        event is generated. Before procedure completion the response packets
- *        are given through @ref aci_att_clt_read_multiple_resp_event event. The
+ *        are given through @ref aci_att_clt_read_multiple_resp_event_rp0 event. The
  *        response only contains a set of Characteristic Values that is less
  *        than or equal to (ATT_MTU - 1) octets in length. If the Set Of Values
  *        is greater than (ATT_MTU - 1) octets in length, only the first
@@ -7244,7 +7423,7 @@ tBleStatus aci_gatt_clt_signed_write_without_resp(uint16_t Connection_Handle,
 /**
  * @brief Allow application to confirm indication. This command has to be sent
  *        when the application receives the event @ref
- *        aci_gatt_clt_indication_event.
+ *        aci_gatt_clt_indication_event_rp0.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
@@ -7324,9 +7503,9 @@ tBleStatus aci_gatt_srv_multi_notify(uint16_t Connection_Handle,
  *        procedure is useful when the attributes to read have a variable or
  *        unknown value length (otherwise aci_gatt_clt_read_multiple_char_value
  *        may be used). When the procedure is completed, a @ref
- *        aci_gatt_clt_proc_complete_event event is generated. Before procedure
+ *        aci_gatt_clt_proc_complete_event_rp0 event is generated. Before procedure
  *        completion the response packets are given through @ref
- *        aci_att_clt_read_multiple_var_len_resp_event event.
+ *        aci_att_clt_read_multiple_var_len_resp_event_rp0 event.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
@@ -7460,9 +7639,9 @@ tBleStatus aci_gatt_srv_read_handle_value(uint16_t Attr_Handle,
                                           uint16_t *Length,
                                           uint8_t * *Value);
 /**
- * @brief Command to be given in response to aci_gatt_srv_read_event,
- *        aci_gatt_srv_write_event, aci_att_srv_prepare_write_req_event or
- *        aci_att_srv_exec_write_req_event. It ends the ATT transaction
+ * @brief Command to be given in response to aci_gatt_srv_read_event_rp0,
+ *        aci_gatt_srv_write_event_rp0, aci_att_srv_prepare_write_req_event_rp0 or
+ *        aci_att_srv_exec_write_req_event_rp0. It ends the ATT transaction
  *        initiated by the remote client.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
@@ -7492,7 +7671,7 @@ tBleStatus aci_gatt_srv_read_handle_value(uint16_t Attr_Handle,
  *        - 0x11: Insufficient resources
  * @param Val_Length Length of the Val field.
  * @param Val Pointer to the value that must be returned in the response, in
- *        case this is a reply to an aci_gatt_srv_read_event(). In other cases
+ *        case this is a reply to an aci_gatt_srv_read_event_rp0. In other cases
  *        it is ignored.
  * @retval Value indicating success or error code.
  */
@@ -7505,9 +7684,9 @@ tBleStatus aci_gatt_srv_resp(uint16_t Connection_Handle,
 /**
  * @brief Starts the procedure to write an attribute (characteristic value or
  *        descriptor). When the procedure is completed, a @ref
- *        aci_gatt_clt_proc_complete_event event is generated.  Note: the buffer
+ *        aci_gatt_clt_proc_complete_event_rp0 event is generated.  Note: the buffer
  *        containing the value to be written must be kept valid until the @ref
- *        aci_gatt_clt_proc_complete_event is received
+ *        aci_gatt_clt_proc_complete_event_rp0 is received
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
@@ -7530,12 +7709,12 @@ tBleStatus aci_gatt_clt_write(uint16_t Connection_Handle,
  *        the Client knows the Attribute Handle but the length of the Value is
  *        longer than what can be sent in a single Write Request Attribute
  *        Protocol message. During the procedure,
- *        aci_att_clt_prepare_write_resp_event and
- *        aci_att_clt_exec_write_resp_event are raised.  Note: The memory
+ *        aci_att_clt_prepare_write_resp_event_rp0 and
+ *        aci_att_clt_exec_write_resp_event_rp0 are raised.  Note: The memory
  *        pointed by Write_Ops_p parameter and the buffer containing the value
  *        to be written must be kept valid while the procedure is running. They
  *        can be released (or their content can be changed) when the
- *        aci_gatt_clt_proc_complete_event is emitted indicating that the
+ *        aci_gatt_clt_proc_complete_event_rp0 is emitted indicating that the
  *        procedure is completed, or an error was received.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
@@ -7551,13 +7730,13 @@ tBleStatus aci_gatt_clt_write_long(uint16_t Connection_Handle,
 /**
  * @brief Starts the procedure to write a characteristic reliably (a check is
  *        made on the written values). When the procedure is completed, a  @ref
- *        aci_gatt_clt_proc_complete_event event is generated. During the
- *        procedure, @ref aci_att_clt_prepare_write_resp_event and @ref
- *        aci_att_clt_exec_write_resp_event events are raised.  Note: The memory
+ *        aci_gatt_clt_proc_complete_event_rp0 event is generated. During the
+ *        procedure, @ref aci_att_clt_prepare_write_resp_event_rp0 and @ref
+ *        aci_att_clt_exec_write_resp_event_rp0 events are raised.  Note: The memory
  *        pointed by Write_Ops_p parameter and the buffer containing the value
  *        to be written must be kept valid while the procedure is running. They
  *        can be released (or their content can be changed) when the
- *        aci_gatt_clt_proc_complete_event is emitted indicating that the
+ *        aci_gatt_clt_proc_complete_event_rp0 is emitted indicating that the
  *        procedure is completed, or an error was received.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
@@ -7594,6 +7773,23 @@ tBleStatus aci_gatt_srv_read_multiple_instance_handle_value(uint16_t Connection_
                                                             uint16_t *Value_Length,
                                                             uint8_t * *Value);
 /**
+ * @brief Set minimum security level to accept server-initiated packets
+ *        (Notification, Indication, Multiple Notification). A default level can
+ *        be specified using 0xFFFF value for both Conn_Handle and
+ *        Char_Value_Handle values.  If a Notification is received when the
+ *        requested minimum security level is not reached then it will be
+ *        discarded.  If a Multiple Notification is received and at least one of
+ *        its attributes doesn't reach requested minimum security level then the
+ *        Multiple Notification is discarded. If an Indication is received when
+ *        the requested minimum security level is not reached then a
+ *        Confirmation is sent and the Indication is discarded.
+ * @param sec_level_p Pointer to the structure containing the parameters for the
+ *        command: connection handle, attribute handle and minimum security
+ *        level.
+ * @retval Value indicating success or error code.
+ */
+tBleStatus aci_gatt_clt_add_subscription_security_level(ble_gatt_clt_sec_level_st * sec_level_p);
+/**
  * @}
  */
 
@@ -7609,12 +7805,12 @@ tBleStatus aci_gatt_srv_read_multiple_instance_handle_value(uint16_t Connection_
  */
 /**
  *@defgroup ACI_L2CAP_Commands ACI L2CAP Commands
- *@brief Commands for L2CAP layer.
+ * Commands for L2CAP layer.
  *@{
  */
 /**
  * @brief Send an L2CAP connection parameter update request from the peripheral
- *        to the central. An @ref aci_l2cap_connection_update_resp_event event
+ *        to the central. An @ref aci_l2cap_connection_update_resp_event_rp0 event
  *        will be raised when the central will respond to the  request (accepts
  *        or rejects).
  * @param Connection_Handle Connection handle that identifies the connection.
@@ -7647,7 +7843,7 @@ tBleStatus aci_l2cap_connection_parameter_update_req(uint16_t Connection_Handle,
                                                      uint16_t Timeout_Multiplier);
 /**
  * @brief Accept or reject a connection update. This command should be sent in
- *        response to a @ref aci_l2cap_connection_update_req_event event from
+ *        response to a @ref aci_l2cap_connection_update_req_event_rp0 event from
  *        the controller. The accept parameter has to be set if the connection
  *        parameters given in the event are acceptable.
  * @param Connection_Handle Connection handle that identifies the connection.
@@ -7675,8 +7871,8 @@ tBleStatus aci_l2cap_connection_parameter_update_req(uint16_t Connection_Handle,
  *        this LE connection. Time = N * 0.625 msec.
  * @param Max_CE_Length The maximum length of connection event recommended for
  *        this LE connection. Time = N * 0.625 msec.
- * @param Identifier Identifier received in ACI_L2CAP_Connection_Update_Req
- *        event.
+ * @param Identifier Identifier received in @ref
+ *        aci_l2cap_connection_update_req_event_rp0.
  * @param Accept Specify if connection update parameters are acceptable or not.
  *        Values:
  *        - 0x00: Reject
@@ -7710,7 +7906,11 @@ tBleStatus aci_l2cap_connection_parameter_update_resp(uint16_t Connection_Handle
  *        receiving on this channel.
  *        Values:
  *        - 23 ... 65533
- * @param Channel_Type
+ * @param Channel_Type Type of channel: LE Credit Based Flow Control Mode or
+ *        Enhanced Credit Based Flow Control Mode.
+ *        Values:
+ *        - 0x00: L2CAP_CHANNEL_TYPE_LE_CFC
+ *        - 0x01: L2CAP_CHANNEL_TYPE_ECFC
  * @param CID_Count
  * @retval Value indicating success or error code.
  */
@@ -7724,7 +7924,7 @@ tBleStatus aci_l2cap_cos_connection_req(uint16_t Connection_Handle,
  * @brief Command to be sent to respond to a request to open an L2CAP channel
  *        using LE Credit based Flow Control or Enhanced Credit Based Flow
  *        Control Mode. The request is notified through
- *        aci_l2cap_cos_connection_req_event().
+ *        aci_l2cap_cos_connection_req_event_rp0.
  * @param Connection_Handle Connection handle that identifies the connection.
  *        Values:
  *        - 0x0000 ... 0x0EFF
@@ -7742,18 +7942,21 @@ tBleStatus aci_l2cap_cos_connection_req(uint16_t Connection_Handle,
  *        - 23 ... 65533
  * @param Result It indicates the outcome of the connection request. A result
  *        value of 0x0000 indicates success while a non-zero value indicates a
- *        fail.
+ *        fail. Code values starting from 0x000C can be used only for ECFC
+ *        channel type.
  *        Values:
- *        - 0x0000: L2CAP_CONNECTION_SUCCESSFUL
+ *        - 0x0000: L2CAP_CONN_SUCCESSFUL
  *        - 0x0002: L2CAP_CONN_FAIL_SPSM_NOT_SUPPORTED
  *        - 0x0004: L2CAP_CONN_FAIL_INSUFFICIENT_RESOURCES
  *        - 0x0005: L2CAP_CONN_FAIL_INSUFFICIENT_AUTHENTICATION
  *        - 0x0006: L2CAP_CONN_FAIL_INSUFFICIENT_AUTHORIZATION
  *        - 0x0007: L2CAP_CONN_FAIL_KEY_SIZE_TOO_SHORT
  *        - 0x0008: L2CAP_CONN_FAIL_INSUFFICIENT_ENCRYPTION
- *        - 0x0009: L2CAP_CONN_FAIL_INVALID_SOURCE_CID
- *        - 0x000A: L2CAP_CONN_FAIL_SOURCE_CID_ALREADY_ALLOCATED
  *        - 0x000B: L2CAP_CONN_FAIL_UNACCEPTABLE_PARAMETERS
+ *        - 0x000C: L2CAP_CONN_FAIL_INVALID_PARAMETERS
+ *        - 0x000D: L2CAP_CONN_FAIL_NO_INFO
+ *        - 0x000E: L2CAP_CONN_FAIL_AUTHENTICATION_PENDING
+ *        - 0x000F: L2CAP_CONN_FAIL_AUTHORIZATION_PENDING
  * @param CID_Count
  * @param[out] CID
  * @retval Value indicating success or error code.
@@ -7765,6 +7968,31 @@ tBleStatus aci_l2cap_cos_connection_resp(uint16_t Connection_Handle,
                                          uint16_t Result,
                                          uint8_t CID_Count,
                                          uint16_t CID[]);
+/**
+ * @brief Command to be issued when the device is capable of receiving
+ *        additional K-frames in LE Credit Based Flow Control mode.
+ * @param Connection_Handle Connection handle that identifies the connection.
+ *        Values:
+ *        - 0x0000 ... 0x0EFF
+ * @param CID The local channel endpoint that identifies the L2CAP channel.
+ * @param RX_Credits Additional number of K-frames that local L2CAP layer entity
+ *        can currently receive from the peer.
+ * @param CFC_Policy Policy to handle flow control. If 0, flow control is
+ *        handled by application: credits must be sent using
+ *        aci_l2cap_send_flow_control_credits(). If 1, flow control is handled
+ *        automatically by the stack.
+ *        Values:
+ *        - 0x00: L2CAP_CFC_MANUAL
+ *        - 0x01: L2CAP_CFC_AUTO
+ * @param[out] RX_Credit_Balance Current number of K-frames that peer's L2CAP
+ *             layer entity can send.
+ * @retval Value indicating success or error code.
+ */
+tBleStatus aci_l2cap_cos_flow_control_credits_ind(uint16_t Connection_Handle,
+                                                  uint16_t CID,
+                                                  uint16_t RX_Credits,
+                                                  uint8_t CFC_Policy,
+                                                  uint16_t *RX_Credit_Balance);
 /**
  * @brief Command to terminate an L2CAP channel.
  * @param Connection_Handle
@@ -7795,7 +8023,7 @@ tBleStatus aci_l2cap_cos_sdu_data_transmit(uint16_t Connection_Handle,
  *        to request to change its receive MTU or MPS values compared to when
  *        the channels were created or last reconfigured.
  * @param Connection_Handle Identifier received in the
- *        aci_eatt_connection_event.
+ *        aci_eatt_connection_event_rp0.
  * @param MTU The maximum SDU size (in octets) that the L2CAP layer entity can
  *        receive on each of the Source CID channels (represented by Local_CID
  *        array parameter). This is equal to the maximum size of an ATT packet
@@ -7831,8 +8059,8 @@ tBleStatus aci_l2cap_cos_reconfigure_req(uint16_t Connection_Handle,
  *        to be used upon the reception of an
  *        ACI_L2CAP_ECFC_RECONFIGURATION_EVENT.
  * @param Connection_Handle Identifier received in the
- *        aci_eatt_connection_event.
- * @param Identifier Identifier received in the aci_eatt_connection_event.
+ *        aci_eatt_connection_event_rp0.
+ * @param Identifier Identifier received in the aci_eatt_connection_event_rp0.
  * @param Result It indicates the outcome of the connection request. A result
  *        value of 0x0000 indicates success while a non-zero value indicates the
  *        connection request was refused.

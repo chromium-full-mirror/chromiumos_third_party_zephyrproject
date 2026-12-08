@@ -11,13 +11,14 @@
 #include <stm32_ll_cortex.h>
 #include <stm32_ll_pwr.h>
 
+#include <zephyr/drivers/timer/system_timer_lpm.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 
 LOG_MODULE_DECLARE(soc, CONFIG_SOC_LOG_LEVEL);
 
-BUILD_ASSERT(DT_SAME_NODE(DT_CHOSEN(zephyr_cortex_m_idle_timer), DT_NODELABEL(rtc)),
-		"STM32C0x series needs RTC as an additional IDLE timer for power management");
+BUILD_ASSERT(DT_SAME_NODE(SYSTEM_TIMER_COMPANION_NODE, DT_NODELABEL(rtc)),
+		"STM32C0x series needs RTC as the system timer companion for power management");
 
 void pm_state_set(enum pm_state state, uint8_t substate_id)
 {

@@ -9,7 +9,6 @@
 
 #include <zephyr/devicetree.h>
 #include <zephyr/toolchain.h>
-#include <adsp-vectors.h>
 #include <mem_window.h>
 
 #define L2_SRAM_BASE (DT_REG_ADDR(DT_NODELABEL(sram0)))
@@ -27,6 +26,11 @@
 #define RAM_BASE (L2_SRAM_BASE + CONFIG_HP_SRAM_RESERVE + VECTOR_TBL_SIZE)
 #define RAM_SIZE (L2_SRAM_SIZE - CONFIG_HP_SRAM_RESERVE - VECTOR_TBL_SIZE)
 
+/** Base address of all the vectors defined in SRAM */
+#define VECBASE_RESET_PADDR_SRAM (L2_SRAM_BASE + CONFIG_HP_SRAM_RESERVE)
+
+/** Size of vector table */
+#define VECTOR_TBL_SIZE 0x1000
 
 /* L3 region (IMR), located in host memory */
 
@@ -74,10 +78,6 @@
 #define IMR_ROM_EXT_CODE_SIZE		0xD000
 #define IMR_ROM_EXT_DATABSS_BASE	(IMR_ROM_EXT_CODE_BASE + IMR_ROM_EXT_CODE_SIZE)
 #define IMR_ROM_EXT_DATABSS_SIZE	0x18000
-
-/* position of L3 heap, size of L3 heap - till end of the L3 memory */
-/* !!! FIXME: L3 heap base MUST be automatically calculated. !!! */
-#define IMR_L3_HEAP_BASE		(IMR_BOOT_LDR_STACK_BASE + IMR_BOOT_LDR_STACK_SIZE)
 
 #define ADSP_L1_CACHE_PREFCTL_VALUE 0x1038
 

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <arm/nxp/nxp_s32k344_m7.dtsi>
+#include <arm/nxp/s32/nxp_s32k344_m7.dtsi>
 #include <zephyr/dt-bindings/gpio/gpio.h>
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 #include <freq.h>
@@ -13,8 +13,8 @@
 #include <zephyr/dt-bindings/sensor/qdec_nxp_s32.h>
 
 / {
-	model = "NXP MR-CANHUBK3";
 	compatible = "nxp,mr_canhubk3";
+	model = "NXP MR-CANHUBK3";
 
 	chosen {
 		zephyr,sram = &sram0_1;
@@ -117,7 +117,6 @@
 		pinctrl-0 = <&qdec_s32>;
 		pinctrl-names = "default";
 		micro-ticks-per-rev = <685440000>;
-		status = "okay";
 		trgmux = <&trgmux>;
 		trgmux-io-config = <0 TRGMUX_IP_OUTPUT_EMIOS0_CH5_9_IPP_IND_CH6
 				    TRGMUX_IP_INPUT_LCU1_LC0_OUT_I2>,
@@ -142,6 +141,7 @@
 		 * used by the emios pwm
 		 */
 		emios-channels = <6 7>;
+		status = "okay";
 	};
 
 	gpio_keys {
@@ -344,8 +344,8 @@
 			#size-cells = <1>;
 
 			storage_partition: partition@0 {
-				label = "storage";
 				reg = <0x0 0x100000>;
+				label = "storage";
 			};
 		};
 	};
@@ -395,7 +395,7 @@
 	status = "okay";
 
 	ssd1306: ssd1306@3c {
-		compatible = "solomon,ssd1306fb";
+		compatible = "solomon,ssd1306";
 		reg = <0x3c>;
 		width = <128>;
 		height = <32>;
@@ -472,10 +472,10 @@
 
 	phy: ethernet-phy@12 {
 		compatible = "nxp,tja1103";
-		status = "okay";
 		reg = <0x12>;
 		int-gpios = <&gpiod_l 5 GPIO_ACTIVE_LOW>;
-		master-slave = "slave";
+		master-slave = "auto";
+		status = "okay";
 	};
 };
 

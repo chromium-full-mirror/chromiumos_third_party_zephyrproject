@@ -2,6 +2,7 @@
  * @brief Internal APIs for LE Audio
  *
  * Copyright (c) 2022 Codecoup
+ * Copyright (c) 2026 Nordic Semiconductor ASA
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -14,8 +15,20 @@
 #include <zephyr/bluetooth/audio/audio.h>
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/bluetooth/gatt.h>
+#include <zephyr/kernel.h>
+#include <zephyr/sys/zassert.h>
 
 #define BT_AUDIO_NOTIFY_RETRY_DELAY_US ((CONFIG_BT_AUDIO_NOTIFY_RETRY_DELAY) * 1250U)
+
+#define BT_AUDIO_LOCK_ASSERT(_mutex)                                                               \
+	ZASSERT((_mutex)->owner == k_current_get(), "Audio lock %p not held by %p", (_mutex),      \
+		k_current_get())
+
+/** Lock an LE Audio mutex, waiting indefinitely. */
+void bt_audio_mutex_lock_forever(struct k_mutex *mutex);
+
+/** Unlock an LE Audio mutex held by the current thread. */
+void bt_audio_mutex_unlock(struct k_mutex *mutex);
 
 /** @brief LE Audio Attribute User Data. */
 struct bt_audio_attr_user_data {
@@ -68,17 +81,17 @@ ssize_t bt_audio_ccc_cfg_write(struct bt_conn *conn, const struct bt_gatt_attr *
 			_changed, bt_audio_ccc_cfg_write, NULL)}),                                 \
 		(BT_GATT_PERM_READ | BT_GATT_PERM_WRITE_ENCRYPT))
 
-static inline const char *bt_audio_dir_str(enum bt_audio_dir dir)
-{
-	switch (dir) {
-	case BT_AUDIO_DIR_SINK:
-		return "sink";
-	case BT_AUDIO_DIR_SOURCE:
-		return "source";
-	default:
-		return "Unknown";
-	}
-}
-
 bool bt_audio_valid_ltv(const uint8_t *data, uint8_t data_len);
-uint16_t bt_audio_get_max_ntf_size(struct bt_conn *conn);
+
+/** Checks the security of an ACL connection
+ *
+ * LE Audio requires a 128-bit key from LE Secure connections or where OOB data was used
+ *
+ * @param conn The ACL connection pointer
+ *
+ * @retval BT_ATT_ERR_SUCCESS Success
+ * @retval BT_ATT_ERR_UNLIKELY Invalid @p conn (NULL, not connected or not ACL)
+ * @retval BT_ATT_ERR_AUTHENTICATION Missing LE Secure Connection or OOB data
+ * @retval BT_ATT_ERR_ENCRYPTION_KEY_SIZE Key size is not 128-bit
+ */
+uint8_t bt_audio_security_check(const struct bt_conn *conn);

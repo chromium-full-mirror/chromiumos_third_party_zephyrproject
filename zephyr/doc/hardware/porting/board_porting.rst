@@ -326,6 +326,7 @@ The skeleton of the board YAML file is:
 
    board:
      name: <board-name>
+     full_name: <board-full-name>
      vendor: <board-vendor>
      revision:
        format: <major.minor.patch|letter|number|custom>
@@ -355,9 +356,11 @@ If multiple boards are placed in the same board folder, then the file
    boards:
    - name: <board-name-1>
      vendor: <board-vendor>
+     full_name: <board-full-name>
      ...
    - name: <board-name-2>
      vendor: <board-vendor>
+     full_name: <board-full-name>
      ...
    ...
 
@@ -395,7 +398,7 @@ In general, :file:`plank_<qualifiers>.dts` should look like this:
            leds {
                    compatible = "gpio-leds";
                    led0: led_0 {
-                           gpios = < /* GPIO your LED is hooked up to */ >;
+                           gpios = </* GPIO your LED is hooked up to */>;
                            label = "LED 0";
                    };
                    /* ... other LEDs ... */
@@ -443,17 +446,18 @@ devicetree.
 
 The FRDM-K64F and Hexiwear K64 board devicetrees are defined in
 :zephyr_file:`frdm_k64fs.dts <boards/nxp/frdm_k64f/frdm_k64f.dts>` and
-:zephyr_file:`hexiwear_k64.dts <boards/nxp/hexiwear/hexiwear_mk64f12.dts>`
+:zephyr_file:`hexiwear_k64.dts <boards/mikroe/hexiwear/hexiwear_mk64f12.dts>`
 respectively. Both boards have NXP SoCs from the same Kinetis SoC family, the
 K6X.
 
 Common devicetree definitions for K6X are stored in :zephyr_file:`nxp_k6x.dtsi
-<dts/arm/nxp/nxp_k6x.dtsi>`, which is included by both board :file:`.dts`
-files. :zephyr_file:`nxp_k6x.dtsi<dts/arm/nxp/nxp_k6x.dtsi>` in turn includes
+<dts/arm/nxp/kinetis/k6x/nxp_k6x.dtsi>`, which is included by both board
+:file:`.dts` files. :zephyr_file:`nxp_k6x.dtsi<dts/arm/nxp/kinetis/k6x/nxp_k6x.dtsi>`
+in turn includes
 :zephyr_file:`armv7-m.dtsi<dts/arm/armv7-m.dtsi>`, which has common definitions
 for Arm v7-M cores.
 
-Since :zephyr_file:`nxp_k6x.dtsi<dts/arm/nxp/nxp_k6x.dtsi>` is meant to be
+Since :zephyr_file:`nxp_k6x.dtsi<dts/arm/nxp/kinetis/k6x/nxp_k6x.dtsi>` is meant to be
 generic across K6X-based boards, it leaves many devices disabled by default
 using ``status`` properties.  For example, there is a CAN controller defined as
 follows (with unimportant parts skipped):
@@ -619,6 +623,33 @@ For example:
 For ``west flash`` to work, see :ref:`flash-and-debug-support` below. You can
 also just flash :file:`build/zephyr/zephyr.elf`, :file:`zephyr.hex`, or
 :file:`zephyr.bin` with any other tools you prefer.
+
+Before submitting a board upstream, verify that every board target you add can
+pass the project's minimum open source test suite using only code from the
+mainline Zephyr repository and its modules. The suite currently consists of:
+
+- :file:`samples/philosophers`
+- :file:`tests/kernel`
+
+For example, build the suite for a board target with:
+
+.. code-block:: console
+
+   west twister -p plank -T samples/philosophers -T tests/kernel
+
+For boards with multiple SoCs, CPU clusters, variants, or revisions, repeat the
+test suite for each new board target. A :zephyr:code-sample:`hello_world` build
+is also recommended as a quick smoke check, for example:
+
+.. code-block:: console
+
+   west build -p always -b plank/soc1/foo samples/hello_world
+   west build -p always -b plank@1.0.0/soc1/foo samples/hello_world
+
+Use :ref:`sysbuild` if the board target requires it. When using board testing
+metadata, such as ``testing: only_tags`` in the board target YAML file, make
+sure the target is still validated against the minimum test suite in local
+testing or CI.
 
 .. _porting-general-recommendations:
 
@@ -799,9 +830,9 @@ The build system will print this at CMake configuration time:
 This allows you to only create revision configuration files for board revision
 numbers that introduce incompatible changes.
 
-Similar for ``letter`` where revision ``A``, ``D``, and ``F`` could be defined
-and the user builds for ``plank@E``, the build system will target revision ``D``
-.
+Similarly for ``letter`` revision format, if revisions ``A``, ``D``, and ``F``
+are defined and the user builds for ``plank@E``, the build system will target
+revision ``D``.
 
 Exact revision matching
 =======================
@@ -833,15 +864,9 @@ starting point and the following board files will be used in addition:
   defconfig which is only used for the board and SOC / variants identified by
   ``<board>_<qualifiers>``.
 
-- :file:`<board>_<revision>_defconfig`: a specific revision defconfig which is
-  used for the board regardless of the SOC / variants.
-
 - :file:`<board>_<qualifiers>_<revision>.overlay`: a specific revision dts
   overlay which is only used for the board and SOC / variants identified by
   ``<board>_<qualifiers>``.
-
-- :file:`<board>_<revision>.overlay`: a specific revision dts overlay which is
-  used for the board regardless of the SOC / variants.
 
 This split allows boards with multiple SoCs, multi-core SoCs, or variants to
 place common revision adjustments which apply to all SoCs and variants in a
@@ -854,8 +879,7 @@ revision adjustments:
 .. code-block:: none
 
    boards/zephyr/plank
-   ├── plank_0_5_0_defconfig          # Kconfig adjustment for all plank board qualifiers on revision 0.5.0
-   ├── plank_0_5_0.overlay            # DTS overlay for all plank board qualifiers on revision 0.5.0
+   ├── plank_soc1_foo_1_5_0.overlay   # DTS overlay for plank board when building for soc1 variant foo on revision 1.5.0
    └── plank_soc1_foo_1_5_0_defconfig # Kconfig adjustment for plank board when building for soc1 variant foo on revision 1.5.0
 
 Custom revision.cmake files
@@ -894,8 +918,8 @@ The :makevar:`BOARD_REVISION` variable holds the revision value specified by the
 user.
 
 To signal to the build system that it should use a different revision than the
-one specified by the user, :file:`revision.cmake` can set the variable
-``ACTIVE_BOARD_REVISION`` to the revision to use instead. The corresponding
+one specified by the user, :file:`revision.cmake` can set the CMake variable
+:cmake:variable:`ACTIVE_BOARD_REVISION` to the revision to use instead. The corresponding
 Kconfig files and devicetree overlays must be named
 :file:`<board>_<ACTIVE_BOARD_REVISION>_defconfig` and
 :file:`<board>_<ACTIVE_BOARD_REVISION>.overlay`.
@@ -943,7 +967,7 @@ The skeleton of the board YAML file for extending a board is:
 
    board:
      extend: <existing-board-name>
-      variants:
+     variants:
        - name: <new-variant>
          qualifier: <existing-qualifier>
 

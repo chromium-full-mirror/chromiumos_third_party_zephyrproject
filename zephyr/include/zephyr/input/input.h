@@ -10,8 +10,8 @@
  * @ingroup input_interface
  */
 
-#ifndef ZEPHYR_INCLUDE_INPUT_H_
-#define ZEPHYR_INCLUDE_INPUT_H_
+#ifndef ZEPHYR_INCLUDE_INPUT_INPUT_H_
+#define ZEPHYR_INCLUDE_INPUT_INPUT_H_
 
 /**
  * @brief Interfaces for input devices.
@@ -31,6 +31,7 @@
 #include <zephyr/device.h>
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 #include <zephyr/kernel.h>
+#include <zephyr/kernel/dedicated_workq.h>
 #include <zephyr/sys/iterable_sections.h>
 
 #ifdef __cplusplus
@@ -169,10 +170,14 @@ struct input_callback {
 #define INPUT_CALLBACK_DEFINE(_dev, _callback, _user_data)                     \
 	INPUT_CALLBACK_DEFINE_NAMED(_dev, _callback, _user_data, _callback)
 
+/** @cond INTERNAL_HIDDEN */
+K_DEDICATED_WORK_QUEUE_DECLARE(input, INPUT);
+/** @endcond */
+
 #ifdef __cplusplus
 }
 #endif
 
 /** @} */
 
-#endif /* ZEPHYR_INCLUDE_INPUT_H_ */
+#endif /* ZEPHYR_INCLUDE_INPUT_INPUT_H_ */

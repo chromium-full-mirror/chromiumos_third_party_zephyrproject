@@ -11,8 +11,8 @@
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 
 / {
-	model = "STMicroelectronics STM32WB55RG-NUCLEO board";
 	compatible = "st,stm32wb55rg-nucleo";
+	model = "STMicroelectronics STM32WB55RG-NUCLEO board";
 
 	chosen {
 		zephyr,console = &usart1;
@@ -22,6 +22,7 @@
 		zephyr,sram = &sram0;
 		zephyr,flash = &flash0;
 		zephyr,code-partition = &slot0_partition;
+		zephyr,system-timer = &lptim1;
 	};
 
 	leds: leds {
@@ -69,6 +70,7 @@
 		led0 = &blue_led_1;
 		led1 = &green_led_2;
 		led2 = &red_led_3;
+		rtc = &rtc;
 		sw0 = &user_button_1;
 		sw1 = &user_button_2;
 		sw2 = &user_button_3;
@@ -127,15 +129,19 @@
 &i2c1 {
 	pinctrl-0 = <&i2c1_scl_pb8 &i2c1_sda_pb9>;
 	pinctrl-names = "default";
-	status = "okay";
+	scl-gpios = <&gpiob 8 GPIO_ACTIVE_HIGH>;
+	sda-gpios = <&gpiob 9 GPIO_ACTIVE_HIGH>;
 	clock-frequency = <I2C_BITRATE_FAST>;
+	status = "okay";
 };
 
 &i2c3 {
 	pinctrl-0 = <&i2c3_scl_pc0 &i2c3_sda_pc1>;
 	pinctrl-names = "default";
-	status = "okay";
+	scl-gpios = <&gpioc 0 GPIO_ACTIVE_HIGH>;
+	sda-gpios = <&gpioc 1 GPIO_ACTIVE_HIGH>;
 	clock-frequency = <I2C_BITRATE_FAST>;
+	status = "okay";
 };
 
 &rtc {
@@ -160,9 +166,9 @@
 	status = "okay";
 
 	pwm1: pwm {
-		status = "okay";
 		pinctrl-0 = <&tim1_ch1_pa8>;
 		pinctrl-names = "default";
+		status = "okay";
 	};
 };
 
@@ -170,9 +176,9 @@
 	status = "okay";
 
 	pwm2: pwm {
-		status = "okay";
 		pinctrl-0 = <&tim2_ch1_pa15>;
 		pinctrl-names = "default";
+		status = "okay";
 	};
 };
 
@@ -185,11 +191,15 @@
 	status = "okay";
 };
 
+&adc1_common {
+	st,adc-clock-source = "SYNC";
+	st,adc-prescaler = <4>;
+	status = "okay";
+};
+
 &adc1 {
 	pinctrl-0 = <&adc1_in3_pc2 &adc1_in5_pa0>;
 	pinctrl-names = "default";
-	st,adc-clock-source = "SYNC";
-	st,adc-prescaler = <4>;
 	status = "okay";
 };
 
@@ -197,16 +207,16 @@
 	status = "okay";
 };
 
-stm32_lp_tick_source: &lptim1 {
+&lptim1 {
 	clocks = <&rcc STM32_CLOCK(APB1, 31)>,
 		 <&rcc STM32_SRC_LSE LPTIM1_SEL(3)>;
 	status = "okay";
 };
 
 zephyr_udc0: &usb {
-	status = "okay";
 	pinctrl-0 = <&usb_dm_pa11 &usb_dp_pa12>;
 	pinctrl-names = "default";
+	status = "okay";
 };
 
 &rng {
@@ -219,9 +229,33 @@ zephyr_udc0: &usb {
 
 &flash0 {
 	partitions {
-		compatible = "fixed-partitions";
+		ranges;
 		#address-cells = <1>;
 		#size-cells = <1>;
+
+		boot_partition: partition@0 {
+			compatible = "zephyr,mapped-partition";
+			reg = <0x00000000 DT_SIZE_K(48)>;
+			label = "mcuboot";
+		};
+
+		slot0_partition: partition@c000 {
+			compatible = "zephyr,mapped-partition";
+			reg = <0x0000c000 DT_SIZE_K(408)>;
+			label = "image-0";
+		};
+
+		slot1_partition: partition@72000 {
+			compatible = "zephyr,mapped-partition";
+			reg = <0x00072000 DT_SIZE_K(412)>;
+			label = "image-1";
+		};
+
+		storage_partition: partition@d9000 {
+			compatible = "zephyr,mapped-partition";
+			reg = <0x000d9000 DT_SIZE_K(8)>;
+			label = "storage";
+		};
 
 		/*
 		 * Configure partitions while leaving space for M0 BLE f/w
@@ -229,26 +263,6 @@ zephyr_udc0: &usb {
 		 * These FW are expected to be located not before 0x080DB000
 		 * Current partition is using the first 876K of the flash for M4
 		 */
-
-		boot_partition: partition@0 {
-			label = "mcuboot";
-			reg = <0x00000000 DT_SIZE_K(48)>;
-		};
-
-		slot0_partition: partition@c000 {
-			label = "image-0";
-			reg = <0x0000c000 DT_SIZE_K(408)>;
-		};
-
-		slot1_partition: partition@72000 {
-			label = "image-1";
-			reg = <0x00072000 DT_SIZE_K(412)>;
-		};
-
-		storage_partition: partition@d9000 {
-			label = "storage";
-			reg = <0x000d9000 DT_SIZE_K(8)>;
-		};
 	};
 };
 
@@ -257,5 +271,9 @@ zephyr_udc0: &usb {
 };
 
 &vbat {
+	status = "okay";
+};
+
+&crc {
 	status = "okay";
 };

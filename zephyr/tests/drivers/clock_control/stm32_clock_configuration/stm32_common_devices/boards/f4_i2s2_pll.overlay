@@ -64,8 +64,10 @@
 };
 
 &plli2s {
+	div-m = <8>;
 	mul-n = <384>;
 	div-r = <2>;
+	clocks = <&clk_hse>;
 	status = "okay";
 };
 
@@ -83,4 +85,9 @@
 	pinctrl-0 = <&i2s2_ck_pb10 &i2s2_sd_pb15>;
 	pinctrl-names = "default";
 	status = "okay";
+};
+
+/* This configuration only covers I2S2 */
+&adc1 {
+	status = "disabled";
 };

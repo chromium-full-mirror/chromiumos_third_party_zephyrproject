@@ -24,6 +24,7 @@
 #include <zephyr/data/json.h>
 #include <zephyr/random/random.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/net/conn_mgr_monitor.h>
 #include "net_sample_common.h"
 
 
@@ -76,7 +77,7 @@ static int setup_credentials(void)
 {
 	int ret;
 
-	ret = tls_credential_add(TLS_TAG_DEVICE_CERTIFICATE, TLS_CREDENTIAL_SERVER_CERTIFICATE,
+	ret = tls_credential_add(TLS_TAG_DEVICE_CERTIFICATE, TLS_CREDENTIAL_PUBLIC_CERTIFICATE,
 				 public_cert, public_cert_len);
 	if (ret < 0) {
 		LOG_ERR("Failed to add device certificate: %d", ret);
@@ -93,7 +94,7 @@ static int setup_credentials(void)
 	ret = tls_credential_add(TLS_TAG_AWS_CA_CERTIFICATE, TLS_CREDENTIAL_CA_CERTIFICATE, ca_cert,
 				 ca_cert_len);
 	if (ret < 0) {
-		LOG_ERR("Failed to add device private key: %d", ret);
+		LOG_ERR("Failed to add ca certificate: %d", ret);
 		goto exit;
 	}
 
@@ -461,7 +462,9 @@ int main(void)
 {
 	setup_credentials();
 
-	wait_for_network();
+	LOG_INF("Waiting for network...");
+	(void)conn_mgr_wait_ready(CONN_MGR_READY_IPV4 | CONN_MGR_READY_DNS, NULL, K_FOREVER);
+	LOG_INF("Network ready");
 
 	for (;;) {
 		resolve_broker_addr(&aws_broker);
@@ -473,7 +476,7 @@ int main(void)
 
 		mbedtls_memory_buffer_alloc_cur_get(&cur_used, &cur_blocks);
 		mbedtls_memory_buffer_alloc_max_get(&max_used, &max_blocks);
-		LOG_INF("mbedTLS heap usage: MAX %u/%u (%u) CUR %u (%u)", max_used,
+		LOG_INF("Mbed TLS heap usage: MAX %u/%u (%u) CUR %u (%u)", max_used,
 			CONFIG_MBEDTLS_HEAP_SIZE, max_blocks, cur_used, cur_blocks);
 #endif
 

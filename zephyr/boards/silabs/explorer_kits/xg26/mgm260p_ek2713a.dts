@@ -9,11 +9,14 @@
 #include "xg26_explorer_kit.dtsi"
 
 / {
-	model = "Silicon Labs xGM260P Explorer Kit";
 	compatible = "silabs,mgm260p_ek2713a", "silabs,mgm26";
+	model = "Silicon Labs xGM260P Explorer Kit";
 
 	chosen {
+		zephyr,bt-c2h-uart = &usart0;
 		zephyr,bt-hci = &bt_hci_silabs;
+		zephyr,ieee802154 = &ieee802154;
+		zephyr,openthread-counter = &protimer;
 	};
 };
 
@@ -37,12 +40,22 @@
 	clock-frequency = <DT_FREQ_M(80)>;
 };
 
+&ieee802154 {
+	hfxo = <&hfxo>;
+	sleep-clock = <&lfxo>;
+	status = "okay";
+};
+
 &itm {
 	swo-ref-frequency = <DT_FREQ_M(80)>;
 };
 
 &led0 {
 	gpios = <&gpioa 9 GPIO_ACTIVE_HIGH>;
+};
+
+&protimer {
+	status = "okay";
 };
 
 &timer0_default {

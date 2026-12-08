@@ -14,9 +14,9 @@
 		#size-cells = <0>;
 
 		cpu0: cpu@0 {
-			device_type = "cpu";
 			compatible = "arm,cortex-m33f";
 			reg = <0>;
+			device_type = "cpu";
 			#address-cells = <1>;
 			#size-cells = <1>;
 
@@ -39,6 +39,8 @@
 	};
 
 	soc {
+		compatible = "simple-bus";
+
 		ficr: ficr@ff0000 {
 			compatible = "nordic,nrf-ficr";
 			reg = <0xff0000 0x1000>;
@@ -49,6 +51,9 @@
 		uicr: uicr@ff8000 {
 			compatible = "nordic,nrf-uicr";
 			reg = <0xff8000 0x1000>;
+			ranges = <0x0 0xff8000 0x1000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
 			status = "okay";
 		};
 
@@ -60,18 +65,22 @@
 
 		peripheral@50000000 {
 			reg = <0x50000000 0x10000000>;
-			#address-cells = <1>;
-			#size-cells = <1>;
 			ranges = <0x0 0x50000000 0x10000000>,
 				 <0x10000000 0x10000000 0x10000000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
 
-			/* Common nRF5340 Application MCU
-			 * peripheral description
-			 */
-			#include "nrf5340_cpuapp_peripherals.dtsi"
+#include "nrf5340_cpuapp_peripherals.dtsi"
 		};
 
-		/* Additional Secure peripherals */
+		/* Additional Non-Secure GPIOTE instance */
+		gpiote1: gpiote@4002f000 {
+			compatible = "nordic,nrf-gpiote";
+			reg = <0x4002f000 0x1000>;
+			interrupts = <47 5>;
+			instance = <1>;
+			status = "disabled";
+		};
 
 		spu: spu@50003000 {
 			compatible = "nordic,nrf-spu";
@@ -89,17 +98,28 @@
 			compatible = "nordic,nrf-gpiote";
 			reg = <0x5000d000 0x1000>;
 			interrupts = <13 5>;
-			status = "disabled";
 			instance = <0>;
+			status = "disabled";
 		};
 
-		/* Additional Non-Secure GPIOTE instance */
-		gpiote1: gpiote@4002f000 {
-			compatible = "nordic,nrf-gpiote";
-			reg = <0x4002f000 0x1000>;
-			interrupts = <47 5>;
-			status = "disabled";
-			instance = <1>;
+		flash_controller: flash-controller@50039000 {
+			compatible = "nordic,nrf53-flash-controller";
+			reg = <0x50039000 0x1000>;
+			ranges;
+			partial-erase;
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			flash0: flash@0 {
+				compatible = "soc-nv-flash";
+				reg = <0x0 DT_SIZE_K(1024)>;
+				ranges = <0x0 0x0 DT_SIZE_K(1024)>;
+				erase-block-size = <4096>;
+				write-block-size = <4>;
+				#address-cells = <1>;
+				#size-cells = <1>;
+				status = "okay";
+			};
 		};
 
 		cryptocell: crypto@50844000 {
@@ -109,11 +129,13 @@
 			interrupts = <68 NRF_DEFAULT_IRQ_PRIORITY>;
 			status = "disabled";
 		};
+
+		/* Additional Secure peripherals */
 	};
 
 	/* Default IPC description */
 	ipc {
-		#include "nrf5340_cpuapp_ipc.dtsi"
+#include "nrf5340_cpuapp_ipc.dtsi"
 	};
 };
 

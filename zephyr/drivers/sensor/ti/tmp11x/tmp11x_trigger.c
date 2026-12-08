@@ -64,6 +64,10 @@ static void tmp11x_handle_interrupt(const struct device *dev)
 		goto re_enable;
 	}
 
+	/* This read clears the status bits, so latch them for the sensor API calls */
+	data->alert_status |= config_reg & (TMP11X_CFGR_DATA_READY | TMP11X_CFGR_HIGH_ALERT |
+					    TMP11X_CFGR_LOW_ALERT);
+
 	/* Call the user's alert handler if registered */
 	if (data->alert_handler != NULL) {
 		data->alert_handler(dev, data->alert_trigger);
@@ -129,7 +133,7 @@ int tmp11x_init_interrupt(const struct device *dev)
 	}
 
 	if (!gpio_is_ready_dt(&cfg->alert_gpio)) {
-		LOG_ERR("%s: Alert GPIO controller not ready", dev->name);
+		LOG_ERR_DEVICE_NOT_READY(cfg->alert_gpio.port);
 		return -ENODEV;
 	}
 

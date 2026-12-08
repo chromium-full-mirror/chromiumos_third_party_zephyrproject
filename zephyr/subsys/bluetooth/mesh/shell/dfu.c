@@ -136,7 +136,7 @@ void bt_mesh_shell_dfu_cmds_init(void)
 #if defined(CONFIG_BT_MESH_SHELL_DFU_SRV) && defined(CONFIG_BOOTLOADER_MCUBOOT)
 	struct mcuboot_img_header img_header;
 
-	int err = boot_read_bank_header(FIXED_PARTITION_ID(slot0_partition),
+	int err = boot_read_bank_header(PARTITION_ID(slot0_partition),
 					&img_header, sizeof(img_header));
 	if (!err) {
 		struct shell_dfu_fwid *fwid =
@@ -350,7 +350,7 @@ static int cmd_dfu_metadata_encode(const struct shell *sh, size_t argc, char *ar
 	shell_print(sh, "\tElements: %u", md.elems);
 
 	if (argc > 9) {
-		shell_print(sh, "\tUser data: %s", argv[10]);
+		shell_print(sh, "\tUser data: %s", argv[9]);
 	}
 
 	shell_print(sh, "\tUser data length: %u", md.user_data_len);
@@ -557,6 +557,7 @@ static int cmd_dfu_target(const struct shell *sh, size_t argc, char *argv[])
 	}
 
 	dfu_tx.targets[dfu_tx.target_cnt].blob.addr = addr;
+	dfu_tx.targets[dfu_tx.target_cnt].blob.pull = &dfu_tx.pull[dfu_tx.target_cnt];
 	dfu_tx.targets[dfu_tx.target_cnt].img_idx = img_idx;
 	sys_slist_append(&dfu_tx.inputs.targets, &dfu_tx.targets[dfu_tx.target_cnt].blob.n);
 	dfu_tx.target_cnt++;
@@ -727,16 +728,22 @@ static int cmd_dfu_send(const struct shell *sh, size_t argc, char *argv[])
 		group = BT_MESH_ADDR_UNASSIGNED;
 	}
 
-	if (argc > 3) {
-		xfer.mode = shell_strtoul(argv[3], 0, &err);
-	} else {
+	if (argc < 4 || !strcmp(argv[3], "push")) {
 		xfer.mode = BT_MESH_BLOB_XFER_MODE_PUSH;
+	} else if (!strcmp(argv[3], "pull")) {
+		xfer.mode = BT_MESH_BLOB_XFER_MODE_PULL;
+	} else {
+		shell_print(sh, "Mode must be either push or pull");
+		return -EINVAL;
 	}
 
 	if (argc > 5) {
 		blob_params.block_size_log = shell_strtoul(argv[4], 0, &err);
 		blob_params.chunk_size = shell_strtoul(argv[5], 0, &err);
 		xfer.blob_params = &blob_params;
+	} else if (argc == 5) {
+		shell_print(sh, "BlockSizeLog must be given together with ChunkSize");
+		return -EINVAL;
 	} else {
 		xfer.blob_params = NULL;
 	}

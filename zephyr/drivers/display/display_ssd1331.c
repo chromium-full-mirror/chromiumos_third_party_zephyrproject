@@ -206,7 +206,7 @@ static int ssd1331_write(const struct device *dev, const uint16_t x, const uint1
 		return -EINVAL;
 	}
 
-	LOG_DBG("x %u, y %u, pitch %u, width %u, height %u, buf_len %u", x, y, desc->pitch,
+	LOG_DBG("x %u, y %u, pitch %u, width %u, height %u, buf_len %zu", x, y, desc->pitch,
 		desc->width, desc->height, buf_len);
 
 	err = ssd1331_write_command(dev, SSD1331_SET_COLUMN_ADDR, x_position, 2);
@@ -246,19 +246,23 @@ static int ssd1331_set_contrast(const struct device *dev, const uint8_t contrast
 	return ssd1331_write_command(dev, SSD1331_CONTRASTC, &tmp, 1);
 }
 
+static const pixel_format_t ssd1331_supported_pixel_formats[] = {
+	PIXEL_FORMAT_RGB_565,
+	0,
+};
+
 static void ssd1331_get_capabilities(const struct device *dev, struct display_capabilities *caps)
 {
 	const struct ssd1331_config *config = dev->config;
 
-	memset(caps, 0, sizeof(struct display_capabilities));
 	caps->x_resolution = config->width;
 	caps->y_resolution = config->height;
-	caps->supported_pixel_formats = PIXEL_FORMAT_RGB_565;
+	caps->supported_pixel_formats = ssd1331_supported_pixel_formats;
 	caps->current_pixel_format = PIXEL_FORMAT_RGB_565;
 	caps->screen_info = 0;
 }
 
-static int ssd1331_set_pixel_format(const struct device *dev, const enum display_pixel_format pf)
+static int ssd1331_set_pixel_format(const struct device *dev, const pixel_format_t pf)
 {
 	if (pf == PIXEL_FORMAT_RGB_565) {
 		return 0;
@@ -348,7 +352,7 @@ static DEVICE_API(display, ssd1331_driver_api) = {
 	static const struct ssd1331_config config##node_id = {                                     \
 		.mipi_dev = DEVICE_DT_GET(DT_PARENT(node_id)),                                     \
 		.dbi_config = MIPI_DBI_CONFIG_DT(                                                  \
-			node_id, SSD1331_WORD_SIZE(node_id) | SPI_OP_MODE_MASTER, 0),              \
+			node_id, SSD1331_WORD_SIZE(node_id) | SPI_OP_MODE_CONTROLLER, 0),          \
 		.height = DT_PROP(node_id, height),                                                \
 		.width = DT_PROP(node_id, width),                                                  \
 		.display_offset = DT_PROP(node_id, display_offset),                                \

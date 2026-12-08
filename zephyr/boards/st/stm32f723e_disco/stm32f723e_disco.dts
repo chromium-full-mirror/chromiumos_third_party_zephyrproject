@@ -11,8 +11,8 @@
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 
 / {
-	model = "STMicroelectronics STM32F723E DISCOVERY board";
 	compatible = "st,stm32f723e-disco";
+	model = "STMicroelectronics STM32F723E DISCOVERY board";
 
 	chosen {
 		zephyr,console = &usart6;
@@ -98,18 +98,24 @@
 &i2c1 {
 	pinctrl-0 = <&i2c1_scl_pb8 &i2c1_sda_pb9>;
 	pinctrl-names = "default";
+	scl-gpios = <&gpiob 8 GPIO_ACTIVE_HIGH>;
+	sda-gpios = <&gpiob 9 GPIO_ACTIVE_HIGH>;
 	status = "okay";
 };
 
 &i2c2 {
 	pinctrl-0 = <&i2c2_scl_ph4 &i2c2_sda_ph5>;
 	pinctrl-names = "default";
+	scl-gpios = <&gpioh 4 GPIO_ACTIVE_HIGH>;
+	sda-gpios = <&gpioh 5 GPIO_ACTIVE_HIGH>;
 	status = "okay";
 };
 
 &i2c3 {
 	pinctrl-0 = <&i2c3_scl_pa8 &i2c3_sda_ph8>;
 	pinctrl-names = "default";
+	scl-gpios = <&gpioa 8 GPIO_ACTIVE_HIGH>;
+	sda-gpios = <&gpioh 8 GPIO_ACTIVE_HIGH>;
 	status = "okay";
 };
 
@@ -133,9 +139,9 @@
 		size = <DT_SIZE_M(512)>; /* 512 Mbits */
 		qspi-max-frequency = <8000000>;
 		cs-high-time = <3>; /* >= 30 ns */
-		status = "okay";
 		spi-bus-width = <4>;
 		writeoc = "PP_1_4_4";
+		status = "okay";
 	};
 };
 

@@ -11,7 +11,7 @@
  * @brief I2C bus (TWI) driver for Atmel SAM MCU family.
  *
  * Limitations:
- * - Only I2C Master Mode with 7 bit addressing is currently supported.
+ * - Only I2C Controller Mode with 7 bit addressing is currently supported.
  * - No reentrancy support.
  */
 
@@ -120,6 +120,8 @@ static int i2c_clk_set(const struct device *dev, Twi * const twi, uint32_t speed
 
 static int i2c_sam_twi_configure(const struct device *dev, uint32_t config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct i2c_sam_twi_dev_cfg *const dev_cfg = dev->config;
 	struct i2c_sam_twi_dev_data *const dev_data = dev->data;
 	Twi *const twi = dev_cfg->regs;
@@ -127,7 +129,7 @@ static int i2c_sam_twi_configure(const struct device *dev, uint32_t config)
 	int ret;
 
 	if (!(config & I2C_MODE_CONTROLLER)) {
-		LOG_ERR("Master Mode is not enabled");
+		LOG_ERR("Controller Mode is not enabled");
 		return -EIO;
 	}
 
@@ -158,10 +160,10 @@ static int i2c_sam_twi_configure(const struct device *dev, uint32_t config)
 		goto unlock;
 	}
 
-	/* Disable Slave Mode */
+	/* Disable Target Mode */
 	twi->TWI_CR = TWI_CR_SVDIS;
 
-	/* Enable Master Mode */
+	/* Enable Controller Mode */
 	twi->TWI_CR = TWI_CR_MSEN;
 
 	ret = 0;
@@ -173,7 +175,7 @@ unlock:
 
 static void write_msg_start(Twi *const twi, struct twi_msg *msg, uint8_t daddr)
 {
-	/* Set slave address and number of internal address bytes. */
+	/* Set target address and number of internal address bytes. */
 	twi->TWI_MMR = TWI_MMR_DADR(daddr);
 
 	/* Write first data byte on I2C bus */
@@ -187,7 +189,7 @@ static void read_msg_start(Twi *const twi, struct twi_msg *msg, uint8_t daddr)
 {
 	uint32_t twi_cr_stop;
 
-	/* Set slave address and number of internal address bytes */
+	/* Set target address and number of internal address bytes */
 	twi->TWI_MMR = TWI_MMR_MREAD | TWI_MMR_DADR(daddr);
 
 	/* In single data byte read the START and STOP must both be set */
@@ -203,15 +205,15 @@ static int i2c_sam_twi_transfer(const struct device *dev,
 				struct i2c_msg *msgs,
 				uint8_t num_msgs, uint16_t addr)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct i2c_sam_twi_dev_cfg *const dev_cfg = dev->config;
 	struct i2c_sam_twi_dev_data *const dev_data = dev->data;
 	Twi *const twi = dev_cfg->regs;
 	int ret;
 
 	__ASSERT_NO_MSG(msgs);
-	if (!num_msgs) {
-		return 0;
-	}
+
 	k_sem_take(&dev_data->lock, K_FOREVER);
 
 	/* Clear pending interrupts, such as NACK. */
@@ -231,7 +233,7 @@ static int i2c_sam_twi_transfer(const struct device *dev,
 		 * REMARK: Dirty workaround:
 		 *
 		 * The controller does not have a documented, generic way to
-		 * issue RESTART when changing transfer direction as master.
+		 * issue RESTART when changing transfer direction as controller.
 		 * Send a stop condition in such a case.
 		 */
 		if (num_msgs > 1) {
@@ -265,18 +267,31 @@ unlock:
 
 static void i2c_sam_twi_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct i2c_sam_twi_dev_cfg *const dev_cfg = dev->config;
 	struct i2c_sam_twi_dev_data *const dev_data = dev->data;
 	Twi *const twi = dev_cfg->regs;
 	struct twi_msg *msg = &dev_data->msg;
+	uint32_t sr;
 	uint32_t isr_status;
 
 	/* Retrieve interrupt status */
-	isr_status = twi->TWI_SR & twi->TWI_IMR;
+	sr = twi->TWI_SR;
+	isr_status = sr & twi->TWI_IMR;
+
+	/*
+	 * The master receiver does not stretch SCL when RHR is not read in time, so
+	 * late servicing overwrites bytes. OVRE is clear-on-read: latch it here and
+	 * let the transfer run to its STOP.
+	 */
+	if (sr & TWI_SR_OVRE) {
+		msg->twi_sr |= TWI_SR_OVRE;
+	}
 
 	/* Not Acknowledged */
 	if (isr_status & TWI_SR_NACK) {
-		msg->twi_sr = isr_status;
+		msg->twi_sr |= isr_status;
 		goto tx_comp;
 	}
 
@@ -324,6 +339,8 @@ tx_comp:
 
 static int i2c_sam_twi_initialize(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct i2c_sam_twi_dev_cfg *const dev_cfg = dev->config;
 	struct i2c_sam_twi_dev_data *const dev_data = dev->data;
 	Twi *const twi = dev_cfg->regs;

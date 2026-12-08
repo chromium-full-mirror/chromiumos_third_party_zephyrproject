@@ -4,7 +4,7 @@
 
 /*
  * Copyright (c) 2020 Bose Corporation
- * Copyright (c) 2020 Nordic Semiconductor ASA
+ * Copyright (c) 2020-2026 Nordic Semiconductor ASA
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -21,22 +21,23 @@
 #include <zephyr/sys/atomic.h>
 #include <zephyr/types.h>
 
+/* Set the buf size to include the NULL terminator */
 #if defined(CONFIG_BT_AICS)
-#define BT_AICS_MAX_DESC_SIZE CONFIG_BT_AICS_MAX_INPUT_DESCRIPTION_SIZE
+#define BT_AICS_DESC_BUF_SIZE CONFIG_BT_AICS_MAX_INPUT_DESCRIPTION_SIZE + 1U
 #else
-#define BT_AICS_MAX_DESC_SIZE 1
+#define BT_AICS_DESC_BUF_SIZE 1U
 #endif /* CONFIG_BT_AICS */
 
 /* AICS opcodes */
-#define BT_AICS_OPCODE_SET_GAIN                    0x01
-#define BT_AICS_OPCODE_UNMUTE                      0x02
-#define BT_AICS_OPCODE_MUTE                        0x03
-#define BT_AICS_OPCODE_SET_MANUAL                  0x04
-#define BT_AICS_OPCODE_SET_AUTO                    0x05
+#define BT_AICS_OPCODE_SET_GAIN                    0x01U
+#define BT_AICS_OPCODE_UNMUTE                      0x02U
+#define BT_AICS_OPCODE_MUTE                        0x03U
+#define BT_AICS_OPCODE_SET_MANUAL                  0x04U
+#define BT_AICS_OPCODE_SET_AUTO                    0x05U
 
 /* AICS status */
-#define BT_AICS_STATUS_INACTIVE                    0x00
-#define BT_AICS_STATUS_ACTIVE                      0x01
+#define BT_AICS_STATUS_INACTIVE                    0x00U
+#define BT_AICS_STATUS_ACTIVE                      0x01U
 
 #define BT_AICS_INPUT_MODE_IMMUTABLE(gain_mode) \
 	((gain_mode) == BT_AICS_MODE_MANUAL_ONLY || (gain_mode) == BT_AICS_MODE_AUTO_ONLY)
@@ -113,7 +114,7 @@ struct bt_aics_server {
 	uint8_t type;
 	uint8_t status;
 	struct bt_aics *inst;
-	char description[BT_AICS_MAX_DESC_SIZE];
+	char description[BT_AICS_DESC_BUF_SIZE];
 	struct bt_aics_cb *cb;
 
 	struct bt_gatt_service *service_p;

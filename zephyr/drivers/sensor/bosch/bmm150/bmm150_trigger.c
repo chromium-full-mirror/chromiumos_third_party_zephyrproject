@@ -27,7 +27,7 @@ static void bmm150_handle_interrupts(const void *arg)
 }
 
 #ifdef CONFIG_BMM150_TRIGGER_OWN_THREAD
-static K_THREAD_STACK_DEFINE(bmm150_thread_stack,
+static K_KERNEL_STACK_DEFINE(bmm150_thread_stack,
 			     CONFIG_BMM150_THREAD_STACK_SIZE);
 static struct k_thread bmm150_thread;
 
@@ -115,7 +115,7 @@ int bmm150_trigger_mode_init(const struct device *dev)
 	const struct bmm150_config *cfg = dev->config;
 
 	if (!device_is_ready(cfg->drdy_int.port)) {
-		LOG_ERR("INT device is not ready");
+		LOG_ERR_DEVICE_NOT_READY(cfg->drdy_int.port);
 		return -ENODEV;
 	}
 

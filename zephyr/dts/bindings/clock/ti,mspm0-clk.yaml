@@ -10,7 +10,7 @@ include: [clock-controller.yaml, base.yaml]
 
 properties:
   "#clock-cells":
-    const: 1
+    const: 0
 
   clocks:
     description: |
@@ -24,7 +24,4 @@ properties:
   clk-div:
     type: int
     description: |
-      Clock divider selction value. Valid range [2 ... 16].
-
-clock-cells:
-  - clk
+      Clock divider selection value. Valid range [2 ... 16].

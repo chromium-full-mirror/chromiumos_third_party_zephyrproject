@@ -1,6 +1,5 @@
 /*
- * Copyright (c) 2023 Nordic Semiconductor ASA
- *
+ * SPDX-FileCopyrightText: Copyright Nordic Semiconductor ASA
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -36,6 +35,25 @@ int usbh_device_interface_set(struct usb_device *const udev,
 			      const uint8_t iface, const uint8_t alt,
 			      const bool dry);
 
+/* Set USB device address */
+int usbh_device_set_address(struct usb_device *const udev, const uint8_t num);
+
+/* Get root USB device */
+struct usb_device *usbh_device_get_root(struct usbh_context *const ctx);
+
+/* Check if USB device is root */
+static inline bool usbh_device_is_root(struct usbh_context *const ctx,
+				       struct usb_device *const udev)
+{
+	return usbh_device_get_root(ctx) == udev;
+}
+
+/* Connect a new USB device */
+int usbh_device_connect(struct usbh_context *const ctx, struct usb_device *const udev);
+
+/* Disconnect USB device */
+void usbh_device_disconnect(struct usbh_context *ctx, struct usb_device *udev);
+
 /* Wrappers around to avoid glue UHC calls. */
 static inline struct uhc_transfer *usbh_xfer_alloc(struct usb_device *udev,
 						   const uint8_t ep,
@@ -62,14 +80,6 @@ static inline struct net_buf *usbh_xfer_buf_alloc(struct usb_device *udev,
 	struct usbh_context *const ctx = udev->ctx;
 
 	return uhc_xfer_buf_alloc(ctx->dev, size);
-}
-
-static inline int usbh_xfer_free(const struct usb_device *udev,
-				 struct uhc_transfer *const xfer)
-{
-	struct usbh_context *const ctx = udev->ctx;
-
-	return uhc_xfer_free(ctx->dev, xfer);
 }
 
 static inline void usbh_xfer_buf_free(const struct usb_device *udev,

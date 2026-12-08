@@ -11,6 +11,7 @@
 #include <zephyr/llext/llext.h>
 #include <zephyr/llext/llext_internal.h>
 #include <zephyr/kernel.h>
+#include <zephyr/arch/common/instr_mem.h>
 
 #include <zephyr/logging/log.h>
 LOG_MODULE_DECLARE(llext, CONFIG_LLEXT_LOG_LEVEL);
@@ -39,12 +40,74 @@ LOG_MODULE_DECLARE(llext, CONFIG_LLEXT_LOG_LEVEL);
 
 static const char ELF_MAGIC[] = {0x7f, 'E', 'L', 'F'};
 
+__weak int arch_elf_veneer_init(struct llext_loader *ldr, struct llext *ext)
+{
+	return 0;
+}
+
+#ifdef CONFIG_LLEXT_VENEERS
+int llext_reserve_veneers(struct llext_loader *ldr, struct llext *ext,
+			  bool (*needs_veneer)(uint32_t type), size_t size, size_t align)
+{
+	size_t n = 0;
+
+	for (unsigned int i = 0; i < ext->sect_cnt; i++) {
+		const elf_shdr_t *shdr = &ext->sect_hdrs[i];
+
+		if ((shdr->sh_type != SHT_REL && shdr->sh_type != SHT_RELA) ||
+		    shdr->sh_entsize == 0U ||
+		    (ext->sect_hdrs[shdr->sh_info].sh_flags & SHF_ALLOC) == 0U) {
+			continue;
+		}
+
+		for (size_t j = 0; j < shdr->sh_size / shdr->sh_entsize; j++) {
+			/* r_offset and r_info are common to REL and RELA */
+			elf_rela_t rel;
+			elf_sym_t sym;
+
+			if (llext_seek(ldr, shdr->sh_offset + j * shdr->sh_entsize) != 0 ||
+			    llext_read(ldr, &rel, sizeof(elf_rel_t)) != 0) {
+				return -EIO;
+			}
+
+			if (!needs_veneer(ELF_R_TYPE(rel.r_info))) {
+				continue;
+			}
+
+			if (llext_read_symbol(ldr, ext, &rel, &sym) != 0) {
+				return -EIO;
+			}
+
+			if (sym.st_shndx == SHN_UNDEF) {
+				n++;
+			}
+		}
+	}
+
+	if (n == 0U) {
+		return 0;
+	}
+
+	ldr->sects[LLEXT_MEM_VENEER].sh_size = n * size;
+	ldr->sects[LLEXT_MEM_VENEER].sh_addralign = align;
+	ldr->sects[LLEXT_MEM_VENEER].sh_type = SHT_NOBITS;
+	ldr->sects[LLEXT_MEM_VENEER].sh_flags = SHF_ALLOC | SHF_EXECINSTR;
+
+	LOG_DBG("Veneer table: %zu slot(s)", n);
+	return 0;
+}
+#endif /* CONFIG_LLEXT_VENEERS */
+
 const void *llext_loaded_sect_ptr(struct llext_loader *ldr, struct llext *ext, unsigned int sh_ndx)
 {
 	enum llext_mem mem_idx = ldr->sect_map[sh_ndx].mem_idx;
 
 	if (mem_idx == LLEXT_MEM_COUNT) {
 		return NULL;
+	}
+
+	if (ldr->sect_map[sh_ndx].detached) {
+		return llext_peek(ldr, ext->sect_hdrs[sh_ndx].sh_offset);
 	}
 
 	return (const uint8_t *)ext->mem[mem_idx] + ldr->sect_map[sh_ndx].offset;
@@ -107,7 +170,7 @@ static int llext_load_elf_data(struct llext_loader *ldr, struct llext *ext)
 
 	size_t sect_map_sz = ext->sect_cnt * sizeof(ldr->sect_map[0]);
 
-	ldr->sect_map = llext_alloc_data(sect_map_sz);
+	ldr->sect_map = llext_alloc_metadata(sect_map_sz);
 	if (!ldr->sect_map) {
 		LOG_ERR("Failed to allocate section map, size %zu", sect_map_sz);
 		return -ENOMEM;
@@ -116,6 +179,7 @@ static int llext_load_elf_data(struct llext_loader *ldr, struct llext *ext)
 	for (int i = 0; i < ext->sect_cnt; i++) {
 		ldr->sect_map[i].mem_idx = LLEXT_MEM_COUNT;
 		ldr->sect_map[i].offset = 0;
+		ldr->sect_map[i].detached = false;
 	}
 
 	ext->sect_hdrs = (elf_shdr_t *)llext_peek(ldr, ldr->hdr.e_shoff);
@@ -125,7 +189,7 @@ static int llext_load_elf_data(struct llext_loader *ldr, struct llext *ext)
 		size_t sect_hdrs_sz = ext->sect_cnt * sizeof(ext->sect_hdrs[0]);
 
 		ext->sect_hdrs_on_heap = true;
-		ext->sect_hdrs = llext_alloc_data(sect_hdrs_sz);
+		ext->sect_hdrs = llext_alloc_metadata(sect_hdrs_sz);
 		if (!ext->sect_hdrs) {
 			LOG_ERR("Failed to allocate section headers, size %zu", sect_hdrs_sz);
 			return -ENOMEM;
@@ -152,14 +216,15 @@ static int llext_load_elf_data(struct llext_loader *ldr, struct llext *ext)
  */
 static int llext_find_tables(struct llext_loader *ldr, struct llext *ext)
 {
-	int table_cnt, i;
+	int i;
 	int shstrtab_ndx = ldr->hdr.e_shstrndx;
 	int strtab_ndx = -1;
+	int symtab_ndx = -1;
 
 	memset(ldr->sects, 0, sizeof(ldr->sects));
 
-	/* Find symbol and string tables */
-	for (i = 0, table_cnt = 0; i < ext->sect_cnt && table_cnt < 3; ++i) {
+	/* Find symbol table and section-name string table. */
+	for (i = 0; i < ext->sect_cnt; ++i) {
 		elf_shdr_t *shdr = ext->sect_hdrs + i;
 
 		LOG_DBG("section %d at %#zx: name %d, type %d, flags %#zx, "
@@ -177,26 +242,41 @@ static int llext_find_tables(struct llext_loader *ldr, struct llext *ext)
 
 		if (shdr->sh_type == SHT_SYMTAB && ldr->hdr.e_type == ET_REL) {
 			LOG_DBG("symtab at %d", i);
-			memcpy(&ldr->sects[LLEXT_MEM_SYMTAB], shdr, sizeof(*shdr));
-			ldr->sect_map[i].mem_idx = LLEXT_MEM_SYMTAB;
+			symtab_ndx = i;
 			strtab_ndx = shdr->sh_link;
-			table_cnt++;
 		} else if (shdr->sh_type == SHT_DYNSYM && ldr->hdr.e_type == ET_DYN) {
 			LOG_DBG("dynsym at %d", i);
-			memcpy(&ldr->sects[LLEXT_MEM_SYMTAB], shdr, sizeof(*shdr));
-			ldr->sect_map[i].mem_idx = LLEXT_MEM_SYMTAB;
+			symtab_ndx = i;
 			strtab_ndx = shdr->sh_link;
-			table_cnt++;
 		} else if (shdr->sh_type == SHT_STRTAB && i == shstrtab_ndx) {
 			LOG_DBG("shstrtab at %d", i);
 			memcpy(&ldr->sects[LLEXT_MEM_SHSTRTAB], shdr, sizeof(*shdr));
 			ldr->sect_map[i].mem_idx = LLEXT_MEM_SHSTRTAB;
-			table_cnt++;
-		} else if (shdr->sh_type == SHT_STRTAB && i == strtab_ndx) {
-			LOG_DBG("strtab at %d", i);
-			memcpy(&ldr->sects[LLEXT_MEM_STRTAB], shdr, sizeof(*shdr));
-			ldr->sect_map[i].mem_idx = LLEXT_MEM_STRTAB;
-			table_cnt++;
+		}
+	}
+
+	if (symtab_ndx >= 0) {
+		elf_shdr_t *symtab = ext->sect_hdrs + symtab_ndx;
+
+		memcpy(&ldr->sects[LLEXT_MEM_SYMTAB], symtab, sizeof(*symtab));
+		ldr->sect_map[symtab_ndx].mem_idx = LLEXT_MEM_SYMTAB;
+	} else {
+		LOG_WRN("ELF has no symbol table, it may have been stripped");
+	}
+
+	if (strtab_ndx >= 0) {
+		if (strtab_ndx >= (int)ext->sect_cnt) {
+			LOG_ERR("String table index %d out of bounds, section count %u",
+				strtab_ndx, ext->sect_cnt);
+			return -ENOEXEC;
+		}
+
+		elf_shdr_t *strtab = ext->sect_hdrs + strtab_ndx;
+
+		if (strtab->sh_type == SHT_STRTAB) {
+			LOG_DBG("strtab at %d", strtab_ndx);
+			memcpy(&ldr->sects[LLEXT_MEM_STRTAB], strtab, sizeof(*strtab));
+			ldr->sect_map[strtab_ndx].mem_idx = LLEXT_MEM_STRTAB;
 		}
 	}
 
@@ -244,6 +324,13 @@ static int llext_map_sections(struct llext_loader *ldr, struct llext *ext,
 
 		name = llext_section_name(ldr, ext, shdr);
 
+		if (name == NULL) {
+			LOG_ERR("section %d has out of bounds string table index %d "
+				"for section name",
+				i, shdr->sh_name);
+			return -ENOEXEC;
+		}
+
 		if (ldr->sect_map[i].mem_idx != LLEXT_MEM_COUNT) {
 			LOG_DBG("section %d name %s already mapped to region %d",
 				i, name, ldr->sect_map[i].mem_idx);
@@ -262,6 +349,10 @@ static int llext_map_sections(struct llext_loader *ldr, struct llext *ext,
 				mem_idx = LLEXT_MEM_TEXT;
 			} else if (shdr->sh_flags & SHF_WRITE) {
 				mem_idx = LLEXT_MEM_DATA;
+#ifdef CONFIG_LLEXT_RODATA_NO_RELOC
+			} else if (strcmp(name, LLEXT_SECTION_RODATA_NO_RELOC) == 0) {
+				mem_idx = LLEXT_MEM_RODATA_NO_RELOC;
+#endif
 			} else {
 				mem_idx = LLEXT_MEM_RODATA;
 			}
@@ -280,6 +371,20 @@ static int llext_map_sections(struct llext_loader *ldr, struct llext *ext,
 			break;
 		}
 
+		/*
+		 * TLS sections (e.g. .tbss/.tdata) are not loaded as runtime
+		 * regions in an llext: the extension executes in one of the
+		 * loader's threads and shares that thread's TLS block. Local-exec
+		 * references only need the symbol's thread-pointer-relative offset,
+		 * which is carried in the relocation (st_value + TCB), so the
+		 * section itself is never mapped. Skipping also avoids a TLS
+		 * SHT_NOBITS section colliding with .bss in LLEXT_MEM_BSS.
+		 */
+		if (shdr->sh_flags & SHF_TLS) {
+			LOG_DBG("section %d name %s is TLS, not mapped", i, name);
+			continue;
+		}
+
 		/* Special exception for .exported_sym */
 		if (strcmp(name, ".exported_sym") == 0) {
 			mem_idx = LLEXT_MEM_EXPORT;
@@ -296,9 +401,22 @@ static int llext_map_sections(struct llext_loader *ldr, struct llext *ext,
 		case LLEXT_MEM_PREINIT:
 		case LLEXT_MEM_INIT:
 		case LLEXT_MEM_FINI:
-			if (shdr->sh_entsize != sizeof(void *) ||
-			    shdr->sh_size % shdr->sh_entsize != 0) {
-				LOG_ERR("Invalid %s array in section %d", name, i);
+			/*
+			 * Validate that the section is a valid array of pointers.
+			 * Both GCC and Clang may set sh_entsize to 0 (variable) or
+			 * sizeof(void *). Accept both and validate size is divisible
+			 * by pointer size, or allow any size if entsize is 0.
+			 */
+			if (shdr->sh_entsize != 0 && shdr->sh_entsize != sizeof(void *)) {
+				LOG_ERR("Invalid %s array entry size %zu in section %d",
+					name, (size_t)shdr->sh_entsize, i);
+				return -ENOEXEC;
+			}
+			if (shdr->sh_entsize != 0 && (shdr->sh_size % shdr->sh_entsize != 0)) {
+				LOG_ERR("Invalid %s array size %zu not multiple of entry size %zu "
+					"in section %d",
+					name, (size_t)shdr->sh_size,
+					(size_t)shdr->sh_entsize, i);
 				return -ENOEXEC;
 			}
 		default:
@@ -318,21 +436,24 @@ static int llext_map_sections(struct llext_loader *ldr, struct llext *ext,
 		 * regions.
 		 */
 		if (ldr_parm->section_detached && ldr_parm->section_detached(shdr)) {
+			void *detached_sect_ptr = llext_peek(ldr, shdr->sh_offset);
+
+			if (detached_sect_ptr == NULL) {
+				LOG_ERR("Peek of detached text section %s at ELF offset %p "
+					"unsupported or out of bounds",
+					name, (void *)shdr->sh_offset);
+				return -ENOTSUP;
+			}
+
 			if (mem_idx == LLEXT_MEM_TEXT &&
-			    !INSTR_FETCHABLE(llext_peek(ldr, shdr->sh_offset), shdr->sh_size)) {
-#ifdef CONFIG_ARC
+			    !arch_is_instr_mem(detached_sect_ptr, shdr->sh_size)) {
 				LOG_ERR("ELF buffer's detached text section %s not in instruction "
 					"memory: %p-%p",
-					name, (void *)(llext_peek(ldr, shdr->sh_offset)),
-					(void *)((char *)llext_peek(ldr, shdr->sh_offset) +
-						 shdr->sh_size));
+					name, detached_sect_ptr,
+					(void *)((char *)detached_sect_ptr + shdr->sh_size));
 				return -ENOEXEC;
-#else
-				LOG_WRN("Unknown if ELF buffer's detached text section %s is in "
-					"instruction memory; proceeding...",
-					name);
-#endif
 			}
+			ldr->sect_map[i].detached = true;
 			continue;
 		}
 
@@ -502,6 +623,17 @@ static int llext_map_sections(struct llext_loader *ldr, struct llext *ext,
 				continue;
 			}
 
+			/*
+			 * Some toolchains (e.g. Clang) merge the symbol string
+			 * table and the section header name table into a single
+			 * ELF section, making STRTAB and SHSTRTAB refer to the
+			 * same file region.  This is valid ELF; skip the check.
+			 */
+			if ((i == LLEXT_MEM_STRTAB && j == LLEXT_MEM_SHSTRTAB) ||
+			    (i == LLEXT_MEM_SHSTRTAB && j == LLEXT_MEM_STRTAB)) {
+				continue;
+			}
+
 			if (REGIONS_OVERLAP_ON(x, y, sh_offset)) {
 				LOG_ERR("Region %d ELF file range (%#zx-%#zx) "
 					"overlaps with %d (%#zx-%#zx)",
@@ -522,6 +654,12 @@ static int llext_map_sections(struct llext_loader *ldr, struct llext *ext,
 		enum llext_mem mem_idx = ldr->sect_map[i].mem_idx;
 
 		if (shdr->sh_type == SHT_REL || shdr->sh_type == SHT_RELA) {
+			if (shdr->sh_info >= ext->sect_cnt) {
+				LOG_ERR("Relocation section %d has invalid "
+					"target section index %zd",
+					i, (size_t)shdr->sh_info);
+				return -ENOEXEC;
+			}
 			enum llext_mem target_region = ldr->sect_map[shdr->sh_info].mem_idx;
 
 			if (target_region != LLEXT_MEM_COUNT) {
@@ -534,6 +672,13 @@ static int llext_map_sections(struct llext_loader *ldr, struct llext *ext,
 		}
 	}
 
+#ifdef CONFIG_LLEXT_RODATA_NO_RELOC
+	if (ldr->sects[LLEXT_MEM_RODATA_NO_RELOC].sh_flags & SHF_LLEXT_HAS_RELOCS) {
+		LOG_ERR("%s has relocations", LLEXT_SECTION_RODATA_NO_RELOC);
+		return -ENOEXEC;
+	}
+#endif
+
 	return 0;
 }
 
@@ -542,8 +687,6 @@ static int llext_count_export_syms(struct llext_loader *ldr, struct llext *ext)
 	size_t ent_size = ldr->sects[LLEXT_MEM_SYMTAB].sh_entsize;
 	size_t syms_size = ldr->sects[LLEXT_MEM_SYMTAB].sh_size;
 	int sym_cnt = syms_size / sizeof(elf_sym_t);
-	elf_shdr_t *str_region = ldr->sects + LLEXT_MEM_STRTAB;
-	size_t str_reg_size = str_region->sh_size;
 	const char *name;
 	elf_sym_t sym;
 	int i, ret;
@@ -570,17 +713,17 @@ static int llext_count_export_syms(struct llext_loader *ldr, struct llext *ext)
 			return ret;
 		}
 
-		if (sym.st_name >= str_reg_size) {
-			LOG_ERR("Invalid symbol name index %d in symbol %d",
-				sym.st_name, i);
-			return -ENOEXEC;
-		}
-
 		uint32_t stt = ELF_ST_TYPE(sym.st_info);
 		uint32_t stb = ELF_ST_BIND(sym.st_info);
 		uint32_t sect = sym.st_shndx;
 
 		name = llext_symbol_name(ldr, ext, &sym);
+
+		if (name == NULL) {
+			LOG_ERR("Out of bounds string table index for symbol name %d in symbol %d",
+				sym.st_name, i);
+			return -ENOEXEC;
+		}
 
 		if ((stt == STT_FUNC || stt == STT_OBJECT) && stb == STB_GLOBAL) {
 			LOG_DBG("function symbol %d, name %s, type tag %d, bind %d, sect %d",
@@ -600,7 +743,7 @@ static int llext_allocate_symtab(struct llext_loader *ldr, struct llext *ext)
 	struct llext_symtable *sym_tab = &ext->sym_tab;
 	size_t syms_size = sym_tab->sym_cnt * sizeof(struct llext_symbol);
 
-	sym_tab->syms = llext_alloc_data(syms_size);
+	sym_tab->syms = llext_alloc_metadata(syms_size);
 	if (!sym_tab->syms) {
 		return -ENOMEM;
 	}
@@ -608,6 +751,63 @@ static int llext_allocate_symtab(struct llext_loader *ldr, struct llext *ext)
 	ext->alloc_size += syms_size;
 
 	return 0;
+}
+
+/* Sorts symbol table using the heapsort algorithm in ascending order */
+static void llext_sort_symbols(struct llext_symtable *sym_tab)
+{
+	struct llext_symbol *syms = sym_tab->syms;
+	const size_t n = sym_tab->sym_cnt;
+	size_t i, parent, child;
+	struct llext_symbol tmp;
+
+	if (n <= 1) {
+		return;
+	}
+
+	/* Build max-heap: sift down from last parent to root */
+	for (i = (n >> 1); i > 0; i--) {
+		parent = i - 1;
+		tmp = syms[parent];
+
+		child = (parent << 1) + 1;
+		while (child < n) {
+			if (child + 1 < n && strcmp(syms[child + 1].name, syms[child].name) > 0) {
+				child++;
+			}
+			if (strcmp(syms[child].name, tmp.name) <= 0) {
+				break;
+			}
+			syms[parent] = syms[child];
+			parent = child;
+			child = (parent << 1) + 1;
+		}
+		syms[parent] = tmp;
+	}
+
+	/* Extract elements: swap root with last, then sift down */
+	for (i = n - 1; i > 0; i--) {
+		tmp = syms[0];
+		syms[0] = syms[i];
+		syms[i] = tmp;
+
+		parent = 0;
+		tmp = syms[0];
+
+		child = 1;
+		while (child < i) {
+			if (child + 1 < i && strcmp(syms[child + 1].name, syms[child].name) > 0) {
+				child++;
+			}
+			if (strcmp(syms[child].name, tmp.name) <= 0) {
+				break;
+			}
+			syms[parent] = syms[child];
+			parent = child;
+			child = (parent << 1) + 1;
+		}
+		syms[parent] = tmp;
+	}
 }
 
 static int llext_export_symbols(struct llext_loader *ldr, struct llext *ext,
@@ -633,7 +833,7 @@ static int llext_export_symbols(struct llext_loader *ldr, struct llext *ext,
 		return 0;
 	}
 
-	exp_tab->syms = llext_alloc_data(exp_tab->sym_cnt * sizeof(struct llext_symbol));
+	exp_tab->syms = llext_alloc_metadata(exp_tab->sym_cnt * sizeof(struct llext_symbol));
 	if (!exp_tab->syms) {
 		return -ENOMEM;
 	}
@@ -661,6 +861,8 @@ static int llext_export_symbols(struct llext_loader *ldr, struct llext *ext,
 		exp_tab->syms[i].addr = sym->addr;
 		LOG_DBG("sym %p name %s", sym->addr, sym->name);
 	}
+
+	llext_sort_symbols(exp_tab);
 
 	return 0;
 }
@@ -700,7 +902,19 @@ static int llext_copy_symbols(struct llext_loader *ldr, struct llext *ext,
 
 		if ((stt == STT_FUNC || stt == STT_OBJECT) &&
 		    stb == STB_GLOBAL && shndx != SHN_UNDEF) {
+			if (shndx >= ext->sect_cnt) {
+				LOG_ERR("Symbol %d has invalid section index %u", i, shndx);
+				return -ENOEXEC;
+			}
+
 			const char *name = llext_symbol_name(ldr, ext, &sym);
+
+			if (name == NULL) {
+				LOG_ERR("Symbol %d has out of bounds string table index %d for "
+					"symbol name",
+					i, sym.st_name);
+				return -ENOEXEC;
+			}
 
 			__ASSERT(j <= sym_tab->sym_cnt, "Miscalculated symbol number %u\n", j);
 
@@ -741,24 +955,7 @@ static int llext_copy_symbols(struct llext_loader *ldr, struct llext *ext,
 		}
 	}
 
-	return 0;
-}
-
-static int llext_validate_sections_name(struct llext_loader *ldr, struct llext *ext)
-{
-	const elf_shdr_t *shstrtab = ldr->sects + LLEXT_MEM_SHSTRTAB;
-	size_t shstrtab_size = shstrtab->sh_size;
-	int i;
-
-	for (i = 0; i < ext->sect_cnt; i++) {
-		elf_shdr_t *shdr = ext->sect_hdrs + i;
-
-		if (shdr->sh_name >= shstrtab_size) {
-			LOG_ERR("Invalid section name index %d in section %d",
-				shdr->sh_name, i);
-			return -ENOEXEC;
-		}
-	}
+	llext_sort_symbols(sym_tab);
 
 	return 0;
 }
@@ -809,16 +1006,17 @@ int do_llext_load(struct llext_loader *ldr, struct llext *ext,
 		goto out;
 	}
 
-	ret = llext_validate_sections_name(ldr, ext);
-	if (ret != 0) {
-		LOG_ERR("Failed to validate ELF section names, ret %d", ret);
-		goto out;
-	}
-
 	LOG_DBG("Mapping ELF sections...");
 	ret = llext_map_sections(ldr, ext, ldr_parm);
 	if (ret != 0) {
 		LOG_ERR("Failed to map ELF sections, ret %d", ret);
+		goto out;
+	}
+
+	LOG_DBG("Initializing veneer table...");
+	ret = arch_elf_veneer_init(ldr, ext);
+	if (ret != 0) {
+		LOG_ERR("Failed to initialize veneer table, ret %d", ret);
 		goto out;
 	}
 
@@ -829,25 +1027,34 @@ int do_llext_load(struct llext_loader *ldr, struct llext *ext,
 		goto out;
 	}
 
-	LOG_DBG("Counting exported symbols...");
-	ret = llext_count_export_syms(ldr, ext);
-	if (ret != 0) {
-		LOG_ERR("Failed to count exported ELF symbols, ret %d", ret);
-		goto out;
-	}
+	/*
+	 * The table of global symbols is only read by the Xtensa linking code
+	 * and, with CONFIG_LLEXT_IMPORT_ALL_GLOBALS, to build the export table;
+	 * debug builds keep it for inspection. Skip it otherwise, as it can be
+	 * large and is allocated when the heap is at its fullest.
+	 */
+	if (IS_ENABLED(CONFIG_XTENSA) || IS_ENABLED(CONFIG_LLEXT_IMPORT_ALL_GLOBALS) ||
+	    IS_ENABLED(CONFIG_LLEXT_LOG_LEVEL_DBG)) {
+		LOG_DBG("Counting exported symbols...");
+		ret = llext_count_export_syms(ldr, ext);
+		if (ret != 0) {
+			LOG_ERR("Failed to count exported ELF symbols, ret %d", ret);
+			goto out;
+		}
 
-	LOG_DBG("Allocating memory for symbol table...");
-	ret = llext_allocate_symtab(ldr, ext);
-	if (ret != 0) {
-		LOG_ERR("Failed to allocate extension symbol table, ret %d", ret);
-		goto out;
-	}
+		LOG_DBG("Allocating memory for symbol table...");
+		ret = llext_allocate_symtab(ldr, ext);
+		if (ret != 0) {
+			LOG_ERR("Failed to allocate extension symbol table, ret %d", ret);
+			goto out;
+		}
 
-	LOG_DBG("Copying symbols...");
-	ret = llext_copy_symbols(ldr, ext, ldr_parm);
-	if (ret != 0) {
-		LOG_ERR("Failed to copy symbols, ret %d", ret);
-		goto out;
+		LOG_DBG("Copying symbols...");
+		ret = llext_copy_symbols(ldr, ext, ldr_parm);
+		if (ret != 0) {
+			LOG_ERR("Failed to copy symbols, ret %d", ret);
+			goto out;
+		}
 	}
 
 	if (ldr_parm->relocate_local) {
@@ -865,8 +1072,10 @@ int do_llext_load(struct llext_loader *ldr, struct llext *ext,
 		goto out;
 	}
 
-	if (!ldr_parm->pre_located) {
-		llext_adjust_mmu_permissions(ext);
+	ret = llext_mem_finalize(ldr, ext, ldr_parm);
+	if (ret != 0) {
+		LOG_ERR("Failed to finalize extension memory, ret %d", ret);
+		goto out;
 	}
 
 out:
@@ -879,12 +1088,12 @@ out:
 		llext_free_inspection_data(ldr, ext);
 	}
 
-	/* Until proper inter-llext linking is implemented, the symbol table is
-	 * not useful outside of the loading process; keep it only if debugging
+	/* The symbol table is not useful outside of the loading process (links
+	 * between extensions use the export table); keep it only if debugging
 	 * is enabled and no error is detected.
 	 */
 	if (!(IS_ENABLED(CONFIG_LLEXT_LOG_LEVEL_DBG) && ret == 0)) {
-		llext_free(ext->sym_tab.syms);
+		llext_free_metadata(ext->sym_tab.syms);
 		ext->sym_tab.sym_cnt = 0;
 		ext->sym_tab.syms = NULL;
 	}
@@ -897,9 +1106,15 @@ out:
 		 * such as regions and exported symbols.
 		 */
 		llext_free_regions(ext);
-		llext_free(ext->exp_tab.syms);
+		llext_free_metadata(ext->exp_tab.syms);
 		ext->exp_tab.sym_cnt = 0;
 		ext->exp_tab.syms = NULL;
+
+		if (ext->sect_hdrs_on_heap) {
+			llext_free_metadata(ext->sect_hdrs);
+		}
+		ext->sect_hdrs = NULL;
+		ext->sect_hdrs_on_heap = false;
 	} else {
 		LOG_DBG("Loaded llext: %zu bytes in heap, .text at %p, .rodata at %p",
 			ext->alloc_size, ext->mem[LLEXT_MEM_TEXT], ext->mem[LLEXT_MEM_RODATA]);
@@ -914,7 +1129,7 @@ int llext_free_inspection_data(struct llext_loader *ldr, struct llext *ext)
 {
 	if (ldr->sect_map) {
 		ext->alloc_size -= ext->sect_cnt * sizeof(ldr->sect_map[0]);
-		llext_free(ldr->sect_map);
+		llext_free_metadata(ldr->sect_map);
 		ldr->sect_map = NULL;
 	}
 

@@ -1,16 +1,12 @@
 /*
- * Copyright (c) 2024 Analog Devices, Inc.
+ * Copyright (c) 2024-2026 Analog Devices, Inc.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <arm/armv7-m.dtsi>
 #include <adi/max32/max32xxx.dtsi>
+#include <adi/max32/max32xxx-m4.dtsi>
 #include <zephyr/dt-bindings/dma/max32672_dma.h>
-
-&sram0 {
-	reg = <0x20000000 DT_SIZE_K(16)>;
-};
 
 &clk_inro {
 	clock-frequency = <DT_FREQ_K(80)>;
@@ -20,9 +16,25 @@
 	clocks = <&gcr ADI_MAX32_CLOCK_BUS1 21>;
 };
 
+&wdt0 {
+	clocks = <&gcr ADI_MAX32_CLOCK_BUS1 4>;
+};
+
 /delete-node/ &clk_iso;
 
 /delete-node/ &rtc_counter;
+
+/* MAX32672 external clocks. */
+/ {
+	clocks {
+		clk_extclk2: clk_extclk2 {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <0>;
+			status = "disabled";
+		};
+	};
+};
 
 &adc {
 	compatible = "adi,max32-adc-sar", "adi,max32-adc";
@@ -38,6 +50,11 @@
 /* MAX32672 extra peripherals. */
 / {
 	soc {
+		sram0: memory@20000000 {
+			compatible = "mmio-sram";
+			reg = <0x20000000 DT_SIZE_K(16)>;
+		};
+
 		sram1: memory@20004000 {
 			compatible = "mmio-sram";
 			reg = <0x20004000 DT_SIZE_K(16)>;
@@ -73,6 +90,26 @@
 			reg = <0x2002e000 DT_SIZE_K(16)>;
 		};
 
+		wdt1: watchdog@40003400 {
+			compatible = "adi,max32-watchdog";
+			reg = <0x40003400 0x400>;
+			interrupts = <57 0>;
+			clocks = <&gcr ADI_MAX32_CLOCK_BUS1 5>;
+			clock-source = <ADI_MAX32_PRPH_CLK_SRC_PCLK>;
+			status = "disabled";
+		};
+
+		dma0: dma@40028000 {
+			compatible = "adi,max32-dma";
+			reg = <0x40028000 0x1000>;
+			clocks = <&gcr ADI_MAX32_CLOCK_BUS0 5>;
+			interrupts = <28 0>, <29 0>, <30 0>, <31 0>, <68 0>, <69 0>, <70 0>, <71 0>,
+				     <72 0>, <73 0>, <74 0>, <75 0>;
+			dma-channels = <12>;
+			#dma-cells = <2>;
+			status = "disabled";
+		};
+
 		flc1: flash_controller@40029400 {
 			compatible = "adi,max32-flash-controller";
 			reg = <0x40029400 0x400>;
@@ -87,35 +124,6 @@
 				write-block-size = <16>;
 				erase-block-size = <8192>;
 			};
-		};
-
-		uart3: serial@40145000 {
-			compatible = "adi,max32-uart";
-			reg = <0x40145000 0x1000>;
-			clocks = <&gcr ADI_MAX32_CLOCK_BUS2 2>;
-			clock-source = <ADI_MAX32_PRPH_CLK_SRC_PCLK>;
-			interrupts = <88 0>;
-			status = "disabled";
-		};
-
-		dma0: dma@40028000 {
-			compatible = "adi,max32-dma";
-			reg = <0x40028000 0x1000>;
-			clocks = <&gcr ADI_MAX32_CLOCK_BUS0 5>;
-			interrupts = <28 0>, <29 0>, <30 0>, <31 0>, <68 0>, <69 0>, <70 0>, <71 0>,
-				     <72 0>, <73 0>, <74 0>, <75 0>;
-			dma-channels = <12>;
-			status = "disabled";
-			#dma-cells = <2>;
-		};
-
-		wdt1: watchdog@40003400 {
-			compatible = "adi,max32-watchdog";
-			reg = <0x40003400 0x400>;
-			interrupts = <57 0>;
-			clocks = <&gcr ADI_MAX32_CLOCK_BUS1 5>;
-			clock-source = <ADI_MAX32_PRPH_CLK_SRC_PCLK>;
-			status = "disabled";
 		};
 
 		spi0: spi@40046000 {
@@ -148,14 +156,21 @@
 			status = "disabled";
 		};
 
+		rtc_counter: rtc_counter@40106000 {
+			compatible = "adi,max32-rtc-counter";
+			reg = <0x40106000 0x400>;
+			interrupts = <3 0>;
+			status = "disabled";
+		};
+
 		lptimer0: timer@40114000 {
 			compatible = "adi,max32-timer";
 			reg = <0x40114000 0x1000>;
 			interrupts = <9 0>;
-			status = "disabled";
-			clocks = <&gcr ADI_MAX32_CLOCK_BUS2 0>;
+			clocks = <&gcr ADI_MAX32_CLOCK_BUS2 0>, <&clk_extclk2>;
 			clock-source = <ADI_MAX32_PRPH_CLK_SRC_PCLK>;
 			prescaler = <1>;
+			status = "disabled";
 
 			counter {
 				compatible = "adi,max32-counter";
@@ -167,10 +182,10 @@
 			compatible = "adi,max32-timer";
 			reg = <0x40115000 0x1000>;
 			interrupts = <10 0>;
-			status = "disabled";
-			clocks = <&gcr ADI_MAX32_CLOCK_BUS2 1>;
+			clocks = <&gcr ADI_MAX32_CLOCK_BUS2 1>, <&clk_extclk2>;
 			clock-source = <ADI_MAX32_PRPH_CLK_SRC_PCLK>;
 			prescaler = <1>;
+			status = "disabled";
 
 			counter {
 				compatible = "adi,max32-counter";
@@ -178,10 +193,12 @@
 			};
 		};
 
-		rtc_counter: rtc_counter@40106000 {
-			compatible = "adi,max32-rtc-counter";
-			reg = <0x40106000 0x400>;
-			interrupts = <3 0>;
+		uart3: serial@40145000 {
+			compatible = "adi,max32-uart";
+			reg = <0x40145000 0x1000>;
+			clocks = <&gcr ADI_MAX32_CLOCK_BUS2 2>;
+			clock-source = <ADI_MAX32_PRPH_CLK_SRC_PCLK>;
+			interrupts = <88 0>;
 			status = "disabled";
 		};
 	};

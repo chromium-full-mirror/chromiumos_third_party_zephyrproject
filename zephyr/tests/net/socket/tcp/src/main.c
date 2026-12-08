@@ -28,6 +28,7 @@ LOG_MODULE_REGISTER(net_test, CONFIG_NET_SOCKETS_LOG_LEVEL);
 
 #define ANY_PORT 0
 #define SERVER_PORT 4242
+#define CLIENT_PORT 4243
 
 #define MAX_CONNS 5
 
@@ -80,6 +81,10 @@ static void test_accept(int sock, int *new_sock, struct net_sockaddr *addr,
 {
 	zassert_not_null(new_sock, "null newsock");
 
+	if ((addr != NULL) && (addrlen != NULL)) {
+		(void)memset(addr, 0, *addrlen);
+	}
+
 	*new_sock = zsock_accept(sock, addr, addrlen);
 	zassert_true(*new_sock >= 0, "accept failed");
 }
@@ -88,6 +93,10 @@ static void test_accept_timeout(int sock, int *new_sock, struct net_sockaddr *ad
 				net_socklen_t *addrlen)
 {
 	zassert_not_null(new_sock, "null newsock");
+
+	if ((addr != NULL) && (addrlen != NULL)) {
+		(void)memset(addr, 0, *addrlen);
+	}
 
 	*new_sock = zsock_accept(sock, addr, addrlen);
 	zassert_equal(*new_sock, -1, "accept succeed");
@@ -141,7 +150,7 @@ static void test_recvmsg(int sock,
 	recved = zsock_recvmsg(sock, msg, flags);
 
 	zassert_equal(recved, expected,
-		      "line %d, unexpected received bytes (%d vs %d)",
+		      "line %d, unexpected received bytes (%zd vs %zu)",
 		      line, recved, expected);
 }
 
@@ -225,6 +234,20 @@ static void test_context_cleanup(void)
 		      "Not all TCP contexts properly cleaned up");
 }
 
+/* Control the packet drop ratio at the loopback adapter */
+static void set_packet_loss_ratio(void)
+{
+	/* drop one every 8 packets */
+	zassert_equal(loopback_set_packet_drop_ratio(0.125f), 0,
+		      "Error setting packet drop rate");
+}
+
+static void restore_packet_loss_ratio(void)
+{
+	/* no packet dropping any more */
+	zassert_equal(loopback_set_packet_drop_ratio(0.0f), 0,
+		      "Error setting packet drop rate");
+}
 
 ZTEST_USER(net_socket_tcp, test_v4_send_recv)
 {
@@ -296,7 +319,420 @@ ZTEST_USER(net_socket_tcp, test_v6_send_recv)
 	k_sleep(TCP_TEARDOWN_TIMEOUT);
 }
 
-/* Test the stack behavior with a resonable sized block data, be sure to have multiple packets */
+static void test_recv_before_eof_common(int family)
+{
+	/* Data received before the peer gracefully closes the connection should
+	 * still be readable with recv() before EOF (0) is returned.
+	 */
+	int c_sock;
+	int s_sock;
+	int new_sock;
+	struct net_sockaddr_in c_saddr4;
+	struct net_sockaddr_in s_saddr4;
+	struct net_sockaddr_in6 c_saddr6;
+	struct net_sockaddr_in6 s_saddr6;
+	struct net_sockaddr *s_saddr;
+	net_socklen_t saddrlen;
+	struct net_sockaddr addr;
+	net_socklen_t addrlen = sizeof(addr);
+	char rx_buf[30] = {0};
+	ssize_t recved;
+
+	if (family == NET_AF_INET) {
+		prepare_sock_tcp_v4(MY_IPV4_ADDR, ANY_PORT, &c_sock, &c_saddr4);
+		prepare_sock_tcp_v4(MY_IPV4_ADDR, SERVER_PORT, &s_sock, &s_saddr4);
+		s_saddr = (struct net_sockaddr *)&s_saddr4;
+		saddrlen = sizeof(s_saddr4);
+	} else {
+		prepare_sock_tcp_v6(MY_IPV6_ADDR, ANY_PORT, &c_sock, &c_saddr6);
+		prepare_sock_tcp_v6(MY_IPV6_ADDR, SERVER_PORT, &s_sock, &s_saddr6);
+		s_saddr = (struct net_sockaddr *)&s_saddr6;
+		saddrlen = sizeof(s_saddr6);
+	}
+
+	test_bind(s_sock, s_saddr, saddrlen);
+	test_listen(s_sock);
+
+	test_connect(c_sock, s_saddr, saddrlen);
+
+	test_accept(s_sock, &new_sock, &addr, &addrlen);
+
+	/* Server sends some data and immediately closes the connection. */
+	test_send(new_sock, TEST_STR_SMALL, strlen(TEST_STR_SMALL), 0);
+	test_close(new_sock);
+
+	/* Let the data and FIN packets pass through. */
+	k_msleep(THREAD_SLEEP);
+
+	/* Client should be able to read the data first... */
+	recved = zsock_recv(c_sock, rx_buf, sizeof(rx_buf), 0);
+	zassert_equal(recved, strlen(TEST_STR_SMALL),
+		      "unexpected received bytes (%zd)", recved);
+	zassert_equal(strncmp(rx_buf, TEST_STR_SMALL, strlen(TEST_STR_SMALL)),
+		      0, "unexpected data");
+
+	/* ...and only then get EOF (0). */
+	recved = zsock_recv(c_sock, rx_buf, sizeof(rx_buf), 0);
+	zassert_equal(recved, 0, "expected EOF, got %zd", recved);
+
+	test_close(c_sock);
+	test_close(s_sock);
+
+	k_sleep(TCP_TEARDOWN_TIMEOUT);
+}
+
+ZTEST_USER(net_socket_tcp, test_v4_recv_before_eof)
+{
+	test_recv_before_eof_common(NET_AF_INET);
+}
+
+ZTEST_USER(net_socket_tcp, test_v6_recv_before_eof)
+{
+	test_recv_before_eof_common(NET_AF_INET6);
+}
+
+static void test_recv_before_rst_common(int family)
+{
+	/* Data received before the peer abruptly closes the connection (RST)
+	 * should still be readable with recv() before an error is returned.
+	 *
+	 * The peer is forced to send a RST instead of a graceful FIN by enabling
+	 * the SO_LINGER socket option with a zero linger timeout before close().
+	 */
+	int c_sock;
+	int s_sock;
+	int new_sock;
+	struct net_sockaddr_in c_saddr4;
+	struct net_sockaddr_in s_saddr4;
+	struct net_sockaddr_in6 c_saddr6;
+	struct net_sockaddr_in6 s_saddr6;
+	struct net_sockaddr *s_saddr;
+	net_socklen_t saddrlen;
+	struct net_sockaddr addr;
+	net_socklen_t addrlen = sizeof(addr);
+	struct net_linger linger_opt = {
+		.l_onoff = 1,
+		.l_linger = 0,
+	};
+	char rx_buf[30] = {0};
+	char rx_buf2[30] = {0};
+	ssize_t recved_data;
+	ssize_t recved_eof;
+	int recv_errno;
+	int ret;
+
+	if (family == NET_AF_INET) {
+		prepare_sock_tcp_v4(MY_IPV4_ADDR, ANY_PORT, &c_sock, &c_saddr4);
+		prepare_sock_tcp_v4(MY_IPV4_ADDR, SERVER_PORT, &s_sock, &s_saddr4);
+		s_saddr = (struct net_sockaddr *)&s_saddr4;
+		saddrlen = sizeof(s_saddr4);
+	} else {
+		prepare_sock_tcp_v6(MY_IPV6_ADDR, ANY_PORT, &c_sock, &c_saddr6);
+		prepare_sock_tcp_v6(MY_IPV6_ADDR, SERVER_PORT, &s_sock, &s_saddr6);
+		s_saddr = (struct net_sockaddr *)&s_saddr6;
+		saddrlen = sizeof(s_saddr6);
+	}
+
+	test_bind(s_sock, s_saddr, saddrlen);
+	test_listen(s_sock);
+
+	test_connect(c_sock, s_saddr, saddrlen);
+
+	test_accept(s_sock, &new_sock, &addr, &addrlen);
+
+	/* Server sends some data... */
+	test_send(new_sock, TEST_STR_SMALL, strlen(TEST_STR_SMALL), 0);
+
+	/* ...and forces an abrupt close (RST) by setting SO_LINGER with a zero
+	 * timeout before closing the socket.
+	 */
+	ret = zsock_setsockopt(new_sock, ZSOCK_SOL_SOCKET, ZSOCK_SO_LINGER,
+			       &linger_opt, sizeof(linger_opt));
+	zassert_equal(ret, 0, "setsockopt SO_LINGER failed (%d)", errno);
+
+	test_close(new_sock);
+
+	/* Let the data and RST packets pass through. */
+	k_msleep(THREAD_SLEEP);
+
+	/* Client should still be able to read the data first... */
+	recved_data = zsock_recv(c_sock, rx_buf, sizeof(rx_buf), 0);
+
+	/* ...and only then get an error indicating the connection was reset. */
+	recved_eof = zsock_recv(c_sock, rx_buf2, sizeof(rx_buf2), 0);
+	recv_errno = errno;
+
+	/* Clean up before evaluating the result, so that a failed assertion
+	 * does not leak the bound port and poison subsequent test cases.
+	 */
+	test_close(c_sock);
+	test_close(s_sock);
+
+	k_sleep(TCP_TEARDOWN_TIMEOUT);
+
+	zassert_equal(recved_data, strlen(TEST_STR_SMALL),
+		      "unexpected received bytes (%zd)", recved_data);
+	zassert_equal(strncmp(rx_buf, TEST_STR_SMALL, strlen(TEST_STR_SMALL)),
+		      0, "unexpected data");
+
+	zassert_equal(recved_eof, -1, "expected error, got %zd", recved_eof);
+	zassert_equal(recv_errno, ECONNRESET, "unexpected errno value: %d",
+		      recv_errno);
+}
+
+ZTEST_USER(net_socket_tcp, test_v4_recv_before_rst)
+{
+	test_recv_before_rst_common(NET_AF_INET);
+}
+
+ZTEST_USER(net_socket_tcp, test_v6_recv_before_rst)
+{
+	test_recv_before_rst_common(NET_AF_INET6);
+}
+
+static void test_so_linger_common(int family)
+{
+	/* SO_LINGER with a non-zero timeout makes close() block until the
+	 * connection is closed by the stack (or the timeout expires). A normal
+	 * graceful close on the loopback interface completes well before the
+	 * timeout, so the peer must observe a graceful EOF rather than a RST.
+	 */
+	int c_sock;
+	int s_sock;
+	int new_sock;
+	struct net_sockaddr_in c_saddr4;
+	struct net_sockaddr_in s_saddr4;
+	struct net_sockaddr_in6 c_saddr6;
+	struct net_sockaddr_in6 s_saddr6;
+	struct net_sockaddr *s_saddr;
+	net_socklen_t saddrlen;
+	struct net_sockaddr addr;
+	net_socklen_t addrlen = sizeof(addr);
+	struct net_linger linger_opt = {
+		.l_onoff = 1,
+		.l_linger = 3,
+	};
+	struct net_linger got_opt = { 0 };
+	net_socklen_t optlen = sizeof(got_opt);
+	char rx_buf[30] = {0};
+	char rx_buf2[30] = {0};
+	ssize_t recved;
+	int64_t close_start;
+	int64_t close_ms;
+	int ret;
+
+	if (family == NET_AF_INET) {
+		prepare_sock_tcp_v4(MY_IPV4_ADDR, ANY_PORT, &c_sock, &c_saddr4);
+		prepare_sock_tcp_v4(MY_IPV4_ADDR, SERVER_PORT, &s_sock, &s_saddr4);
+		s_saddr = (struct net_sockaddr *)&s_saddr4;
+		saddrlen = sizeof(s_saddr4);
+	} else {
+		prepare_sock_tcp_v6(MY_IPV6_ADDR, ANY_PORT, &c_sock, &c_saddr6);
+		prepare_sock_tcp_v6(MY_IPV6_ADDR, SERVER_PORT, &s_sock, &s_saddr6);
+		s_saddr = (struct net_sockaddr *)&s_saddr6;
+		saddrlen = sizeof(s_saddr6);
+	}
+
+	test_bind(s_sock, s_saddr, saddrlen);
+	test_listen(s_sock);
+
+	test_connect(c_sock, s_saddr, saddrlen);
+
+	test_accept(s_sock, &new_sock, &addr, &addrlen);
+
+	/* Enable SO_LINGER on the client and read it back. */
+	ret = zsock_setsockopt(c_sock, ZSOCK_SOL_SOCKET, ZSOCK_SO_LINGER,
+			       &linger_opt, sizeof(linger_opt));
+	zassert_equal(ret, 0, "setsockopt SO_LINGER failed (%d)", errno);
+
+	ret = zsock_getsockopt(c_sock, ZSOCK_SOL_SOCKET, ZSOCK_SO_LINGER,
+			       &got_opt, &optlen);
+	zassert_equal(ret, 0, "getsockopt SO_LINGER failed (%d)", errno);
+	zassert_equal(got_opt.l_onoff, linger_opt.l_onoff,
+		      "unexpected l_onoff (%d)", got_opt.l_onoff);
+	zassert_equal(got_opt.l_linger, linger_opt.l_linger,
+		      "unexpected l_linger (%d)", got_opt.l_linger);
+
+	/* Client sends some data and then closes with SO_LINGER set. */
+	test_send(c_sock, TEST_STR_SMALL, strlen(TEST_STR_SMALL), 0);
+
+	close_start = k_uptime_get();
+	ret = zsock_close(c_sock);
+	close_ms = k_uptime_get() - close_start;
+	zassert_equal(ret, 0, "close failed (%d)", errno);
+	zassert_true(close_ms < MSEC_PER_SEC * linger_opt.l_linger,
+		     "close blocked until the linger timeout (%lld ms)",
+		     close_ms);
+
+	/* Server reads the data the client sent before closing... */
+	recved = zsock_recv(new_sock, rx_buf, sizeof(rx_buf), 0);
+	zassert_equal(recved, strlen(TEST_STR_SMALL),
+		      "unexpected received bytes (%zd)", recved);
+	zassert_equal(strncmp(rx_buf, TEST_STR_SMALL, strlen(TEST_STR_SMALL)),
+		      0, "unexpected data");
+
+	/* ...and then a graceful EOF (0), not a RST. */
+	recved = zsock_recv(new_sock, rx_buf2, sizeof(rx_buf2), 0);
+	zassert_equal(recved, 0, "expected graceful EOF, got %zd", recved);
+
+	test_close(new_sock);
+	test_close(s_sock);
+
+	k_sleep(TCP_TEARDOWN_TIMEOUT);
+}
+
+ZTEST_USER(net_socket_tcp, test_v4_so_linger)
+{
+	test_so_linger_common(NET_AF_INET);
+}
+
+ZTEST_USER(net_socket_tcp, test_v6_so_linger)
+{
+	test_so_linger_common(NET_AF_INET6);
+}
+
+#define TCP_CLOSE_FAILURE_TIMEOUT 90000
+
+ZTEST(net_socket_tcp, test_z_so_linger_timeout)
+{
+	/* When SO_LINGER is enabled with a non-zero timeout and the graceful
+	 * close cannot complete (communication is broken), close() must block
+	 * for about the linger period and then the connection must be aborted
+	 * with a RST instead of lingering on the FIN retransmissions.
+	 */
+	struct net_sockaddr_in c_saddr;
+	struct net_sockaddr_in s_saddr;
+	struct net_sockaddr addr;
+	net_socklen_t addrlen = sizeof(addr);
+	struct net_linger linger_opt = {
+		.l_onoff = 1,
+		.l_linger = 1,
+	};
+	int c_sock;
+	int s_sock;
+	int new_sock;
+	int count_before = 0;
+	int count_after = 0;
+	int64_t close_start;
+	int64_t close_ms;
+	int ret;
+
+	restore_packet_loss_ratio();
+
+	prepare_sock_tcp_v4(MY_IPV4_ADDR, ANY_PORT, &c_sock, &c_saddr);
+	prepare_sock_tcp_v4(MY_IPV4_ADDR, SERVER_PORT, &s_sock, &s_saddr);
+
+	test_bind(s_sock, (struct net_sockaddr *)&s_saddr, sizeof(s_saddr));
+	test_listen(s_sock);
+
+	test_connect(c_sock, (struct net_sockaddr *)&s_saddr, sizeof(s_saddr));
+	test_accept(s_sock, &new_sock, &addr, &addrlen);
+
+	ret = zsock_setsockopt(c_sock, ZSOCK_SOL_SOCKET, ZSOCK_SO_LINGER,
+			       &linger_opt, sizeof(linger_opt));
+	zassert_equal(ret, 0, "setsockopt SO_LINGER failed (%d)", errno);
+
+	net_context_foreach(calc_net_context, &count_before);
+
+	/* Break communication so the graceful close cannot complete. */
+	loopback_set_packet_drop_ratio(1.0f);
+
+	close_start = k_uptime_get();
+	ret = zsock_close(c_sock);
+	close_ms = k_uptime_get() - close_start;
+	zassert_equal(ret, 0, "close failed (%d)", errno);
+
+	/* close() must have blocked for roughly the linger timeout (1s) before
+	 * the connection was aborted, then returned.
+	 */
+	zassert_true(close_ms >= 500 && close_ms <= 3000,
+		     "unexpected close duration %lld ms", close_ms);
+
+	/* The aborted connection's context must be released. */
+	wait_for_n_tcp_contexts(count_before - 1,
+				K_MSEC(TCP_CLOSE_FAILURE_TIMEOUT));
+	net_context_foreach(calc_net_context, &count_after);
+	zassert_equal(count_before - 1, count_after,
+		      "net_context still in use (before %d vs after %d)",
+		      count_before - 1, count_after);
+
+	restore_packet_loss_ratio();
+
+	test_close(new_sock);
+	test_close(s_sock);
+
+	test_context_cleanup();
+}
+
+static void test_accept_after_client_close_common(int af)
+{
+	int c_sock;
+	int s_sock;
+	int new_sock;
+	struct net_sockaddr_in6 c_saddr;
+	struct net_sockaddr_in6 s_saddr;
+	struct net_sockaddr_in6 addr;
+	net_socklen_t addrlen;
+	char rx_buf[sizeof(TEST_STR_SMALL)];
+
+	switch (af) {
+	case NET_AF_INET:
+		prepare_sock_tcp_v4(MY_IPV4_ADDR, ANY_PORT, &c_sock,
+				    (struct net_sockaddr_in *)&c_saddr);
+		prepare_sock_tcp_v4(MY_IPV4_ADDR, SERVER_PORT, &s_sock,
+				    (struct net_sockaddr_in *)&s_saddr);
+		addrlen = sizeof(struct net_sockaddr_in);
+		break;
+	case NET_AF_INET6:
+		prepare_sock_tcp_v6(MY_IPV6_ADDR, ANY_PORT, &c_sock, &c_saddr);
+		prepare_sock_tcp_v6(MY_IPV6_ADDR, SERVER_PORT, &s_sock, &s_saddr);
+		addrlen = sizeof(struct net_sockaddr_in6);
+		break;
+	default:
+		zassert_true(false, "unsupported address family %d", af);
+		return;
+	}
+
+	test_bind(s_sock, (struct net_sockaddr *)&s_saddr, addrlen);
+	test_listen(s_sock);
+
+	test_connect(c_sock, (struct net_sockaddr *)&s_saddr, addrlen);
+	test_send(c_sock, TEST_STR_SMALL, strlen(TEST_STR_SMALL), 0);
+	test_close(c_sock);
+
+	/* Give the stack time to process the close before accept(). */
+	k_msleep(THREAD_SLEEP);
+
+	test_accept(s_sock, &new_sock, (struct net_sockaddr *)&addr, &addrlen);
+	zassert_equal(addrlen, af == NET_AF_INET ? sizeof(struct net_sockaddr_in) :
+		      sizeof(struct net_sockaddr_in6), "wrong addrlen");
+
+	zassert_equal(zsock_recv(new_sock, rx_buf, sizeof(rx_buf), 0),
+		      strlen(TEST_STR_SMALL),
+		      "unexpected received bytes");
+	zassert_equal(strncmp(rx_buf, TEST_STR_SMALL, strlen(TEST_STR_SMALL)),
+		      0,
+		      "unexpected data");
+
+	test_eof(new_sock);
+
+	test_close(new_sock);
+	test_close(s_sock);
+
+	k_sleep(TCP_TEARDOWN_TIMEOUT);
+}
+
+ZTEST_USER(net_socket_tcp, test_v4_accept_after_client_close)
+{
+	test_accept_after_client_close_common(NET_AF_INET);
+}
+
+ZTEST_USER(net_socket_tcp, test_v6_accept_after_client_close)
+{
+	test_accept_after_client_close_common(NET_AF_INET6);
+}
+
+/* Test the stack behavior with a reasonable sized block data, be sure to have multiple packets */
 #define TEST_LARGE_TRANSFER_SIZE 60000
 #define TEST_PRIME 811
 
@@ -332,11 +768,15 @@ void tcp_server_block_thread(void *vps_sock, void *unused2, void *unused3)
 			chunk_size = remain;
 		}
 
+		/* Validate that peeking doesn't affect the next recv */
+		recved = zsock_recv(new_sock, buffer, 1, ZSOCK_MSG_PEEK);
+
 		recved = zsock_recv(new_sock, buffer, chunk_size, 0);
 
 		zassert(recved > 0, "received bigger then 0",
-			"Error receiving bytes %i bytes, got %i on top of %i in iteration %i, errno %i",
-			chunk_size,	recved, total_received, iteration, errno);
+			"Error receiving bytes %zu bytes, got %zu on top of %zu in iteration %i, "
+			"errno %i",
+			chunk_size, recved, total_received, iteration, errno);
 
 		/* Validate the contents */
 		for (int i = 0; i < recved; i++) {
@@ -421,7 +861,7 @@ void test_send_recv_large_common(int tcp_nodelay, int family)
 		int send_bytes = zsock_send(c_sock, buffer, chunk_size, 0);
 
 		zassert(send_bytes > 0, "send_bytes bigger then 0",
-			"Error sending %i bytes on top of %i, got %i in iteration %i, errno %i",
+			"Error sending %zu bytes on top of %zu, got %i in iteration %i, errno %i",
 			chunk_size, total_send, send_bytes, iteration, errno);
 		total_send += send_bytes;
 		iteration++;
@@ -435,21 +875,6 @@ void test_send_recv_large_common(int tcp_nodelay, int family)
 	test_close(c_sock);
 
 	k_sleep(TCP_TEARDOWN_TIMEOUT);
-}
-
-/* Control the packet drop ratio at the loopback adapter 8 */
-static void set_packet_loss_ratio(void)
-{
-	/* drop one every 8 packets */
-	zassert_equal(loopback_set_packet_drop_ratio(0.125f), 0,
-		"Error setting packet drop rate");
-}
-
-static void restore_packet_loss_ratio(void)
-{
-	/* no packet dropping any more */
-	zassert_equal(loopback_set_packet_drop_ratio(0.0f), 0,
-		"Error setting packet drop rate");
 }
 
 ZTEST(net_socket_tcp, test_v4_send_recv_large_normal)
@@ -565,7 +990,7 @@ ZTEST(net_socket_tcp, test_v4_broken_link)
 
 	net_mgmt(NET_REQUEST_STATS_GET_ALL, NULL, &after, sizeof(after));
 
-	zassert_equal(before.ipv4.sent, after.ipv4.sent, "Data sent afer connection timeout");
+	zassert_equal(before.ipv4.sent, after.ipv4.sent, "Data sent after connection timeout");
 
 	test_close(c_sock);
 	test_close(new_sock);
@@ -583,12 +1008,13 @@ ZTEST_USER(net_socket_tcp, test_v4_sendto_recvfrom)
 	int new_sock;
 	struct net_sockaddr_in c_saddr;
 	struct net_sockaddr_in s_saddr;
-	struct net_sockaddr addr;
+	struct net_sockaddr addr = { 0 };
 	net_socklen_t addrlen = sizeof(addr);
 
-	prepare_sock_tcp_v4(MY_IPV4_ADDR, ANY_PORT, &c_sock, &c_saddr);
+	prepare_sock_tcp_v4(MY_IPV4_ADDR, CLIENT_PORT, &c_sock, &c_saddr);
 	prepare_sock_tcp_v4(MY_IPV4_ADDR, SERVER_PORT, &s_sock, &s_saddr);
 
+	test_bind(c_sock, (struct net_sockaddr *)&c_saddr, sizeof(c_saddr));
 	test_bind(s_sock, (struct net_sockaddr *)&s_saddr, sizeof(s_saddr));
 	test_listen(s_sock);
 
@@ -598,12 +1024,37 @@ ZTEST_USER(net_socket_tcp, test_v4_sendto_recvfrom)
 
 	test_accept(s_sock, &new_sock, &addr, &addrlen);
 	zassert_equal(addrlen, sizeof(struct net_sockaddr_in), "wrong addrlen");
+	zassert_equal(addr.sa_family, NET_AF_INET, "Wrong family");
+	zassert_equal(net_sin(&addr)->sin_port, net_htons(CLIENT_PORT), "Wrong port");
+	zassert_true(net_ipv4_is_addr_loopback(&net_sin(&addr)->sin_addr), "Wrong address");
 
+	memset(&addr, 0, sizeof(addr));
+	addrlen = sizeof(addr);
 	test_recvfrom(new_sock, ZSOCK_MSG_PEEK, &addr, &addrlen);
 	zassert_equal(addrlen, sizeof(struct net_sockaddr_in), "wrong addrlen");
+	zassert_equal(addr.sa_family, NET_AF_INET, "Wrong family");
+	zassert_equal(net_sin(&addr)->sin_port, net_htons(CLIENT_PORT), "Wrong port");
+	zassert_true(net_ipv4_is_addr_loopback(&net_sin(&addr)->sin_addr), "Wrong address");
 
+	memset(&addr, 0, sizeof(addr));
+	addrlen = sizeof(addr);
 	test_recvfrom(new_sock, 0, &addr, &addrlen);
 	zassert_equal(addrlen, sizeof(struct net_sockaddr_in), "wrong addrlen");
+	zassert_equal(addr.sa_family, NET_AF_INET, "Wrong family");
+	zassert_equal(net_sin(&addr)->sin_port, net_htons(CLIENT_PORT), "Wrong port");
+	zassert_true(net_ipv4_is_addr_loopback(&net_sin(&addr)->sin_addr), "Wrong address");
+
+	/* Verify the other way around */
+	test_sendto(new_sock, TEST_STR_SMALL, strlen(TEST_STR_SMALL), 0,
+		    (struct net_sockaddr *)&c_saddr, sizeof(c_saddr));
+
+	memset(&addr, 0, sizeof(addr));
+	addrlen = sizeof(addr);
+	test_recvfrom(c_sock, 0, &addr, &addrlen);
+	zassert_equal(addrlen, sizeof(struct net_sockaddr_in), "wrong addrlen");
+	zassert_equal(addr.sa_family, NET_AF_INET, "Wrong family");
+	zassert_equal(net_sin(&addr)->sin_port, net_htons(SERVER_PORT), "Wrong port");
+	zassert_true(net_ipv4_is_addr_loopback(&net_sin(&addr)->sin_addr), "Wrong address");
 
 	test_close(new_sock);
 	test_close(s_sock);
@@ -619,13 +1070,13 @@ ZTEST_USER(net_socket_tcp, test_v6_sendto_recvfrom)
 	int new_sock;
 	struct net_sockaddr_in6 c_saddr;
 	struct net_sockaddr_in6 s_saddr;
-	struct net_sockaddr addr;
+	struct net_sockaddr addr = { 0 };
 	net_socklen_t addrlen = sizeof(addr);
 
-	prepare_sock_tcp_v6(MY_IPV6_ADDR, ANY_PORT, &c_sock, &c_saddr);
-
+	prepare_sock_tcp_v6(MY_IPV6_ADDR, CLIENT_PORT, &c_sock, &c_saddr);
 	prepare_sock_tcp_v6(MY_IPV6_ADDR, SERVER_PORT, &s_sock, &s_saddr);
 
+	test_bind(c_sock, (struct net_sockaddr *)&c_saddr, sizeof(c_saddr));
 	test_bind(s_sock, (struct net_sockaddr *)&s_saddr, sizeof(s_saddr));
 	test_listen(s_sock);
 
@@ -635,12 +1086,37 @@ ZTEST_USER(net_socket_tcp, test_v6_sendto_recvfrom)
 
 	test_accept(s_sock, &new_sock, &addr, &addrlen);
 	zassert_equal(addrlen, sizeof(struct net_sockaddr_in6), "wrong addrlen");
+	zassert_equal(addr.sa_family, NET_AF_INET6, "Wrong family");
+	zassert_equal(net_sin6(&addr)->sin6_port, net_htons(CLIENT_PORT), "Wrong port");
+	zassert_true(net_ipv6_is_addr_loopback(&net_sin6(&addr)->sin6_addr), "Wrong address");
 
+	memset(&addr, 0, sizeof(addr));
+	addrlen = sizeof(addr);
 	test_recvfrom(new_sock, ZSOCK_MSG_PEEK, &addr, &addrlen);
 	zassert_equal(addrlen, sizeof(struct net_sockaddr_in6), "wrong addrlen");
+	zassert_equal(addr.sa_family, NET_AF_INET6, "Wrong family");
+	zassert_equal(net_sin6(&addr)->sin6_port, net_htons(CLIENT_PORT), "Wrong port");
+	zassert_true(net_ipv6_is_addr_loopback(&net_sin6(&addr)->sin6_addr), "Wrong address");
 
+	memset(&addr, 0, sizeof(addr));
+	addrlen = sizeof(addr);
 	test_recvfrom(new_sock, 0, &addr, &addrlen);
 	zassert_equal(addrlen, sizeof(struct net_sockaddr_in6), "wrong addrlen");
+	zassert_equal(addr.sa_family, NET_AF_INET6, "Wrong family");
+	zassert_equal(net_sin6(&addr)->sin6_port, net_htons(CLIENT_PORT), "Wrong port");
+	zassert_true(net_ipv6_is_addr_loopback(&net_sin6(&addr)->sin6_addr), "Wrong address");
+
+	/* Verify the other way around */
+	test_sendto(new_sock, TEST_STR_SMALL, strlen(TEST_STR_SMALL), 0,
+		    (struct net_sockaddr *)&c_saddr, sizeof(c_saddr));
+
+	memset(&addr, 0, sizeof(addr));
+	addrlen = sizeof(addr);
+	test_recvfrom(c_sock, 0, &addr, &addrlen);
+	zassert_equal(addrlen, sizeof(struct net_sockaddr_in6), "wrong addrlen");
+	zassert_equal(addr.sa_family, NET_AF_INET6, "Wrong family");
+	zassert_equal(net_sin6(&addr)->sin6_port, net_htons(SERVER_PORT), "Wrong port");
+	zassert_true(net_ipv6_is_addr_loopback(&net_sin6(&addr)->sin6_addr), "Wrong address");
 
 	test_close(new_sock);
 	test_close(s_sock);
@@ -722,7 +1198,7 @@ ZTEST_USER(net_socket_tcp, test_v4_sendto_recvmsg)
 	int new_sock;
 	struct net_sockaddr_in c_saddr;
 	struct net_sockaddr_in s_saddr;
-	struct net_sockaddr addr;
+	struct net_sockaddr addr = { 0 };
 	net_socklen_t addrlen = sizeof(addr);
 #define MAX_BUF_LEN 64
 #define SMALL_BUF_LEN (sizeof(TEST_STR_SMALL) - 1 - 2)
@@ -733,9 +1209,10 @@ ZTEST_USER(net_socket_tcp, test_v4_sendto_recvmsg)
 	struct net_msghdr msg;
 	int i, len;
 
-	prepare_sock_tcp_v4(MY_IPV4_ADDR, ANY_PORT, &c_sock, &c_saddr);
+	prepare_sock_tcp_v4(MY_IPV4_ADDR, CLIENT_PORT, &c_sock, &c_saddr);
 	prepare_sock_tcp_v4(MY_IPV4_ADDR, SERVER_PORT, &s_sock, &s_saddr);
 
+	test_bind(c_sock, (struct net_sockaddr *)&c_saddr, sizeof(c_saddr));
 	test_bind(s_sock, (struct net_sockaddr *)&s_saddr, sizeof(s_saddr));
 	test_listen(s_sock);
 
@@ -745,11 +1222,16 @@ ZTEST_USER(net_socket_tcp, test_v4_sendto_recvmsg)
 
 	test_accept(s_sock, &new_sock, &addr, &addrlen);
 	zassert_equal(addrlen, sizeof(struct net_sockaddr_in), "wrong addrlen");
+	zassert_equal(addr.sa_family, NET_AF_INET, "Wrong family");
+	zassert_equal(net_sin(&addr)->sin_port, net_htons(CLIENT_PORT), "Wrong port");
+	zassert_true(net_ipv4_is_addr_loopback(&net_sin(&addr)->sin_addr), "Wrong address");
 
 	/* Read data first in one chunk */
 	io_vector[0].iov_base = buf;
 	io_vector[0].iov_len = sizeof(buf);
 
+	memset(&addr, 0, sizeof(addr));
+	addrlen = sizeof(addr);
 	memset(&msg, 0, sizeof(msg));
 	msg.msg_iov = io_vector;
 	msg.msg_iovlen = 1;
@@ -762,6 +1244,26 @@ ZTEST_USER(net_socket_tcp, test_v4_sendto_recvmsg)
 	zassert_equal(msg.msg_iov[0].iov_len, sizeof(buf),
 		      "recvmsg should not modify buffer length");
 	zassert_mem_equal(buf, TEST_STR_SMALL, len, "wrong data (%s)", buf);
+	zassert_equal(msg.msg_namelen, sizeof(struct net_sockaddr_in), "wrong addrlen");
+	zassert_equal(addr.sa_family, NET_AF_INET, "Wrong family");
+	zassert_equal(net_sin(&addr)->sin_port, net_htons(CLIENT_PORT), "Wrong port");
+	zassert_true(net_ipv4_is_addr_loopback(&net_sin(&addr)->sin_addr), "Wrong address");
+
+	/* Peek in two chunks, the second one continues where the first ends */
+	io_vector[0].iov_base = buf2;
+	io_vector[0].iov_len = sizeof(buf2);
+	io_vector[1].iov_base = buf3;
+	io_vector[1].iov_len = sizeof(buf3);
+
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = io_vector;
+	msg.msg_iovlen = 2;
+
+	len = strlen(TEST_STR_SMALL);
+	test_recvmsg(new_sock, &msg, ZSOCK_MSG_PEEK, len, __LINE__);
+	zassert_mem_equal(buf2, TEST_STR_SMALL, sizeof(buf2), "wrong data in %s", "iov[0]");
+	zassert_mem_equal(buf3, &TEST_STR_SMALL[sizeof(buf2)], len - sizeof(buf2),
+			  "wrong data in %s", "iov[1]");
 
 	/* Then in two chunks */
 	io_vector[0].iov_base = buf2;
@@ -769,6 +1271,8 @@ ZTEST_USER(net_socket_tcp, test_v4_sendto_recvmsg)
 	io_vector[1].iov_base = buf;
 	io_vector[1].iov_len = sizeof(buf);
 
+	memset(&addr, 0, sizeof(addr));
+	addrlen = sizeof(addr);
 	memset(&msg, 0, sizeof(msg));
 	msg.msg_iov = io_vector;
 	msg.msg_iovlen = 2;
@@ -787,6 +1291,10 @@ ZTEST_USER(net_socket_tcp, test_v4_sendto_recvmsg)
 	len -= msg.msg_iov[0].iov_len;
 	zassert_mem_equal(msg.msg_iov[1].iov_base, &TEST_STR_SMALL[msg.msg_iov[0].iov_len],
 			  len, "wrong data in %s", "iov[1]");
+	zassert_equal(msg.msg_namelen, sizeof(struct net_sockaddr_in), "wrong addrlen");
+	zassert_equal(addr.sa_family, NET_AF_INET, "Wrong family");
+	zassert_equal(net_sin(&addr)->sin_port, net_htons(CLIENT_PORT), "Wrong port");
+	zassert_true(net_ipv4_is_addr_loopback(&net_sin(&addr)->sin_addr), "Wrong address");
 
 	/* Send larger test buffer */
 	test_sendto(c_sock, TEST_STR_LONG, strlen(TEST_STR_LONG), 0,
@@ -800,6 +1308,8 @@ ZTEST_USER(net_socket_tcp, test_v4_sendto_recvmsg)
 	io_vector[2].iov_base = buf3;
 	io_vector[2].iov_len = sizeof(buf3);
 
+	memset(&addr, 0, sizeof(addr));
+	addrlen = sizeof(addr);
 	memset(&msg, 0, sizeof(msg));
 	msg.msg_iov = io_vector;
 	msg.msg_iovlen = 3;
@@ -827,6 +1337,127 @@ ZTEST_USER(net_socket_tcp, test_v4_sendto_recvmsg)
 			  &TEST_STR_LONG[msg.msg_iov[0].iov_len + msg.msg_iov[1].iov_len],
 			  msg.msg_iov[2].iov_len,
 			  "wrong data in %s", "iov[2]");
+	zassert_equal(msg.msg_namelen, sizeof(struct net_sockaddr_in), "wrong addrlen");
+	zassert_equal(addr.sa_family, NET_AF_INET, "Wrong family");
+	zassert_equal(net_sin(&addr)->sin_port, net_htons(CLIENT_PORT), "Wrong port");
+	zassert_true(net_ipv4_is_addr_loopback(&net_sin(&addr)->sin_addr), "Wrong address");
+
+	test_close(new_sock);
+	test_close(s_sock);
+	test_close(c_sock);
+
+	k_sleep(TCP_TEARDOWN_TIMEOUT);
+}
+
+/* recvmsg() copies at most msg_namelen bytes of the peer address and still
+ * reports the full address size in msg_namelen.
+ */
+ZTEST_USER(net_socket_tcp, test_v4_recvmsg_short_namelen)
+{
+	int c_sock;
+	int s_sock;
+	int new_sock;
+	struct net_sockaddr_in c_saddr;
+	struct net_sockaddr_in s_saddr;
+	struct net_sockaddr_in6 addr;
+	uint8_t unchanged[sizeof(addr)];
+	char buf[sizeof(TEST_STR_SMALL)];
+	struct net_iovec io_vector[1];
+	struct net_msghdr msg;
+
+	prepare_sock_tcp_v4(MY_IPV4_ADDR, CLIENT_PORT, &c_sock, &c_saddr);
+	prepare_sock_tcp_v4(MY_IPV4_ADDR, SERVER_PORT, &s_sock, &s_saddr);
+
+	test_bind(c_sock, (struct net_sockaddr *)&c_saddr, sizeof(c_saddr));
+	test_bind(s_sock, (struct net_sockaddr *)&s_saddr, sizeof(s_saddr));
+	test_listen(s_sock);
+
+	test_connect(c_sock, (struct net_sockaddr *)&s_saddr, sizeof(s_saddr));
+	test_send(c_sock, TEST_STR_SMALL, strlen(TEST_STR_SMALL), 0);
+
+	test_accept(s_sock, &new_sock, NULL, NULL);
+
+	(void)memset(&addr, 0xaa, sizeof(addr));
+	(void)memset(unchanged, 0xaa, sizeof(unchanged));
+
+	io_vector[0].iov_base = buf;
+	io_vector[0].iov_len = sizeof(buf);
+
+	(void)memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = io_vector;
+	msg.msg_iovlen = 1;
+	msg.msg_name = &addr;
+	msg.msg_namelen = 1U;
+
+	test_recvmsg(new_sock, &msg, 0, strlen(TEST_STR_SMALL), __LINE__);
+	zassert_mem_equal(buf, TEST_STR_SMALL, strlen(TEST_STR_SMALL), "wrong data");
+	zassert_equal(msg.msg_namelen, sizeof(struct net_sockaddr_in), "wrong addrlen");
+	zassert_mem_equal((uint8_t *)&addr + 1, &unchanged[1], sizeof(addr) - 1,
+			  "recvmsg wrote past msg_namelen");
+
+	test_close(new_sock);
+	test_close(s_sock);
+	test_close(c_sock);
+
+	k_sleep(TCP_TEARDOWN_TIMEOUT);
+}
+
+/* recvmsg() with MSG_PEEK and without MSG_WAITALL returns once the queued data is
+ * peeked, also when a full iovec is followed by NULL or empty ones. Runs in kernel
+ * mode, as the recvmsg() syscall verifier rejects zero-length iovecs.
+ */
+ZTEST(net_socket_tcp, test_v4_recvmsg_peek_empty_iovec)
+{
+	int c_sock;
+	int s_sock;
+	int new_sock;
+	struct net_sockaddr_in c_saddr;
+	struct net_sockaddr_in s_saddr;
+	struct net_sockaddr_in addr;
+	net_socklen_t addrlen = sizeof(addr);
+	struct timeval timeo_optval = {
+		.tv_sec = 1,
+		.tv_usec = 0,
+	};
+	char buf[5] = { 0 };
+	char buf2[5];
+	struct net_iovec io_vector[4] = {
+		{ .iov_base = buf, .iov_len = sizeof(buf) },
+		{ .iov_base = NULL, .iov_len = 0 },
+		{ .iov_base = buf2, .iov_len = 0 },
+		{ .iov_base = buf2, .iov_len = sizeof(buf2) },
+	};
+	struct net_msghdr msg = {
+		.msg_iov = io_vector,
+		.msg_iovlen = ARRAY_SIZE(io_vector),
+	};
+	uint32_t start;
+	uint32_t elapsed;
+	int ret;
+
+	prepare_sock_tcp_v4(MY_IPV4_ADDR, ANY_PORT, &c_sock, &c_saddr);
+	prepare_sock_tcp_v4(MY_IPV4_ADDR, SERVER_PORT, &s_sock, &s_saddr);
+
+	test_bind(s_sock, (struct net_sockaddr *)&s_saddr, sizeof(s_saddr));
+	test_listen(s_sock);
+
+	test_connect(c_sock, (struct net_sockaddr *)&s_saddr, sizeof(s_saddr));
+	test_accept(s_sock, &new_sock, (struct net_sockaddr *)&addr, &addrlen);
+
+	ret = zsock_setsockopt(new_sock, ZSOCK_SOL_SOCKET, ZSOCK_SO_RCVTIMEO, &timeo_optval,
+			       sizeof(timeo_optval));
+	zassert_equal(ret, 0, "setsockopt failed (%d)", errno);
+
+	test_send(c_sock, TEST_STR_SMALL, sizeof(buf), 0);
+	k_msleep(THREAD_SLEEP);
+
+	start = k_uptime_get_32();
+	ret = zsock_recvmsg(new_sock, &msg, ZSOCK_MSG_PEEK);
+	elapsed = k_uptime_get_32() - start;
+
+	zassert_equal(ret, sizeof(buf), "Unexpected length %d", ret);
+	zassert_mem_equal(buf, TEST_STR_SMALL, sizeof(buf), "Wrong data");
+	zassert_true(elapsed < 500, "Waited %u ms", elapsed);
 
 	test_close(new_sock);
 	test_close(s_sock);
@@ -1173,7 +1804,59 @@ ZTEST(net_socket_tcp, test_async_connect)
 	test_context_cleanup();
 }
 
-#define TCP_CLOSE_FAILURE_TIMEOUT 90000
+ZTEST(net_socket_tcp, test_async_connect_socket_close)
+{
+	int c_sock;
+	int s_sock;
+	int new_sock;
+	struct net_sockaddr_in c_saddr;
+	struct net_sockaddr_in s_saddr;
+	struct zsock_pollfd poll_fds[1];
+	int poll_rc;
+
+	prepare_sock_tcp_v4(MY_IPV4_ADDR, ANY_PORT, &c_sock, &c_saddr);
+	prepare_sock_tcp_v4(MY_IPV4_ADDR, SERVER_PORT, &s_sock, &s_saddr);
+	test_fcntl(c_sock, ZVFS_F_SETFL, ZVFS_O_NONBLOCK);
+	test_fcntl(s_sock, ZVFS_F_SETFL, ZVFS_O_NONBLOCK);
+
+	test_bind(s_sock, (struct net_sockaddr *)&s_saddr, sizeof(s_saddr));
+	test_listen(s_sock);
+
+	/* Drop all packets so that initial SYN is lost */
+	loopback_set_packet_drop_ratio(1.0f);
+
+	/* And start async TCP handshake */
+	zassert_equal(zsock_connect(c_sock, (struct net_sockaddr *)&s_saddr, sizeof(s_saddr)),
+		      -1,
+		      "connect shouldn't complete right away");
+	zassert_equal(errno, EINPROGRESS,
+		      "connect should be in progress, got %i", errno);
+
+	/* Add small delay to let other threads run */
+	k_msleep(THREAD_SLEEP);
+
+	/* Close client socket during the async handshake and restore the
+	 * communication
+	 */
+	test_close(c_sock);
+	restore_packet_loss_ratio();
+
+	/* Monitor server socket for incoming connections - no new connection
+	 * should be established
+	 */
+	poll_fds[0].fd = s_sock;
+	poll_fds[0].events = ZSOCK_POLLIN;
+	poll_rc = zsock_poll(poll_fds, 1, 500);
+	zassert_equal(poll_rc, 0, "poll should return 0, got %i", poll_rc);
+
+	new_sock = zsock_accept(s_sock, NULL, 0);
+	zassert_equal(new_sock, -1, "non-blocking zsock_accept() should've failed");
+	zassert_equal(errno, EAGAIN, "expected EAGAIN on zsock_accept()");
+
+	test_close(s_sock);
+
+	test_context_cleanup();
+}
 
 ZTEST(net_socket_tcp, test_z_close_obstructed)
 {
@@ -1333,6 +2016,10 @@ ZTEST(net_socket_tcp, test_so_protocol)
 	test_context_cleanup();
 }
 
+/* Largest SO_RCVBUF and SO_SNDBUF, the largest window TCP can use */
+#define TEST_MAX_TCP_WINDOW							\
+	(IS_ENABLED(CONFIG_NET_TCP_WINDOW_SCALE) ? (UINT16_MAX << 14) : UINT16_MAX)
+
 ZTEST(net_socket_tcp, test_so_rcvbuf)
 {
 	struct net_sockaddr_in bind_addr4;
@@ -1363,7 +2050,7 @@ ZTEST(net_socket_tcp, test_so_rcvbuf)
 	rv = zsock_setsockopt(sock2, ZSOCK_SOL_SOCKET, ZSOCK_SO_RCVBUF, &optval, sizeof(optval));
 	zassert_equal(rv, -1, "setsockopt failed (%d)", rv);
 
-	optval = UINT16_MAX + 1;
+	optval = TEST_MAX_TCP_WINDOW + 1;
 	rv = zsock_setsockopt(sock2, ZSOCK_SOL_SOCKET, ZSOCK_SO_RCVBUF, &optval, sizeof(optval));
 	zassert_equal(rv, -1, "setsockopt failed (%d)", rv);
 
@@ -1452,8 +2139,8 @@ ZTEST(net_socket_tcp, test_so_sndbuf)
 	rv = zsock_setsockopt(sock2, ZSOCK_SOL_SOCKET, ZSOCK_SO_SNDBUF, &optval, sizeof(optval));
 	zassert_equal(rv, -1, "setsockopt failed (%d)", rv);
 
-	optval = UINT16_MAX + 1;
-	rv = zsock_setsockopt(sock2, ZSOCK_SOL_SOCKET, ZSOCK_SO_RCVBUF, &optval, sizeof(optval));
+	optval = TEST_MAX_TCP_WINDOW + 1;
+	rv = zsock_setsockopt(sock2, ZSOCK_SOL_SOCKET, ZSOCK_SO_SNDBUF, &optval, sizeof(optval));
 	zassert_equal(rv, -1, "setsockopt failed (%d)", rv);
 
 	test_close(sock1);
@@ -1789,6 +2476,123 @@ static void test_msg_waitall_tx_work_handler(struct k_work *work)
 	}
 }
 
+/* recvmsg() with MSG_WAITALL fills each iovec in several reads, one byte each */
+static void test_msg_waitall_recvmsg(int c_sock, int new_sock)
+{
+	static const char data[] = "0123456789";
+	struct test_msg_waitall_data test_data = {
+		.sock = c_sock,
+		.data = (const uint8_t *)data,
+		.offset = 0,
+		.retries = sizeof(data) - 1,
+	};
+	uint8_t rx_buf[sizeof(data) - 1] = { 0 };
+	struct net_iovec iov[2] = {
+		{ .iov_base = rx_buf, .iov_len = sizeof(rx_buf) / 2 },
+		{ .iov_base = rx_buf + sizeof(rx_buf) / 2,
+		  .iov_len = sizeof(rx_buf) - sizeof(rx_buf) / 2 },
+	};
+	struct net_msghdr msg = {
+		.msg_iov = iov,
+		.msg_iovlen = ARRAY_SIZE(iov),
+	};
+	struct k_work_sync sync;
+	ssize_t ret;
+
+	k_work_init_delayable(&test_data.tx_work, test_msg_waitall_tx_work_handler);
+	k_work_reschedule(&test_data.tx_work, K_MSEC(10));
+
+	ret = zsock_recvmsg(new_sock, &msg, ZSOCK_MSG_WAITALL);
+	(void)k_work_cancel_delayable_sync(&test_data.tx_work, &sync);
+
+	zexpect_equal(ret, sizeof(rx_buf), "Invalid length received (%zd)", ret);
+	zexpect_mem_equal(rx_buf, data, sizeof(rx_buf), "Invalid data received");
+}
+
+/* MSG_PEEK | MSG_WAITALL waits for data arriving after what it already peeked */
+static void test_msg_waitall_peek(int c_sock, int new_sock)
+{
+	struct test_msg_waitall_data test_data = {
+		.sock = c_sock,
+		.data = TEST_STR_SMALL,
+		.offset = 0,
+		.retries = 5,
+	};
+	struct timeval timeo_optval = {
+		.tv_sec = 1,
+		.tv_usec = 0,
+	};
+	uint8_t rx_buf[5] = { 0 };
+	struct k_work_sync sync;
+	ssize_t ret;
+
+	ret = zsock_setsockopt(new_sock, ZSOCK_SOL_SOCKET, ZSOCK_SO_RCVTIMEO, &timeo_optval,
+			       sizeof(timeo_optval));
+	zassert_equal(ret, 0, "setsockopt failed (%d)", errno);
+
+	k_work_init_delayable(&test_data.tx_work, test_msg_waitall_tx_work_handler);
+	k_work_reschedule(&test_data.tx_work, K_MSEC(10));
+
+	ret = zsock_recv(new_sock, rx_buf, sizeof(rx_buf), ZSOCK_MSG_PEEK | ZSOCK_MSG_WAITALL);
+	(void)k_work_cancel_delayable_sync(&test_data.tx_work, &sync);
+
+	zassert_equal(ret, sizeof(rx_buf), "Invalid length peeked (%zd)", ret);
+	zassert_mem_equal(rx_buf, TEST_STR_SMALL, sizeof(rx_buf), "Invalid data peeked");
+
+	/* The peeked data is still queued */
+	memset(rx_buf, 0, sizeof(rx_buf));
+	ret = zsock_recv(new_sock, rx_buf, sizeof(rx_buf), ZSOCK_MSG_DONTWAIT);
+	zassert_equal(ret, sizeof(rx_buf), "Invalid length received (%zd)", ret);
+	zassert_mem_equal(rx_buf, TEST_STR_SMALL, sizeof(rx_buf), "Invalid data received");
+}
+
+/* recvmsg() with MSG_PEEK | MSG_WAITALL fills the iovecs in order while data trickles in */
+static void test_msg_waitall_peek_recvmsg(int c_sock, int new_sock)
+{
+	static const char data[] = "0123456789";
+	struct test_msg_waitall_data test_data = {
+		.sock = c_sock,
+		.data = (const uint8_t *)data,
+		.offset = 0,
+		.retries = sizeof(data) - 1,
+	};
+	struct timeval timeo_optval = {
+		.tv_sec = 1,
+		.tv_usec = 0,
+	};
+	uint8_t rx_buf[sizeof(data) - 1] = { 0 };
+	struct net_iovec iov[2] = {
+		{ .iov_base = rx_buf, .iov_len = sizeof(rx_buf) / 2 },
+		{ .iov_base = rx_buf + sizeof(rx_buf) / 2,
+		  .iov_len = sizeof(rx_buf) - sizeof(rx_buf) / 2 },
+	};
+	struct net_msghdr msg = {
+		.msg_iov = iov,
+		.msg_iovlen = ARRAY_SIZE(iov),
+	};
+	struct k_work_sync sync;
+	ssize_t ret;
+
+	ret = zsock_setsockopt(new_sock, ZSOCK_SOL_SOCKET, ZSOCK_SO_RCVTIMEO, &timeo_optval,
+			       sizeof(timeo_optval));
+	zassert_equal(ret, 0, "setsockopt failed (%d)", errno);
+
+	k_work_init_delayable(&test_data.tx_work, test_msg_waitall_tx_work_handler);
+	k_work_reschedule(&test_data.tx_work, K_MSEC(10));
+
+	ret = zsock_recvmsg(new_sock, &msg, ZSOCK_MSG_PEEK | ZSOCK_MSG_WAITALL);
+	(void)k_work_cancel_delayable_sync(&test_data.tx_work, &sync);
+
+	zassert_equal(ret, sizeof(rx_buf), "Invalid length peeked (%zd)", ret);
+	zassert_mem_equal(rx_buf, data, sizeof(rx_buf), "Invalid data peeked");
+
+	/* The peeked data is still queued */
+	memset(rx_buf, 0, sizeof(rx_buf));
+	ret = zsock_recv(new_sock, rx_buf, sizeof(rx_buf), ZSOCK_MSG_DONTWAIT);
+	zassert_equal(ret, sizeof(rx_buf), "Invalid length received (%zd)", ret);
+	zassert_mem_equal(rx_buf, data, sizeof(rx_buf), "Invalid data received");
+}
+
 ZTEST(net_socket_tcp, test_v4_msg_waitall)
 {
 	struct test_msg_waitall_data test_data = {
@@ -1836,6 +2640,8 @@ ZTEST(net_socket_tcp, test_v4_msg_waitall)
 			  "Invalid data received");
 	k_work_cancel_delayable(&test_data.tx_work);
 
+	test_msg_waitall_recvmsg(c_sock, new_sock);
+
 	/* MSG_WAITALL + SO_RCVTIMEO - make sure recv returns the amount of data
 	 * received so far
 	 */
@@ -1851,7 +2657,7 @@ ZTEST(net_socket_tcp, test_v4_msg_waitall)
 			      test_msg_waitall_tx_work_handler);
 	k_work_reschedule(&test_data.tx_work, K_MSEC(10));
 
-	ret = zsock_recv(new_sock, rx_buf, sizeof(rx_buf) - 1, ZSOCK_MSG_WAITALL);
+	ret = zsock_recv(new_sock, rx_buf, sizeof(rx_buf), ZSOCK_MSG_WAITALL);
 	if (ret < 0) {
 		LOG_ERR("receive return val %i", ret);
 	}
@@ -1859,6 +2665,21 @@ ZTEST(net_socket_tcp, test_v4_msg_waitall)
 	zassert_mem_equal(rx_buf, TEST_STR_SMALL, sizeof(rx_buf) - 1,
 			  "Invalid data received");
 	k_work_cancel_delayable(&test_data.tx_work);
+
+	/* MSG_WAITALL + MSG_DONTWAIT - make sure recv returns the data that is
+	 * already queued
+	 */
+	memset(rx_buf, 0, sizeof(rx_buf));
+	test_send(c_sock, TEST_STR_SMALL, sizeof(rx_buf) - 1, 0);
+	k_msleep(THREAD_SLEEP);
+
+	ret = zsock_recv(new_sock, rx_buf, sizeof(rx_buf), ZSOCK_MSG_WAITALL | ZSOCK_MSG_DONTWAIT);
+	zassert_equal(ret, sizeof(rx_buf) - 1, "Invalid length received");
+	zassert_mem_equal(rx_buf, TEST_STR_SMALL, sizeof(rx_buf) - 1,
+			  "Invalid data received");
+
+	test_msg_waitall_peek(c_sock, new_sock);
+	test_msg_waitall_peek_recvmsg(c_sock, new_sock);
 
 	test_close(new_sock);
 	test_close(s_sock);
@@ -1913,6 +2734,8 @@ ZTEST(net_socket_tcp, test_v6_msg_waitall)
 			  "Invalid data received");
 	k_work_cancel_delayable(&test_data.tx_work);
 
+	test_msg_waitall_recvmsg(c_sock, new_sock);
+
 	/* MSG_WAITALL + SO_RCVTIMEO - make sure recv returns the amount of data
 	 * received so far
 	 */
@@ -1928,11 +2751,256 @@ ZTEST(net_socket_tcp, test_v6_msg_waitall)
 			      test_msg_waitall_tx_work_handler);
 	k_work_reschedule(&test_data.tx_work, K_MSEC(10));
 
-	ret = zsock_recv(new_sock, rx_buf, sizeof(rx_buf) - 1, ZSOCK_MSG_WAITALL);
+	ret = zsock_recv(new_sock, rx_buf, sizeof(rx_buf), ZSOCK_MSG_WAITALL);
 	zassert_equal(ret, sizeof(rx_buf) - 1, "Invalid length received");
 	zassert_mem_equal(rx_buf, TEST_STR_SMALL, sizeof(rx_buf) - 1,
 			  "Invalid data received");
 	k_work_cancel_delayable(&test_data.tx_work);
+
+	/* MSG_WAITALL + MSG_DONTWAIT - make sure recv returns the data that is
+	 * already queued
+	 */
+	memset(rx_buf, 0, sizeof(rx_buf));
+	test_send(c_sock, TEST_STR_SMALL, sizeof(rx_buf) - 1, 0);
+	k_msleep(THREAD_SLEEP);
+
+	ret = zsock_recv(new_sock, rx_buf, sizeof(rx_buf), ZSOCK_MSG_WAITALL | ZSOCK_MSG_DONTWAIT);
+	zassert_equal(ret, sizeof(rx_buf) - 1, "Invalid length received");
+	zassert_mem_equal(rx_buf, TEST_STR_SMALL, sizeof(rx_buf) - 1,
+			  "Invalid data received");
+
+	test_msg_waitall_peek(c_sock, new_sock);
+	test_msg_waitall_peek_recvmsg(c_sock, new_sock);
+
+	test_close(new_sock);
+	test_close(s_sock);
+	test_close(c_sock);
+
+	test_context_cleanup();
+}
+
+struct test_close_work_data {
+	struct k_work_delayable work;
+	int sock;
+};
+
+static void test_close_work_handler(struct k_work *work)
+{
+	struct k_work_delayable *dwork = k_work_delayable_from_work(work);
+	struct test_close_work_data *data =
+		CONTAINER_OF(dwork, struct test_close_work_data, work);
+
+	(void)zsock_close(data->sock);
+}
+
+/* MSG_PEEK | MSG_WAITALL returns the data peeked so far when the timeout expires
+ * or the peer closes the connection
+ */
+ZTEST(net_socket_tcp, test_v4_msg_waitall_peek_partial)
+{
+	struct test_msg_waitall_data test_data = {
+		.data = TEST_STR_SMALL,
+		.offset = 0,
+		.retries = 3,
+	};
+	struct test_close_work_data close_data;
+	int c_sock;
+	int s_sock;
+	int new_sock;
+	struct net_sockaddr_in c_saddr;
+	struct net_sockaddr_in s_saddr;
+	struct net_sockaddr_in addr;
+	net_socklen_t addrlen = sizeof(addr);
+	struct timeval timeo_optval = {
+		.tv_sec = 0,
+		.tv_usec = 200000,
+	};
+	uint8_t rx_buf[5] = { 0 };
+	struct k_work_sync sync;
+	uint32_t start;
+	uint32_t elapsed;
+	ssize_t ret;
+
+	prepare_sock_tcp_v4(MY_IPV4_ADDR, ANY_PORT, &c_sock, &c_saddr);
+	prepare_sock_tcp_v4(MY_IPV4_ADDR, SERVER_PORT, &s_sock, &s_saddr);
+
+	test_bind(s_sock, (struct net_sockaddr *)&s_saddr, sizeof(s_saddr));
+	test_listen(s_sock);
+
+	test_connect(c_sock, (struct net_sockaddr *)&s_saddr, sizeof(s_saddr));
+	test_accept(s_sock, &new_sock, (struct net_sockaddr *)&addr, &addrlen);
+
+	ret = zsock_setsockopt(new_sock, ZSOCK_SOL_SOCKET, ZSOCK_SO_RCVTIMEO, &timeo_optval,
+			       sizeof(timeo_optval));
+	zassert_equal(ret, 0, "setsockopt failed (%d)", errno);
+
+	/* Timeout: only 3 of the 5 bytes arrive */
+	test_data.sock = c_sock;
+	k_work_init_delayable(&test_data.tx_work, test_msg_waitall_tx_work_handler);
+	k_work_reschedule(&test_data.tx_work, K_MSEC(10));
+
+	start = k_uptime_get_32();
+	ret = zsock_recv(new_sock, rx_buf, sizeof(rx_buf), ZSOCK_MSG_PEEK | ZSOCK_MSG_WAITALL);
+	elapsed = k_uptime_get_32() - start;
+	(void)k_work_cancel_delayable_sync(&test_data.tx_work, &sync);
+
+	zassert_equal(ret, 3, "Invalid length peeked (%zd)", ret);
+	zassert_mem_equal(rx_buf, TEST_STR_SMALL, 3, "Invalid data peeked");
+	zassert_true(elapsed >= 200, "Returned after %u ms", elapsed);
+
+	/* Peer close: the same 3 bytes are still queued, then the peer closes */
+	timeo_optval.tv_sec = 1;
+	timeo_optval.tv_usec = 0;
+	ret = zsock_setsockopt(new_sock, ZSOCK_SOL_SOCKET, ZSOCK_SO_RCVTIMEO, &timeo_optval,
+			       sizeof(timeo_optval));
+	zassert_equal(ret, 0, "setsockopt failed (%d)", errno);
+
+	close_data.sock = c_sock;
+	k_work_init_delayable(&close_data.work, test_close_work_handler);
+	k_work_reschedule(&close_data.work, K_MSEC(100));
+
+	memset(rx_buf, 0, sizeof(rx_buf));
+	start = k_uptime_get_32();
+	ret = zsock_recv(new_sock, rx_buf, sizeof(rx_buf), ZSOCK_MSG_PEEK | ZSOCK_MSG_WAITALL);
+	elapsed = k_uptime_get_32() - start;
+	(void)k_work_cancel_delayable_sync(&close_data.work, &sync);
+
+	zassert_equal(ret, 3, "Invalid length peeked (%zd)", ret);
+	zassert_mem_equal(rx_buf, TEST_STR_SMALL, 3, "Invalid data peeked");
+	zassert_true(elapsed < 500, "Waited %u ms", elapsed);
+
+	test_close(new_sock);
+	test_close(s_sock);
+
+	test_context_cleanup();
+}
+
+/* Several receive windows: the peer can send it all only if recv() opens the window.
+ * The peer may fill the default window before it sees the SO_RCVBUF one, so the
+ * length also exceeds the default window.
+ */
+#define TEST_WAITALL_LARGE_LEN    4096
+#define TEST_WAITALL_LARGE_RCVBUF 512
+#define TEST_WAITALL_LARGE_CHUNK  256
+
+struct test_msg_waitall_large_data {
+	struct k_work_delayable tx_work;
+	int sock;
+	size_t offset;
+};
+
+static void test_msg_waitall_large_tx_work_handler(struct k_work *work)
+{
+	struct k_work_delayable *dwork = k_work_delayable_from_work(work);
+	struct test_msg_waitall_large_data *test_data =
+		CONTAINER_OF(dwork, struct test_msg_waitall_large_data, tx_work);
+	uint8_t chunk[TEST_WAITALL_LARGE_CHUNK];
+	size_t len = MIN(sizeof(chunk), TEST_WAITALL_LARGE_LEN - test_data->offset);
+	ssize_t ret;
+
+	for (size_t i = 0; i < len; i++) {
+		chunk[i] = (uint8_t)(test_data->offset + i);
+	}
+
+	ret = zsock_send(test_data->sock, chunk, len, ZSOCK_MSG_DONTWAIT);
+	if (ret > 0) {
+		test_data->offset += ret;
+	}
+
+	if (test_data->offset < TEST_WAITALL_LARGE_LEN) {
+		k_work_reschedule(&test_data->tx_work, K_MSEC(1));
+	}
+}
+
+static void test_msg_waitall_large(int c_sock, int new_sock)
+{
+	static uint8_t rx_buf[TEST_WAITALL_LARGE_LEN];
+	struct test_msg_waitall_large_data test_data = {
+		.sock = c_sock,
+	};
+	struct timeval timeo_optval = {
+		.tv_sec = 2,
+		.tv_usec = 0,
+	};
+	int rcvbuf_optval = TEST_WAITALL_LARGE_RCVBUF;
+	struct k_work_sync sync;
+	int ret;
+
+	memset(rx_buf, 0, sizeof(rx_buf));
+
+	ret = zsock_setsockopt(new_sock, ZSOCK_SOL_SOCKET, ZSOCK_SO_RCVBUF, &rcvbuf_optval,
+			       sizeof(rcvbuf_optval));
+	zassert_equal(ret, 0, "setsockopt failed (%d)", errno);
+
+	/* Bound the test: without the window update the recv() would block forever */
+	ret = zsock_setsockopt(new_sock, ZSOCK_SOL_SOCKET, ZSOCK_SO_RCVTIMEO, &timeo_optval,
+			       sizeof(timeo_optval));
+	zassert_equal(ret, 0, "setsockopt failed (%d)", errno);
+
+	k_work_init_delayable(&test_data.tx_work, test_msg_waitall_large_tx_work_handler);
+	k_work_reschedule(&test_data.tx_work, K_MSEC(10));
+
+	ret = zsock_recv(new_sock, rx_buf, sizeof(rx_buf), ZSOCK_MSG_WAITALL);
+	(void)k_work_cancel_delayable_sync(&test_data.tx_work, &sync);
+
+	zassert_equal(ret, sizeof(rx_buf), "Invalid length received (%d)", ret);
+	for (size_t i = 0; i < sizeof(rx_buf); i++) {
+		zassert_equal(rx_buf[i], (uint8_t)i, "Invalid data at offset %zu", i);
+	}
+}
+
+ZTEST(net_socket_tcp, test_v4_msg_waitall_large)
+{
+	int c_sock;
+	int s_sock;
+	int new_sock;
+	struct net_sockaddr_in c_saddr;
+	struct net_sockaddr_in s_saddr;
+	struct net_sockaddr addr;
+	net_socklen_t addrlen = sizeof(addr);
+
+	prepare_sock_tcp_v4(MY_IPV4_ADDR, ANY_PORT, &c_sock, &c_saddr);
+	prepare_sock_tcp_v4(MY_IPV4_ADDR, SERVER_PORT, &s_sock, &s_saddr);
+
+	test_bind(s_sock, (struct net_sockaddr *)&s_saddr, sizeof(s_saddr));
+	test_listen(s_sock);
+
+	test_connect(c_sock, (struct net_sockaddr *)&s_saddr, sizeof(s_saddr));
+
+	test_accept(s_sock, &new_sock, &addr, &addrlen);
+	zassert_equal(addrlen, sizeof(struct net_sockaddr_in), "Wrong addrlen");
+
+	test_msg_waitall_large(c_sock, new_sock);
+
+	test_close(new_sock);
+	test_close(s_sock);
+	test_close(c_sock);
+
+	test_context_cleanup();
+}
+
+ZTEST(net_socket_tcp, test_v6_msg_waitall_large)
+{
+	int c_sock;
+	int s_sock;
+	int new_sock;
+	struct net_sockaddr_in6 c_saddr;
+	struct net_sockaddr_in6 s_saddr;
+	struct net_sockaddr addr;
+	net_socklen_t addrlen = sizeof(addr);
+
+	prepare_sock_tcp_v6(MY_IPV6_ADDR, ANY_PORT, &c_sock, &c_saddr);
+	prepare_sock_tcp_v6(MY_IPV6_ADDR, SERVER_PORT, &s_sock, &s_saddr);
+
+	test_bind(s_sock, (struct net_sockaddr *)&s_saddr, sizeof(s_saddr));
+	test_listen(s_sock);
+
+	test_connect(c_sock, (struct net_sockaddr *)&s_saddr, sizeof(s_saddr));
+
+	test_accept(s_sock, &new_sock, &addr, &addrlen);
+	zassert_equal(addrlen, sizeof(struct net_sockaddr_in6), "Wrong addrlen");
+
+	test_msg_waitall_large(c_sock, new_sock);
 
 	test_close(new_sock);
 	test_close(s_sock);
@@ -2082,7 +3150,7 @@ ZTEST(net_socket_tcp, test_close_while_accept)
 	int s_sock;
 	int new_sock;
 	struct net_sockaddr_in6 s_saddr;
-	struct net_sockaddr addr;
+	struct net_sockaddr_in6 addr = { 0 };
 	net_socklen_t addrlen = sizeof(addr);
 	struct close_data close_work_data;
 
@@ -2099,7 +3167,7 @@ ZTEST(net_socket_tcp, test_close_while_accept)
 	/* Start blocking accept(), which should be unblocked by close() from
 	 * another thread and return an error.
 	 */
-	new_sock = zsock_accept(s_sock, &addr, &addrlen);
+	new_sock = zsock_accept(s_sock, (struct net_sockaddr *)&addr, &addrlen);
 	zassert_equal(new_sock, -1, "accept did not return error");
 	zassert_equal(errno, EINTR, "Unexpected errno value: %d", errno);
 
@@ -2187,7 +3255,7 @@ static void test_ioctl_fionread_common(int af)
 		zassert_equal(1, write(fd[i], "\x73", 1));
 		k_msleep(100);
 		zassert_ok(zsock_ioctl(fd[j], ZFD_IOCTL_FIONREAD, &avail));
-		zassert_equal(ARRAY_SIZE(bytes), avail, "exp: %d: act: %d", ARRAY_SIZE(bytes),
+		zassert_equal(ARRAY_SIZE(bytes), avail, "exp: %zd: act: %d", ARRAY_SIZE(bytes),
 			      avail);
 	}
 
@@ -2215,6 +3283,252 @@ ZTEST(net_socket_tcp, test_ioctl_fionread_v4)
 ZTEST(net_socket_tcp, test_ioctl_fionread_v6)
 {
 	test_ioctl_fionread_common(NET_AF_INET6);
+}
+
+/* With TCP_QUICKACK off on the receiver, the ACK of data with PSH set is
+ * delayed, and a reply sent within the delay carries it. The client's Nagle
+ * algorithm makes this visible: it holds its second byte until the first one
+ * is ACKed.
+ */
+static void test_tcp_quickack_common(int af)
+{
+	enum fde {
+		SERVER,
+		CLIENT,
+		ACCEPT,
+	};
+	int fd[] = {-1, -1, -1};
+	net_socklen_t optlen = sizeof(int);
+	int optval = -1;
+	int avail;
+	char c;
+
+	test_ioctl_fionread_setup(af, fd);
+
+	zassert_ok(zsock_getsockopt(fd[SERVER], NET_IPPROTO_TCP, ZSOCK_TCP_QUICKACK, &optval,
+				    &optlen));
+	zassert_equal(optval, 1, "TCP_QUICKACK should be on by default");
+
+	optval = 0;
+	zassert_ok(zsock_setsockopt(fd[SERVER], NET_IPPROTO_TCP, ZSOCK_TCP_QUICKACK, &optval,
+				    sizeof(optval)));
+	optval = -1;
+	zassert_ok(zsock_getsockopt(fd[SERVER], NET_IPPROTO_TCP, ZSOCK_TCP_QUICKACK, &optval,
+				    &optlen));
+	zassert_equal(optval, 0, "TCP_QUICKACK should be off");
+
+	zassert_equal(1, zsock_send(fd[CLIENT], "a", 1, 0));
+	zassert_equal(1, zsock_send(fd[CLIENT], "b", 1, 0));
+
+	/* The ACK of "a" is delayed, so Nagle still holds "b" */
+	k_msleep(CONFIG_NET_TCP_ACK_DELAY / 2);
+	zassert_ok(zsock_ioctl(fd[SERVER], ZFD_IOCTL_FIONREAD, &avail));
+	zassert_equal(1, avail, "exp: 1: act: %d", avail);
+
+	/* The reply carries the ACK of "a", which releases "b" */
+	zassert_equal(1, zsock_send(fd[SERVER], "r", 1, 0));
+	k_msleep(CONFIG_NET_TCP_ACK_DELAY / 4);
+	zassert_ok(zsock_ioctl(fd[SERVER], ZFD_IOCTL_FIONREAD, &avail));
+	zassert_equal(2, avail, "exp: 2: act: %d", avail);
+	zassert_equal(1, zsock_recv(fd[CLIENT], &c, 1, 0));
+	zassert_equal('r', c);
+
+	zsock_close(fd[SERVER]);
+	zsock_close(fd[CLIENT]);
+	zsock_close(fd[ACCEPT]);
+
+	test_context_cleanup();
+}
+
+ZTEST(net_socket_tcp, test_tcp_quickack_v4)
+{
+	test_tcp_quickack_common(NET_AF_INET);
+}
+
+ZTEST(net_socket_tcp, test_tcp_quickack_v6)
+{
+	test_tcp_quickack_common(NET_AF_INET6);
+}
+
+/* Turning TCP_QUICKACK on sends a pending delayed ACK at once, which releases
+ * the byte held by the client's Nagle algorithm well before the delay ends.
+ */
+static void test_tcp_quickack_on_sends_ack_common(int af)
+{
+	enum fde {
+		SERVER,
+		CLIENT,
+		ACCEPT,
+	};
+	int fd[] = {-1, -1, -1};
+	int optval = 0;
+	int avail;
+
+	test_ioctl_fionread_setup(af, fd);
+
+	zassert_ok(zsock_setsockopt(fd[SERVER], NET_IPPROTO_TCP, ZSOCK_TCP_QUICKACK, &optval,
+				    sizeof(optval)));
+
+	zassert_equal(1, zsock_send(fd[CLIENT], "a", 1, 0));
+	zassert_equal(1, zsock_send(fd[CLIENT], "b", 1, 0));
+
+	/* The ACK of "a" is delayed, so Nagle still holds "b" */
+	k_msleep(CONFIG_NET_TCP_ACK_DELAY / 4);
+	zassert_ok(zsock_ioctl(fd[SERVER], ZFD_IOCTL_FIONREAD, &avail));
+	zassert_equal(1, avail, "exp: 1: act: %d", avail);
+
+	/* Turning the option on ACKs "a" at once, which releases "b" */
+	optval = 1;
+	zassert_ok(zsock_setsockopt(fd[SERVER], NET_IPPROTO_TCP, ZSOCK_TCP_QUICKACK, &optval,
+				    sizeof(optval)));
+	k_msleep(CONFIG_NET_TCP_ACK_DELAY / 4);
+	zassert_ok(zsock_ioctl(fd[SERVER], ZFD_IOCTL_FIONREAD, &avail));
+	zassert_equal(2, avail, "exp: 2: act: %d", avail);
+
+	zsock_close(fd[SERVER]);
+	zsock_close(fd[CLIENT]);
+	zsock_close(fd[ACCEPT]);
+
+	test_context_cleanup();
+}
+
+ZTEST(net_socket_tcp, test_tcp_quickack_on_sends_ack_v4)
+{
+	test_tcp_quickack_on_sends_ack_common(NET_AF_INET);
+}
+
+ZTEST(net_socket_tcp, test_tcp_quickack_on_sends_ack_v6)
+{
+	test_tcp_quickack_on_sends_ack_common(NET_AF_INET6);
+}
+
+/* A reply that carries a delayed ACK cancels it: no redundant ACK goes out
+ * when the delay ends. Only IPv4 statistics are enabled in this test suite.
+ */
+ZTEST(net_socket_tcp, test_tcp_no_redundant_delayed_ack_v4)
+{
+	enum fde {
+		SERVER,
+		CLIENT,
+		ACCEPT,
+	};
+	int fd[] = {-1, -1, -1};
+	struct net_stats before;
+	struct net_stats after;
+	int optval = 0;
+	char c;
+
+	test_ioctl_fionread_setup(NET_AF_INET, fd);
+
+	zassert_ok(zsock_setsockopt(fd[SERVER], NET_IPPROTO_TCP, ZSOCK_TCP_QUICKACK, &optval,
+				    sizeof(optval)));
+
+	/* The ACK of "a" is delayed, and the reply carries it */
+	zassert_equal(1, zsock_send(fd[CLIENT], "a", 1, 0));
+	k_msleep(CONFIG_NET_TCP_ACK_DELAY / 4);
+	zassert_equal(1, zsock_recv(fd[SERVER], &c, 1, 0));
+	zassert_equal(1, zsock_send(fd[SERVER], "r", 1, 0));
+
+	/* Let the client ACK the reply, then count what is sent until well
+	 * after the delayed ACK of "a" would have expired.
+	 */
+	k_msleep(CONFIG_NET_TCP_ACK_DELAY / 4);
+	net_mgmt(NET_REQUEST_STATS_GET_ALL, NULL, &before, sizeof(before));
+	k_msleep(CONFIG_NET_TCP_ACK_DELAY);
+	net_mgmt(NET_REQUEST_STATS_GET_ALL, NULL, &after, sizeof(after));
+
+	zassert_equal(before.ipv4.sent, after.ipv4.sent, "Redundant ACK sent (%u packets)",
+		      after.ipv4.sent - before.ipv4.sent);
+
+	zassert_equal(1, zsock_recv(fd[CLIENT], &c, 1, 0));
+	zassert_equal('r', c);
+
+	zsock_close(fd[SERVER]);
+	zsock_close(fd[CLIENT]);
+	zsock_close(fd[ACCEPT]);
+
+	test_context_cleanup();
+}
+
+static void test_ioctl_fionwrite_wait_until_empty(int sock)
+{
+	int avail = -1;
+
+	for (int i = 0; i < 300; ++i) {
+		zassert_ok(zsock_ioctl(sock, ZFD_IOCTL_FIONWRITE, &avail));
+		if (avail == 0) {
+			return;
+		}
+
+		k_msleep(10);
+	}
+
+	zassert_equal(0, avail, "exp: %d: act: %d", 0, avail);
+}
+
+static void test_ioctl_fionwrite_common(int af)
+{
+	int avail = -1;
+	int ret;
+	int fd[] = {-1, -1, -1};
+
+	test_ioctl_fionread_setup(af, fd);
+
+	/* Send queue should be empty on a newly created socket */
+	zassert_ok(zsock_ioctl(fd[CLIENT], ZFD_IOCTL_FIONWRITE, &avail));
+	zassert_equal(0, avail, "exp: %d: act: %d", 0, avail);
+
+	zassert_equal(loopback_set_packet_drop_ratio(1.0f), 0,
+		      "cannot set packet loss");
+
+	ret = zsock_send(fd[CLIENT], TEST_STR_SMALL, strlen(TEST_STR_SMALL),
+			 ZSOCK_MSG_DONTWAIT);
+	zassert_equal(ret, strlen(TEST_STR_SMALL), "unexpected small send %d", ret);
+
+	/* With all loopback packets dropped, sent bytes remain queued */
+	avail = -1;
+	zassert_ok(zsock_ioctl(fd[CLIENT], ZFD_IOCTL_FIONWRITE, &avail));
+	zassert_equal(strlen(TEST_STR_SMALL), avail, "exp: %zd: act: %d",
+		      strlen(TEST_STR_SMALL), avail);
+
+	/* Once packets are delivered, FIONWRITE returns 0 again */
+	restore_packet_loss_ratio();
+	test_ioctl_fionwrite_wait_until_empty(fd[CLIENT]);
+
+	test_close(fd[CLIENT]);
+	test_close(fd[SERVER]);
+	test_close(fd[ACCEPT]);
+	test_context_cleanup();
+}
+
+ZTEST(net_socket_tcp, test_ioctl_fionwrite_v4)
+{
+	test_ioctl_fionwrite_common(NET_AF_INET);
+}
+
+ZTEST(net_socket_tcp, test_ioctl_fionwrite_v6)
+{
+	test_ioctl_fionwrite_common(NET_AF_INET6);
+}
+
+/* Listening sockets must return EINVAL for FIONWRITE since they don't have a send queue */
+ZTEST(net_socket_tcp, test_ioctl_fionwrite_listen)
+{
+	struct net_sockaddr_in addr;
+	int avail = -1;
+	int fd;
+	int ret;
+
+	prepare_sock_tcp_v4(MY_IPV4_ADDR, SERVER_PORT, &fd, &addr);
+	test_bind(fd, (struct net_sockaddr *)&addr, sizeof(addr));
+	test_listen(fd);
+
+	ret = zsock_ioctl(fd, ZFD_IOCTL_FIONWRITE, &avail);
+	zassert_equal(ret, -1, "FIONWRITE unexpectedly succeeded");
+	zassert_equal(errno, EINVAL, "unexpected errno %d", errno);
+
+	test_close(fd);
+	test_context_cleanup();
 }
 
 /* Connect to peer which is not listening the test port and
@@ -2683,9 +3997,197 @@ ZTEST(net_socket_tcp, test_v6_listen_backlog)
 	test_common_listen_backlog(NET_AF_INET6, TEST_BACKLOG_MAX);
 }
 
+enum {
+	SEND_DATA_USING_SEND_ALL = 1,
+	SEND_DATA_USING_SENDMSG_ALL,
+};
+
+#define SENDALL_MAX_BUF_LEN 2048
+#define SENDALL_STACK_SIZE (2048 + CONFIG_TEST_EXTRA_STACK_SIZE)
+
+struct send_all_ctx {
+	int sock;
+	int method;
+	char *buf;
+	size_t len;
+	int ret;
+	size_t sent_len;
+};
+
+static void send_all_thread(void *p1, void *p2, void *p3)
+{
+	struct send_all_ctx *ctx = p1;
+	struct net_iovec io_vector;
+	struct net_msghdr msg;
+
+	ARG_UNUSED(p2);
+	ARG_UNUSED(p3);
+
+	if (ctx->method == SEND_DATA_USING_SEND_ALL) {
+		ctx->ret = zsock_send_all(ctx->sock, ctx->buf, ctx->len, 0, K_MSEC(1000),
+					  &ctx->sent_len);
+		return;
+	}
+
+	io_vector.iov_base = ctx->buf;
+	io_vector.iov_len = ctx->len;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &io_vector;
+	msg.msg_iovlen = 1;
+
+	ctx->ret = zsock_sendmsg_all(ctx->sock, &msg, 0, K_MSEC(1000), &ctx->sent_len);
+}
+
+static void test_zsock_send_all_data(int method)
+{
+	static K_THREAD_STACK_DEFINE(send_stack, SENDALL_STACK_SIZE);
+	static struct k_thread send_thread;
+	int c_sock;
+	int s_sock;
+	int new_sock;
+	struct net_sockaddr_in c_saddr;
+	struct net_sockaddr_in s_saddr;
+	struct net_sockaddr addr;
+	net_socklen_t addrlen = sizeof(addr);
+	static char send_buf[SENDALL_MAX_BUF_LEN];
+	static char recv_buf[SENDALL_MAX_BUF_LEN];
+	struct net_iovec io_vector;
+	struct net_msghdr msg;
+	struct send_all_ctx ctx = { 0 };
+	struct zsock_timeval tv = { .tv_sec = 2 };
+	size_t received = 0;
+	ssize_t recved;
+	int i;
+
+	zassert_true((method == SEND_DATA_USING_SEND_ALL) ||
+		     (method == SEND_DATA_USING_SENDMSG_ALL), "invalid send method");
+
+	prepare_sock_tcp_v4(MY_IPV4_ADDR, ANY_PORT, &c_sock, &c_saddr);
+	prepare_sock_tcp_v4(MY_IPV4_ADDR, SERVER_PORT, &s_sock, &s_saddr);
+
+	/* Set a receive buffer smaller than the data so that the sender has
+	 * to wait for the receiver to open the window.
+	 */
+	zsock_setsockopt(s_sock, ZSOCK_SOL_SOCKET, ZSOCK_SO_RCVBUF,
+			 &(int){ SENDALL_MAX_BUF_LEN / 2 }, sizeof(int));
+
+	test_bind(s_sock, (struct net_sockaddr *)&s_saddr, sizeof(s_saddr));
+	test_listen(s_sock);
+
+	test_connect(c_sock, (struct net_sockaddr *)&s_saddr, sizeof(s_saddr));
+
+	for (i = 0; i < sizeof(send_buf); i++) {
+		send_buf[i] = TEST_STR_LONG[i % (sizeof(TEST_STR_LONG) - 1)];
+	}
+
+	test_accept(s_sock, &new_sock, &addr, &addrlen);
+	zassert_equal(addrlen, sizeof(struct net_sockaddr_in), "wrong addrlen");
+
+	/* Ends the read loop below if the sender fails */
+	zassert_equal(zsock_setsockopt(new_sock, ZSOCK_SOL_SOCKET, ZSOCK_SO_RCVTIMEO, &tv,
+				       sizeof(tv)),
+		      0, "setsockopt failed (%d)", errno);
+
+	/* The data does not fit in the receive window, so send it from another
+	 * thread while this one reads it.
+	 */
+	ctx.sock = c_sock;
+	ctx.method = method;
+	ctx.buf = send_buf;
+	ctx.len = sizeof(send_buf);
+
+	(void)k_thread_create(&send_thread, send_stack, K_THREAD_STACK_SIZEOF(send_stack),
+			      send_all_thread, &ctx, NULL, NULL,
+			      k_thread_priority_get(k_current_get()), 0, K_NO_WAIT);
+
+	/* A read can return less than asked for, so read until all data has
+	 * arrived.
+	 */
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &io_vector;
+	msg.msg_iovlen = 1;
+
+	while (received < sizeof(recv_buf)) {
+		io_vector.iov_base = recv_buf + received;
+		io_vector.iov_len = sizeof(recv_buf) - received;
+
+		recved = zsock_recvmsg(new_sock, &msg, 0);
+		if (recved <= 0) {
+			break;
+		}
+
+		received += recved;
+	}
+
+	/* The sender uses ctx, which is on this stack, and the next call
+	 * reuses send_thread, so stop the sender before failing.
+	 */
+	if (k_thread_join(&send_thread, K_SECONDS(2)) != 0) {
+		k_thread_abort(&send_thread);
+		zassert_unreachable("send thread did not finish");
+	}
+
+	zassert_equal(ctx.ret, 0, "send_all failed (%d)", ctx.ret);
+	zassert_equal(ctx.sent_len, sizeof(send_buf), "invalid length sent");
+
+	zassert_equal(received, sizeof(recv_buf), "invalid length received");
+	zassert_mem_equal(recv_buf, send_buf, sizeof(recv_buf), "invalid data received");
+
+	test_close(new_sock);
+	test_close(s_sock);
+	test_close(c_sock);
+
+	k_sleep(TCP_TEARDOWN_TIMEOUT);
+}
+
+ZTEST(net_socket_tcp, test_zsock_send_all_data)
+{
+	test_zsock_send_all_data(SEND_DATA_USING_SEND_ALL);
+}
+
+ZTEST(net_socket_tcp, test_zsock_sendmsg_all_data)
+{
+	test_zsock_send_all_data(SEND_DATA_USING_SENDMSG_ALL);
+}
+
+ZTEST(net_socket_tcp, test_zsock_sendmsg_all_failure)
+{
+	int sock, ret;
+	size_t sent_len = 1; /* set to non-zero value to verify it is reset */
+	struct net_sockaddr_in addr;
+	struct net_msghdr msg = { 0 };
+
+	prepare_sock_udp_v4(MY_IPV4_ADDR, SERVER_PORT, &sock,
+			    (struct net_sockaddr_in *)&addr);
+
+	ret = zsock_sendmsg_all(sock, &msg, 0, K_FOREVER, &sent_len);
+	zassert_equal(sent_len, 0, "sendmsg_all should not have sent data");
+	zassert_equal(ret, -EOPNOTSUPP, "sendmsg_all should have failed, ret %d", ret);
+	test_close(sock);
+}
+
+ZTEST(net_socket_tcp, test_zsock_send_all_failure)
+{
+	int sock, ret;
+	size_t sent_len = 1; /* set to non-zero value to verify it is reset */
+	struct net_sockaddr_in addr;
+	const char *buf = TEST_STR_SMALL;
+
+	prepare_sock_udp_v4(MY_IPV4_ADDR, SERVER_PORT, &sock,
+			    (struct net_sockaddr_in *)&addr);
+
+	ret = zsock_send_all(sock, buf, strlen(buf), 0, K_FOREVER, &sent_len);
+	zassert_equal(sent_len, 0, "send_all should not have sent data");
+	zassert_equal(ret, -EOPNOTSUPP, "send_all should have failed, ret %d", ret);
+	test_close(sock);
+}
+
 static void after(void *arg)
 {
 	ARG_UNUSED(arg);
+
+	restore_packet_loss_ratio();
 
 	for (int i = 0; i < ZVFS_OPEN_SIZE; ++i) {
 		(void)zsock_close(i);

@@ -131,7 +131,7 @@ static int sender_iface(const struct device *dev, struct net_pkt *pkt)
 
 struct net_if_test net_iface1_data;
 
-static struct ethernet_api net_iface_api = {
+static DEVICE_API(ethernet, net_iface_api) = {
 	.iface_api.init = net_iface_init,
 	.send = sender_iface,
 };
@@ -191,7 +191,7 @@ static int eth_fake_send(const struct device *dev,
 	return 0;
 }
 
-static struct ethernet_api eth_fake_api_funcs = {
+static DEVICE_API(ethernet, eth_fake_api_funcs) = {
 	.iface_api.init = eth_fake_iface_init,
 	.send = eth_fake_send,
 };
@@ -360,7 +360,8 @@ ZTEST(net_hostname, test_hostname_get)
 	zassert_mem_equal(hostname, config_hostname,
 			  sizeof(CONFIG_NET_HOSTNAME) - 1, "");
 
-	if (IS_ENABLED(CONFIG_NET_HOSTNAME_UNIQUE)) {
+	if (IS_ENABLED(CONFIG_NET_HOSTNAME_UNIQUE) &&
+	    !IS_ENABLED(CONFIG_NET_HOSTNAME_UNIQUE_UPDATE)) {
 		char mac[6];
 		int ret;
 
@@ -378,8 +379,13 @@ ZTEST(net_hostname, test_hostname_set)
 		int ret;
 
 		ret = net_hostname_set_postfix("foobar", sizeof("foobar") - 1);
-		zassert_equal(ret, -EALREADY,
-			      "Could set hostname postfix (%d)", ret);
+		if (IS_ENABLED(CONFIG_NET_HOSTNAME_UNIQUE_UPDATE)) {
+			zassert_equal(ret, 0,
+				      "Could not update hostname postfix (%d)", ret);
+		} else {
+			zassert_equal(ret, -EALREADY,
+				      "Could set hostname postfix (%d)", ret);
+		}
 	}
 
 	if (IS_ENABLED(CONFIG_NET_HOSTNAME_DYNAMIC)) {

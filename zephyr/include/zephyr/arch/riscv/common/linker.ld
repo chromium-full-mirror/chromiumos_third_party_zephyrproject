@@ -35,6 +35,10 @@
 #define ROM_END_OFFSET 0
 #endif
 
+#if defined(CONFIG_FLASH_USES_MAPPED_PARTITION) && defined(CONFIG_XIP)
+#define ROM_BASE (DT_REG_ADDR(DT_CHOSEN(zephyr_code_partition)))
+#define ROM_SIZE (DT_REG_SIZE(DT_CHOSEN(zephyr_code_partition)) - ROM_END_OFFSET)
+#else /* defined(CONFIG_FLASH_USES_MAPPED_PARTITION) && defined(CONFIG_XIP) */
 #if defined(CONFIG_FLASH_LOAD_OFFSET)
 #define FLASH_LOAD_OFFSET CONFIG_FLASH_LOAD_OFFSET
 #else
@@ -78,12 +82,13 @@
 #endif /* DT_NODE_HAS_COMPAT_STATUS */
 
 #else /* CONFIG_XIP */
-#define ROM_BASE CONFIG_SRAM_BASE_ADDRESS
-#define ROM_SIZE (KB(CONFIG_SRAM_SIZE) - ROM_END_OFFSET)
+#define ROM_BASE DT_CHOSEN_SRAM_ADDR
+#define ROM_SIZE (DT_CHOSEN_SRAM_SIZE - ROM_END_OFFSET)
 #endif /* CONFIG_XIP */
+#endif /* defined(CONFIG_FLASH_USES_MAPPED_PARTITION) && defined(CONFIG_XIP) */
 
-#define RAM_BASE CONFIG_SRAM_BASE_ADDRESS
-#define RAM_SIZE KB(CONFIG_SRAM_SIZE)
+#define RAM_BASE DT_CHOSEN_SRAM_ADDR
+#define RAM_SIZE DT_CHOSEN_SRAM_SIZE
 
 #ifdef CONFIG_RISCV_PMP
 	#define MPU_MIN_SIZE CONFIG_PMP_GRANULARITY
@@ -145,6 +150,16 @@ SECTIONS
     GROUP_START(ROMABLE_REGION)
     __rom_region_start = ROM_BASE;
 
+#if !defined(CONFIG_XIP) && defined(CONFIG_MMU)
+    /*
+     * z_mapped_start must cover the very first byte of the image so that
+     * the pre-.text sections (reset vector, exception entry) are included
+     * in the pinned range tracked by z_mem_manage_init().  ROM_BASE is
+     * always page-aligned, so no extra alignment is needed here.
+     */
+    z_mapped_start = ROM_BASE;
+#endif
+
     SECTION_PROLOGUE(rom_start,,)
     {
 		. = ALIGN(16);
@@ -175,12 +190,17 @@ SECTIONS
 		KEEP(*(.openocd_debug))
 		KEEP(*(".openocd_debug.*"))
 
+#if defined(CONFIG_MMU)
+		/* z_mapped_start must be page-aligned for the MMU page frame iterator */
+		. = ALIGN(CONFIG_MMU_PAGE_SIZE);
+#endif
 		__text_region_start = .;
 
 		*(.text)
 		*(".text.*")
 		*(.gnu.linkonce.t.*)
 #include <zephyr/linker/kobject-text.ld>
+#include <snippets-text-sections.ld>
 	} GROUP_LINK_IN(ROMABLE_REGION)
 
     __text_region_end = .;
@@ -251,8 +271,20 @@ SECTIONS
 #include <snippets-ram-sections.ld>
 
 #if defined(CONFIG_USERSPACE)
+#if defined(CONFIG_RISCV_MMU)
+/*
+ * With MMU enabled the unit of protection is a page.  Each partition
+ * must start and end on a page boundary so that no two partitions
+ * share a page; otherwise adding one partition to a domain would
+ * inadvertently grant access to data belonging to another partition
+ * on the same page.
+ */
+#define APP_SHARED_ALIGN      . = ALIGN(CONFIG_MMU_PAGE_SIZE);
+#define SMEM_PARTITION_ALIGN(size) . = ALIGN(CONFIG_MMU_PAGE_SIZE)
+#else
 #define APP_SHARED_ALIGN MPU_MIN_SIZE_ALIGN
 #define SMEM_PARTITION_ALIGN MPU_ALIGN
+#endif /* CONFIG_RISCV_MMU */
 
 #include <app_smem.ld>
 
@@ -270,24 +302,21 @@ SECTIONS
 
 		 *(.data)
 		 *(".data.*")
-
-#ifdef CONFIG_RISCV_GP
-		/*
-		 * RISC-V architecture has 12-bit signed immediate offsets in the
+		 *(.sdata .sdata.* .gnu.linkonce.s.*)
+#if defined(CONFIG_RISCV_GP)
+		/* RISC-V architecture has 12-bit signed immediate offsets in the
 		 * instructions. If we can put the most commonly accessed globals
 		 * in a special 4K span of memory addressed by the GP register, then
 		 * we can access those values in a single instruction, saving both
 		 * codespace and runtime.
 		 *
 		 * Since these immediate offsets are signed, place gp 0x800 past the
-		 * beginning of .sdata so that we can use both positive and negative
+		 * end of .sdata so that we can use both positive and negative
 		 * offsets.
 		 */
 		 . = ALIGN(8);
 		 PROVIDE (__global_pointer$ = . + 0x800);
 #endif
-
-		 *(.sdata .sdata.* .gnu.linkonce.s.*)
 
 /* Located in generated directory. This file is populated by the
  * zephyr_linker_sources() Cmake function.
@@ -326,6 +355,12 @@ SECTIONS
 		 */
 		 . = ALIGN(4);
 		 __bss_start = .;
+
+/* Located in generated directory. This file is populated by the
+ * zephyr_linker_sources() Cmake function.
+ */
+#include <snippets-bss.ld>
+
 		 *(.sbss)
 		 *(".sbss.*")
 		 *(.bss)
@@ -403,7 +438,9 @@ GROUP_START(DTCM)
 		__dtcm_data_end = .;
 	} GROUP_LINK_IN(DTCM AT> ROMABLE_REGION)
 
+	MPU_ALIGN(__dtcm_data_end - __dtcm_start);
 	__dtcm_end = .;
+	__dtcm_size = __dtcm_end - __dtcm_start;
 
 	__dtcm_data_load_start = LOADADDR(_DTCM_DATA_SECTION_NAME);
 
@@ -423,7 +460,6 @@ GROUP_END(DTCM)
 
 #include <zephyr/linker/debug-sections.ld>
 
-    /DISCARD/ : { *(.note.GNU-stack) }
 
     SECTION_PROLOGUE(.riscv.attributes, 0,)
 	{
@@ -434,7 +470,7 @@ GROUP_END(DTCM)
 /* Output section descriptions are needed for these sections to suppress
  * warnings when "--orphan-handling=warn" is set for lld.
  */
-#if defined(CONFIG_LLVM_USE_LLD)
+#if defined(CONFIG_LINKER_LLD)
     SECTION_PROLOGUE(.symtab, 0,) { *(.symtab) }
     SECTION_PROLOGUE(.strtab, 0,) { *(.strtab) }
     SECTION_PROLOGUE(.shstrtab, 0,) { *(.shstrtab) }

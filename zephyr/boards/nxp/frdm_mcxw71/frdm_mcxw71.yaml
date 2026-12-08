@@ -5,16 +5,17 @@
 #
 
 identifier: frdm_mcxw71
-name: NXP FRDM_MCXW71
+name: NXP FRDM-MCXW71
 type: mcu
 arch: arm
-ram: 64
-flash: 1024
+ram: 112
+flash: 424
 toolchain:
   - zephyr
   - gnuarmemb
 supported:
   - adc
+  - arduino_i2c
   - can
   - counter
   - dma
@@ -30,4 +31,5 @@ supported:
   - watchdog
   - netif:openthread
   - rtc
+  - crc
 vendor: nxp

@@ -27,6 +27,7 @@
 #include <sys/types.h>
 #include <zephyr/types.h>
 #include <zephyr/net/socket.h>
+#include <zephyr/logging/log_core.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -88,6 +89,9 @@ struct net_socket_service_desc {
 #define __z_net_socket_svc_get_name(_svc_id) __z_net_socket_service_##_svc_id
 #define __z_net_socket_svc_get_idx(_svc_id) __z_net_socket_service_idx_##_svc_id
 #define __z_net_socket_svc_get_owner __FILE__ ":" STRINGIFY(__LINE__)
+
+/* Request sockets to be closed in addition to unregistered */
+#define NET_SOCKET_SERVICE_CLOSE_SOCKETS (void *)1
 
 #if CONFIG_NET_SOCKETS_LOG_LEVEL >= LOG_LEVEL_DBG
 #define NET_SOCKET_SERVICE_OWNER .owner = __z_net_socket_svc_get_owner,
@@ -158,7 +162,8 @@ struct net_socket_service_desc {
  *
  * @retval 0 No error
  * @retval -ENOENT Service is not found.
- * @retval -ENINVAL Invalid parameter.
+ * @retval -ENOMEM Too many sockets for this service.
+ * @retval -EIO The socket service thread is not running.
  */
 __syscall int net_socket_service_register(const struct net_socket_service_desc *service,
 					  struct zsock_pollfd *fds, int len, void *user_data);
@@ -170,11 +175,64 @@ __syscall int net_socket_service_register(const struct net_socket_service_desc *
  *
  * @retval 0 No error
  * @retval -ENOENT Service is not found.
- * @retval -ENINVAL Invalid parameter.
+ * @retval -EIO The socket service thread is not running.
  */
 static inline int net_socket_service_unregister(const struct net_socket_service_desc *service)
 {
 	return net_socket_service_register(service, NULL, 0, NULL);
+}
+
+/**
+ * @brief Register a single pollable socket to a socket service by placing
+ *        it in the first free slot of the service's event array. Unlike
+ *        net_socket_service_register(), existing entries are left untouched, so this
+ *        can be called repeatedly to add sockets one at a time.
+ *
+ * @param service Pointer to a service description.
+ * @param pfd Pollable socket.
+ * @param user_data User specific data passed to the callback for this socket.
+ *
+ * @retval 0 No error
+ * @retval -ENOENT Service is not found.
+ * @retval -EINVAL @p pfd is NULL or its file descriptor is negative.
+ * @retval -EEXIST The file descriptor is already registered with the service.
+ * @retval -ENOMEM All file descriptor slots of the service are in use.
+ * @retval -EIO The socket service thread is not running.
+ */
+__syscall int net_socket_service_register_single_fd(const struct net_socket_service_desc *service,
+						    struct zsock_pollfd *pfd, void *user_data);
+
+/**
+ * @brief Unregister a single pollable socket from a socket service.
+ *
+ * The socket is not closed. If the socket is already scheduled to be closed
+ * by net_socket_service_close(), it is left registered so that the close
+ * still happens, and -ENOENT is returned.
+ *
+ * @param service Pointer to a service description.
+ * @param fd File descriptor of the pollable socket.
+ *
+ * @retval 0 No error
+ * @retval -EINVAL @p fd is negative.
+ * @retval -ENOENT Service is not found, or @p fd is not registered with the
+ *                 service (or is scheduled to be closed).
+ * @retval -EIO The socket service thread is not running.
+ */
+__syscall int net_socket_service_unregister_single_fd(const struct net_socket_service_desc *service,
+						      int fd);
+
+/**
+ * @brief Unregister pollable sockets and automatically close the socket.
+ *
+ * @param service Pointer to a service description.
+ *
+ * @retval 0 No error
+ * @retval -ENOENT Service is not found.
+ * @retval -EIO The socket service thread is not running.
+ */
+static inline int net_socket_service_close(const struct net_socket_service_desc *service)
+{
+	return net_socket_service_register(service, NULL, 0, NET_SOCKET_SERVICE_CLOSE_SOCKETS);
 }
 
 /**

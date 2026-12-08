@@ -1,60 +1,25 @@
 /*
- * Copyright (c) 2024 MASSDRIVER EI (massdriver.space)
+ * Copyright (c) 2024-2026 MASSDRIVER EI (massdriver.space)
  * Copyright (c) 2018-2023 Intel Corporation
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <limits.h>
-
 #include <zephyr/init.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/timer/system_timer.h>
-#include <zephyr/sys_clock.h>
-#include <zephyr/spinlock.h>
+#include <zephyr/sys/clock.h>
 #include <zephyr/irq.h>
+#include <zephyr/arch/riscv/csr.h>
 
 #define DT_DRV_COMPAT riscv_machine_timer
 
-#define MTIME_REG    DT_INST_REG_ADDR_BY_NAME(0, mtime)
+/* If mtime is absent (T-Head C906), use TIME CSR to fetch mtime */
+#if DT_INST_REG_HAS_NAME(0, mtime)
+#define MTIME_REG DT_INST_REG_ADDR_BY_NAME(0, mtime)
+#endif
 #define MTIMECMP_REG DT_INST_REG_ADDR_BY_NAME(0, mtimecmp)
 #define TIMER_IRQN   DT_INST_IRQN(0)
-
-#define CYC_PER_TICK (uint32_t)(sys_clock_hw_cycles_per_sec() / CONFIG_SYS_CLOCK_TICKS_PER_SEC)
-
-/* the unsigned long cast limits divisions to native CPU register width */
-#define cycle_diff_t   unsigned long
-#define CYCLE_DIFF_MAX (~(cycle_diff_t)0)
-
-/*
- * We have two constraints on the maximum number of cycles we can wait for.
- *
- * 1) sys_clock_announce() accepts at most INT32_MAX ticks.
- *
- * 2) The number of cycles between two reports must fit in a cycle_diff_t
- *    variable before converting it to ticks.
- *
- * Then:
- *
- * 3) Pick the smallest between (1) and (2).
- *
- * 4) Take into account some room for the unavoidable IRQ servicing latency.
- *    Let's use 3/4 of the max range.
- *
- * Finally let's add the LSB value to the result so to clear out a bunch of
- * consecutive set bits coming from the original max values to produce a
- * nicer literal for assembly generation.
- */
-#define CYCLES_MAX_1 ((uint64_t)INT32_MAX * (uint64_t)CYC_PER_TICK)
-#define CYCLES_MAX_2 ((uint64_t)CYCLE_DIFF_MAX)
-#define CYCLES_MAX_3 MIN(CYCLES_MAX_1, CYCLES_MAX_2)
-#define CYCLES_MAX_4 (CYCLES_MAX_3 / 2 + CYCLES_MAX_3 / 4)
-#define CYCLES_MAX   (CYCLES_MAX_4 + LSB_GET(CYCLES_MAX_4))
-
-static struct k_spinlock lock;
-static uint64_t last_count;
-static uint64_t last_ticks;
-static uint32_t last_elapsed;
 
 #if defined(CONFIG_TEST)
 const int32_t z_sys_timer_irq_for_test = TIMER_IRQN;
@@ -67,7 +32,7 @@ static uintptr_t get_hart_mtimecmp(void)
 
 static void set_mtimecmp(uint64_t time)
 {
-#ifdef CONFIG_64BIT
+#if defined(CONFIG_64BIT) && !DT_INST_PROP(0, 32bit_mmio_mtimecmp)
 	*(volatile uint64_t *)get_hart_mtimecmp() = time;
 #else
 	volatile uint32_t *r = (uint32_t *)get_hart_mtimecmp();
@@ -84,104 +49,110 @@ static void set_mtimecmp(uint64_t time)
 #endif
 }
 
+#ifdef CONFIG_64BIT
 static uint64_t mtime(void)
 {
-#ifdef CONFIG_64BIT
+#ifdef MTIME_REG
 	return *(volatile uint64_t *)MTIME_REG;
 #else
-	volatile uint32_t *r = (uint32_t *)MTIME_REG;
+	return csr_read(time);
+#endif
+}
+#else
+static uint32_t mtime_low(void)
+{
+#ifdef MTIME_REG
+	return *(volatile uint32_t *)MTIME_REG;
+#else
+	return csr_read(time);
+#endif
+}
+
+static uint32_t mtime_high(void)
+{
+#ifdef MTIME_REG
+	return *(volatile uint32_t *)(MTIME_REG + 4);
+#else
+	return csr_read(timeh);
+#endif
+}
+
+static uint64_t mtime(void)
+{
 	uint32_t lo, hi;
 
 	/* Likewise, must guard against rollover when reading */
 	do {
-		hi = r[1];
-		lo = r[0];
-	} while (r[1] != hi);
+		hi = mtime_high();
+		lo = mtime_low();
+	} while (mtime_high() != hi);
 
-	return (((uint64_t)hi) << 32) | lo;
-#endif
+	return ((uint64_t)hi << 32U) | lo;
 }
+#endif
+
+/*
+ * Free-running mtime counter plus an absolute mtimecmp compare: a COMPARE
+ * backend. mtime is 64 bits wide. The generic core owns the tick accounting;
+ * this driver only reads the counter and arms the comparator. The public
+ * cycle counter returns raw mtime through the core's default getters, except
+ * on 32-bit CPUs where sys_clock_cycle_get_32() reads only the low word.
+ */
+#define TIMER_CORE_BACKEND_COMPARE_ORDERED
+#define TIMER_CORE_COUNTER_WIDTH 64
+
+#ifndef CONFIG_64BIT
+#define TIMER_CORE_HAVE_CYCLE_GET_32
+
+uint32_t sys_clock_cycle_get_32(void)
+{
+	return mtime_low();
+}
+#endif
+
+static inline uint64_t timer_driver_cycle_get(void)
+{
+	return mtime();
+}
+
+static inline void timer_driver_set_compare(uint64_t cycles)
+{
+	set_mtimecmp(cycles);
+}
+
+#include "system_timer_generic.h"
 
 static void timer_isr(const void *arg)
 {
 	ARG_UNUSED(arg);
 
-	k_spinlock_key_t key = k_spin_lock(&lock);
+	/* Disarm the IRQ. MTIP is level sensitive: it stays asserted while
+	 * mtime is past mtimecmp, and writing mtimecmp is the only way to
+	 * clear it. Push the compare out of reach so this interrupt fires
+	 * once for the deadline it was armed with, whether or not another
+	 * one is programmed afterwards.
+	 */
+	set_mtimecmp(UINT64_MAX);
 
-	uint64_t now = mtime();
-	uint64_t dcycles = now - last_count;
-	uint32_t dticks = (cycle_diff_t)dcycles / CYC_PER_TICK;
+#ifdef CONFIG_RISCV_NESTED_INTERRUPTS
+	/*
+	 * Setting mtimecmp to UINT64_MAX above deasserts MTIP, so enable
+	 * interrupts to let the announce below be preempted.
+	 */
+	arch_irq_unlock(RV_STATUS_IE);
+#endif /* CONFIG_RISCV_NESTED_INTERRUPTS */
 
-	last_count += (cycle_diff_t)dticks * CYC_PER_TICK;
-	last_ticks += dticks;
-	last_elapsed = 0;
+	timer_core_announce();
 
-	if (!IS_ENABLED(CONFIG_TICKLESS_KERNEL)) {
-		uint64_t next = last_count + CYC_PER_TICK;
-
-		set_mtimecmp(next);
-	}
-
-	k_spin_unlock(&lock, key);
-	sys_clock_announce(dticks);
-}
-
-void sys_clock_set_timeout(int32_t ticks, bool idle)
-{
-	ARG_UNUSED(idle);
-
-	if (!IS_ENABLED(CONFIG_TICKLESS_KERNEL)) {
-		return;
-	}
-
-	k_spinlock_key_t key = k_spin_lock(&lock);
-	uint64_t cyc;
-
-	if (ticks == K_TICKS_FOREVER) {
-		cyc = last_count + CYCLES_MAX;
-	} else {
-		cyc = (last_ticks + last_elapsed + ticks) * CYC_PER_TICK;
-		if ((cyc - last_count) > CYCLES_MAX) {
-			cyc = last_count + CYCLES_MAX;
-		}
-	}
-	set_mtimecmp(cyc);
-
-	k_spin_unlock(&lock, key);
-}
-
-uint32_t sys_clock_elapsed(void)
-{
-	if (!IS_ENABLED(CONFIG_TICKLESS_KERNEL)) {
-		return 0;
-	}
-
-	k_spinlock_key_t key = k_spin_lock(&lock);
-	uint64_t now = mtime();
-	uint64_t dcycles = now - last_count;
-	uint32_t dticks = (cycle_diff_t)dcycles / CYC_PER_TICK;
-
-	last_elapsed = dticks;
-	k_spin_unlock(&lock, key);
-	return dticks;
-}
-
-uint32_t sys_clock_cycle_get_32(void)
-{
-	return ((uint32_t)mtime()) << CONFIG_RISCV_MACHINE_TIMER_SYSTEM_CLOCK_DIVIDER;
-}
-
-uint64_t sys_clock_cycle_get_64(void)
-{
-	return mtime() << CONFIG_RISCV_MACHINE_TIMER_SYSTEM_CLOCK_DIVIDER;
+#ifdef CONFIG_RISCV_NESTED_INTERRUPTS
+	(void)arch_irq_lock();
+#endif /* CONFIG_RISCV_NESTED_INTERRUPTS */
 }
 
 static int sys_clock_driver_init(void)
 {
 	IRQ_CONNECT(TIMER_IRQN, 0, timer_isr, NULL, 0);
-	last_ticks = mtime() / CYC_PER_TICK;
-	last_count = last_ticks * CYC_PER_TICK;
-	set_mtimecmp(last_count + CYC_PER_TICK);
+	timer_core_init();
 	irq_enable(TIMER_IRQN);
 	return 0;
 }
@@ -189,7 +160,7 @@ static int sys_clock_driver_init(void)
 #ifdef CONFIG_SMP
 void smp_timer_init(void)
 {
-	set_mtimecmp(last_count + CYC_PER_TICK);
+	timer_core_smp_prime();
 	irq_enable(TIMER_IRQN);
 }
 #endif

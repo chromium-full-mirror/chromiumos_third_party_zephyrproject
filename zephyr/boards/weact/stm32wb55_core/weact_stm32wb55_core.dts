@@ -10,8 +10,8 @@
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 
 / {
-	model = "WeAct Studio STM32WB55 Core Board";
 	compatible = "weact,stm32wb55-core";
+	model = "WeAct Studio STM32WB55 Core Board";
 
 	chosen {
 		zephyr,console = &usart1;
@@ -21,13 +21,14 @@
 		zephyr,sram = &sram0;
 		zephyr,flash = &flash0;
 		zephyr,code-partition = &slot0_partition;
+		zephyr,system-timer = &lptim1;
 	};
 
 	leds: leds {
 		compatible = "gpio-leds";
 
 		blue_led: led_0 {
-			gpios = <&gpiob 2 GPIO_ACTIVE_HIGH>;
+			gpios = <&gpioe 4 GPIO_ACTIVE_HIGH>;
 			label = "User LED";
 		};
 	};
@@ -37,7 +38,7 @@
 
 		boot_button: button_0 {
 			label = "BOOT";
-			gpios = <&gpioe 4 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+			gpios = <&gpioh 3 (GPIO_ACTIVE_HIGH | GPIO_PULL_DOWN)>;
 			zephyr,code = <INPUT_KEY_0>;
 		};
 	};
@@ -100,8 +101,10 @@
 &i2c1 {
 	pinctrl-0 = <&i2c1_scl_pb8 &i2c1_sda_pb9>;
 	pinctrl-names = "default";
-	status = "okay";
+	scl-gpios = <&gpiob 8 GPIO_ACTIVE_HIGH>;
+	sda-gpios = <&gpiob 9 GPIO_ACTIVE_HIGH>;
 	clock-frequency = <I2C_BITRATE_FAST>;
+	status = "okay";
 };
 
 &rtc {
@@ -126,9 +129,9 @@
 	status = "okay";
 
 	pwm1: pwm {
-		status = "okay";
 		pinctrl-0 = <&tim1_ch1_pa8>;
 		pinctrl-names = "default";
+		status = "okay";
 	};
 };
 
@@ -136,9 +139,9 @@
 	status = "okay";
 
 	pwm2: pwm {
-		status = "okay";
 		pinctrl-0 = <&tim2_ch1_pa15>;
 		pinctrl-names = "default";
+		status = "okay";
 	};
 };
 
@@ -151,11 +154,15 @@
 	status = "okay";
 };
 
+&adc1_common {
+	st,adc-prescaler = <4>;
+	st,adc-clock-source = "SYNC";
+	status = "okay";
+};
+
 &adc1 {
 	pinctrl-0 = <&adc1_in5_pa0 &adc1_in6_pa1>;
 	pinctrl-names = "default";
-	st,adc-clock-source = "SYNC";
-	st,adc-prescaler = <4>;
 	status = "okay";
 };
 
@@ -163,16 +170,16 @@
 	status = "okay";
 };
 
-stm32_lp_tick_source: &lptim1 {
+&lptim1 {
 	clocks = <&rcc STM32_CLOCK(APB1, 31)>,
 		 <&rcc STM32_SRC_LSE LPTIM1_SEL(3)>;
 	status = "okay";
 };
 
 zephyr_udc0: &usb {
-	status = "okay";
 	pinctrl-0 = <&usb_dm_pa11 &usb_dp_pa12>;
 	pinctrl-names = "default";
+	status = "okay";
 };
 
 &rng {
@@ -185,7 +192,7 @@ zephyr_udc0: &usb {
 
 &flash0 {
 	partitions {
-		compatible = "fixed-partitions";
+		ranges;
 		#address-cells = <1>;
 		#size-cells = <1>;
 
@@ -209,28 +216,33 @@ zephyr_udc0: &usb {
 		 */
 
 		boot_partition: partition@0 {
-			label = "mcuboot";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x00000000 DT_SIZE_K(48)>;
+			label = "mcuboot";
 		};
 
 		slot0_partition: partition@c000 {
-			label = "image-0";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x0000c000 DT_SIZE_K(400)>;
+			label = "image-0";
 		};
 
 		slot1_partition: partition@70000 {
-			label = "image-1";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x00070000 DT_SIZE_K(400)>;
+			label = "image-1";
 		};
 
 		scratch_partition: partition@d4000 {
-			label = "image-scratch";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x000d4000 DT_SIZE_K(16)>;
+			label = "image-scratch";
 		};
 
 		storage_partition: partition@d8000 {
-			label = "storage";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x000d8000 DT_SIZE_K(8)>;
+			label = "storage";
 		};
 	};
 };

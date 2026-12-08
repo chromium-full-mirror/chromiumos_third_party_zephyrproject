@@ -259,6 +259,11 @@ static uint32_t optee_call_supp(const struct device *dev, uint32_t func, size_t 
 	struct optee_supp_req *req;
 	uint32_t ret;
 
+	if (!IS_ENABLED(CONFIG_OPTEE_SUPPLICANT)) {
+		LOG_DBG("Supplicant request %u failed: CONFIG_OPTEE_SUPPLICANT is disabled", func);
+		return TEEC_ERROR_COMMUNICATION;
+	}
+
 	req = k_malloc(sizeof(*req));
 	if (!req) {
 		return TEEC_ERROR_OUT_OF_MEMORY;
@@ -346,6 +351,10 @@ static void handle_cmd_alloc(const struct device *dev, struct optee_msg_arg *arg
 		rc = tee_add_shm(dev, NULL, 0, arg->params[0].u.value.b, TEE_SHM_ALLOC, &shm);
 		break;
 	case OPTEE_RPC_SHM_TYPE_APPL:
+		if (!IS_ENABLED(CONFIG_OPTEE_SUPPLICANT)) {
+			arg->ret = TEEC_ERROR_COMMUNICATION;
+			return;
+		}
 		rc = cmd_alloc_suppl(dev, arg->params[0].u.value.b, &shm);
 		break;
 	default:
@@ -497,7 +506,7 @@ static int optee_notif_wait(const struct device *dev, uint32_t key)
 	}
 
 	/*
-	 * If key is already registred, then skip.
+	 * If key is already registered, then skip.
 	 */
 	if (key_is_pending(data, key)) {
 		rc = -EBUSY;
@@ -989,7 +998,7 @@ static int optee_shm_register(const struct device *dev, struct tee_shm *shm)
 
 	/* for this command op-tee os should support CFG_CORE_DYN_SHM */
 	msg_arg->cmd = OPTEE_MSG_CMD_REGISTER_SHM;
-	/* op-tee OS ingnore this cmd in case when TYPE_TMEM_OUTPUT and NONCONTIG aren't set */
+	/* op-tee OS ignore this cmd in case when TYPE_TMEM_OUTPUT and NONCONTIG aren't set */
 	msg_arg->params->attr = OPTEE_MSG_ATTR_TYPE_TMEM_OUTPUT | OPTEE_MSG_ATTR_NONCONTIG;
 	msg_arg->num_params = 1;
 	msg_arg->params->u.tmem.buf_ptr = pl_phys_and_offset;
@@ -1271,12 +1280,12 @@ static DEVICE_API(tee, optee_driver_api) = {
 	.invoke_func = optee_invoke_func,
 	.shm_register = optee_shm_register,
 	.shm_unregister = optee_shm_unregister,
-	.suppl_recv = optee_suppl_recv,
-	.suppl_send = optee_suppl_send,
+	.suppl_recv = IS_ENABLED(CONFIG_OPTEE_SUPPLICANT) ? optee_suppl_recv : NULL,
+	.suppl_send = IS_ENABLED(CONFIG_OPTEE_SUPPLICANT) ? optee_suppl_send : NULL,
 };
 
 /*
- * Bitmap of the ongoing notificatons, received from OP-TEE. Maximum number is
+ * Bitmap of the ongoing notifications, received from OP-TEE. Maximum number is
  * CONFIG_OPTEE_MAX_NOTIF. This bitmap is needed to handle case when SEND command
  * was received before WAIT command from OP-TEE. In this case WAIT will not create
  * locks.

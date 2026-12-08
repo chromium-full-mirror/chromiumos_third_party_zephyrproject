@@ -74,7 +74,7 @@ void z_gdb_entry(struct arch_esf *esf, unsigned int exc_cause)
 
 	z_gdb_main_loop(&ctx);
 
-	/* The registers part of EXTRA_EXCEPTION_INFO are read-only - the excpetion return code
+	/* The registers part of EXTRA_EXCEPTION_INFO are read-only - the exception return code
 	 * does not restore them, thus we don't need to do so here
 	 */
 	esf->basic.r0 = ctx.registers[R0];
@@ -166,10 +166,10 @@ size_t arch_gdb_reg_writeall(struct gdb_ctx *c, uint8_t *hex, size_t hexlen)
 		if (hex[i] != 'x') {
 			/* check if the stub supports this register */
 			for (unsigned int j = 0; j < GDB_NUM_REGS; j++) {
-				if (packet_pos[j] != i) {
+				if ((unsigned int)packet_pos[j] * 8U != i) {
 					continue;
 				}
-				int r = hex2bin(hex + i * 8, 8, (uint8_t *)(c->registers + j), 4);
+				int r = hex2bin(hex + i, 8, (uint8_t *)(c->registers + j), 4);
 
 				if (r == 0) {
 					return 0;

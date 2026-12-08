@@ -14,6 +14,7 @@ LOG_MODULE_REGISTER(net_icmpv4, CONFIG_NET_ICMPV4_LOG_LEVEL);
 #include <errno.h>
 #include <zephyr/sys/slist.h>
 #include <zephyr/net/net_core.h>
+#include <zephyr/net/net_log.h>
 #include <zephyr/net/net_pkt.h>
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/icmp.h>
@@ -53,6 +54,8 @@ int net_icmpv4_finalize(struct net_pkt *pkt, bool force_chksum)
 	NET_PKT_DATA_ACCESS_CONTIGUOUS_DEFINE(icmpv4_access,
 					      struct net_icmp_hdr);
 	struct net_icmp_hdr *icmp_hdr;
+	int ret;
+	uint16_t chksum = 0;
 
 	if (IS_ENABLED(CONFIG_NET_IPV4_HDR_OPTIONS)) {
 		if (net_pkt_skip(pkt, net_pkt_ipv4_opts_len(pkt))) {
@@ -68,7 +71,13 @@ int net_icmpv4_finalize(struct net_pkt *pkt, bool force_chksum)
 	icmp_hdr->chksum = 0U;
 	if (net_if_need_calc_tx_checksum(net_pkt_iface(pkt), NET_IF_CHECKSUM_IPV4_ICMP) ||
 		force_chksum) {
-		icmp_hdr->chksum = net_calc_chksum_icmpv4(pkt);
+
+		ret = net_calc_chksum_icmpv4(pkt, &chksum);
+		if (ret < 0) {
+			return ret;
+		}
+
+		icmp_hdr->chksum = chksum;
 		net_pkt_set_chksum_done(pkt, true);
 	}
 
@@ -149,6 +158,14 @@ static int icmpv4_update_record_route(uint8_t *opt_data,
 	}
 
 	len++;
+
+	/* The smallest legal pointer value is ptr_offset. A smaller value
+	 * would underflow `skip` (uint8_t) below and over-read the option data
+	 * into the reply.
+	 */
+	if (ptr < ptr_offset) {
+		goto drop;
+	}
 
 	skip = ptr - ptr_offset;
 	if (skip) {
@@ -292,6 +309,14 @@ static int icmpv4_update_time_stamp(uint8_t *opt_data,
 
 	len++;
 
+	/* The smallest legal pointer value is ptr_offset. A smaller value
+	 * would underflow `skip` (uint8_t) below and over-read the option data
+	 * into the reply.
+	 */
+	if (ptr < ptr_offset) {
+		goto drop;
+	}
+
 	skip = ptr - ptr_offset;
 	if (skip) {
 		/* Do not alter existed routes */
@@ -412,17 +437,21 @@ static int icmpv4_handle_header_options(struct net_pkt *pkt,
 }
 #endif
 
-static int icmpv4_handle_echo_request(struct net_icmp_ctx *ctx,
-				      struct net_pkt *pkt,
-				      struct net_icmp_ip_hdr *hdr,
-				      struct net_icmp_hdr *icmp_hdr,
-				      void *user_data)
+static enum net_verdict icmpv4_handle_echo_request(struct net_icmp_ctx *ctx,
+						   struct net_pkt *pkt,
+						   struct net_icmp_ip_hdr *hdr,
+						   struct net_icmp_hdr *icmp_hdr,
+						   void *user_data)
 {
 	struct net_pkt *reply = NULL;
 	struct net_ipv4_hdr *ip_hdr = hdr->ipv4;
+	struct net_if *iface = net_pkt_iface(pkt);
 	struct net_in_addr req_src, req_dst;
 	const struct net_in_addr *src;
+	struct net_pkt_cursor backup;
 	int16_t payload_len;
+
+	net_pkt_cursor_backup(pkt, &backup);
 
 	net_ipv4_addr_copy_raw(req_src.s4_addr, ip_hdr->src);
 	net_ipv4_addr_copy_raw(req_dst.s4_addr, ip_hdr->dst);
@@ -447,7 +476,7 @@ static int icmpv4_handle_echo_request(struct net_icmp_ctx *ctx,
 		goto drop;
 	}
 
-	reply = net_pkt_alloc_with_buffer(net_pkt_iface(pkt),
+	reply = net_pkt_alloc_with_buffer(iface,
 					  net_pkt_ipv4_opts_len(pkt) +
 					  payload_len,
 					  NET_AF_INET, NET_IPPROTO_ICMP,
@@ -458,8 +487,8 @@ static int icmpv4_handle_echo_request(struct net_icmp_ctx *ctx,
 	}
 
 	if (net_ipv4_is_addr_mcast(&req_dst) ||
-	    net_ipv4_is_addr_bcast(net_pkt_iface(pkt), &req_dst)) {
-		src = net_if_ipv4_select_src_addr(net_pkt_iface(pkt), &req_src);
+	    net_ipv4_is_addr_bcast(iface, &req_dst)) {
+		src = net_if_ipv4_select_src_addr(iface, &req_src);
 
 		if (net_ipv4_is_addr_unspecified(src)) {
 			NET_DBG("DROP: No src address match");
@@ -499,23 +528,39 @@ static int icmpv4_handle_echo_request(struct net_icmp_ctx *ctx,
 		goto drop;
 	}
 
-	net_stats_update_icmp_sent(net_pkt_iface(reply));
+	net_stats_update_icmp_sent(iface);
 
-	return 0;
+	net_pkt_cursor_restore(pkt, &backup);
+	return NET_CONTINUE;
 drop:
 	if (reply) {
 		net_pkt_unref(reply);
 	}
 
-	net_stats_update_icmp_drop(net_pkt_iface(pkt));
+	net_stats_update_icmp_drop(iface);
 
-	return -EIO;
+	return NET_DROP;
+}
+
+static bool icmpv4_is_error_type(uint8_t type)
+{
+	switch (type) {
+	case NET_ICMPV4_DST_UNREACH:
+	case NET_ICMPV4_SOURCE_QUENCH:
+	case NET_ICMPV4_REDIRECT:
+	case NET_ICMPV4_TIME_EXCEEDED:
+	case NET_ICMPV4_BAD_IP_HEADER:
+		return true;
+	default:
+		return false;
+	}
 }
 
 int net_icmpv4_send_error(struct net_pkt *orig, uint8_t type, uint8_t code)
 {
 	NET_PKT_DATA_ACCESS_CONTIGUOUS_DEFINE(ipv4_access, struct net_ipv4_hdr);
 	int err = -EIO;
+	struct net_if *iface = net_pkt_iface(orig);
 	struct net_ipv4_hdr *ip_hdr;
 	struct net_in_addr orig_src, orig_dst;
 	struct net_pkt *pkt;
@@ -529,14 +574,24 @@ int net_icmpv4_send_error(struct net_pkt *orig, uint8_t type, uint8_t code)
 	}
 
 	if (ip_hdr->proto == NET_IPPROTO_ICMP) {
-		NET_PKT_DATA_ACCESS_CONTIGUOUS_DEFINE(icmpv4_access,
-						      struct net_icmp_hdr);
-		struct net_icmp_hdr *icmp_hdr;
+		bool overwrite = net_pkt_is_being_overwritten(orig);
+		uint8_t icmp_type;
+		int ret;
 
-		icmp_hdr = (struct net_icmp_hdr *)net_pkt_get_data(
-							orig, &icmpv4_access);
-		if (!icmp_hdr || icmp_hdr->code < 8) {
-			/* We must not send ICMP errors back */
+		/* The ICMP header follows the IPv4 header and its options */
+		net_pkt_set_overwrite(orig, true);
+		ret = net_pkt_skip(orig, (ip_hdr->vhl & NET_IPV4_IHL_MASK) * 4U);
+		if (ret == 0) {
+			ret = net_pkt_read_u8(orig, &icmp_type);
+		}
+
+		net_pkt_set_overwrite(orig, overwrite);
+		net_pkt_cursor_init(orig);
+
+		/* RFC 1122 ch. 3.2.2, no ICMP error is sent about an ICMP
+		 * error message.
+		 */
+		if (ret < 0 || icmpv4_is_error_type(icmp_type)) {
 			err = -EINVAL;
 			goto drop_no_pkt;
 		}
@@ -545,7 +600,7 @@ int net_icmpv4_send_error(struct net_pkt *orig, uint8_t type, uint8_t code)
 	net_ipv4_addr_copy_raw(orig_src.s4_addr, ip_hdr->src);
 	net_ipv4_addr_copy_raw(orig_dst.s4_addr, ip_hdr->dst);
 
-	if (net_ipv4_is_addr_bcast(net_pkt_iface(orig), &orig_dst)) {
+	if (net_ipv4_is_addr_bcast(iface, &orig_dst)) {
 		/* We should not send an error to packet that
 		 * were sent to broadcast
 		 */
@@ -565,7 +620,7 @@ int net_icmpv4_send_error(struct net_pkt *orig, uint8_t type, uint8_t code)
 		copy_len = 0;
 	}
 
-	pkt = net_pkt_alloc_with_buffer(net_pkt_iface(orig),
+	pkt = net_pkt_alloc_with_buffer(iface,
 					copy_len + NET_ICMPV4_UNUSED_LEN,
 					NET_AF_INET, NET_IPPROTO_ICMP,
 					PKT_WAIT_TIME);
@@ -594,7 +649,7 @@ int net_icmpv4_send_error(struct net_pkt *orig, uint8_t type, uint8_t code)
 		net_sprint_ipv4_addr(&orig_src));
 
 	if (net_try_send_data(pkt, K_NO_WAIT) >= 0) {
-		net_stats_update_icmp_sent(net_pkt_iface(orig));
+		net_stats_update_icmp_sent(iface);
 		return 0;
 	}
 
@@ -602,74 +657,89 @@ drop:
 	net_pkt_unref(pkt);
 
 drop_no_pkt:
-	net_stats_update_icmp_drop(net_pkt_iface(orig));
+	net_stats_update_icmp_drop(iface);
 
 	return err;
 
 }
 
-enum net_verdict net_icmpv4_input(struct net_pkt *pkt,
-				  struct net_ipv4_hdr *ip_hdr)
+struct net_icmp_hdr *net_icmpv4_input(struct net_pkt *pkt, struct net_pkt_data_access *icmp_access)
 {
-	NET_PKT_DATA_ACCESS_CONTIGUOUS_DEFINE(icmp_access,
-					      struct net_icmp_hdr);
 	struct net_icmp_hdr *icmp_hdr;
 	int ret;
+	uint16_t chksum = 0;
 
-	icmp_hdr = (struct net_icmp_hdr *)net_pkt_get_data(pkt, &icmp_access);
+	icmp_hdr = (struct net_icmp_hdr *)net_pkt_get_data(pkt, icmp_access);
 	if (!icmp_hdr) {
 		NET_DBG("DROP: NULL ICMPv4 header");
-		return NET_DROP;
+		return NULL;
 	}
 
 	if (net_if_need_calc_rx_checksum(net_pkt_iface(pkt), NET_IF_CHECKSUM_IPV4_ICMP) ||
 	    net_pkt_is_ip_reassembled(pkt)) {
-		if (net_calc_chksum_icmpv4(pkt) != 0U) {
-			NET_DBG("DROP: Invalid checksum");
+
+		ret = net_calc_chksum_icmpv4(pkt, &chksum);
+		if (ret < 0 || chksum != 0U) {
+			NET_DBG("DROP: Invalid checksum or error %d", ret);
 			goto drop;
 		}
 	}
 
-	if (net_ipv4_is_addr_bcast_raw(net_pkt_iface(pkt), ip_hdr->dst) &&
+	if (net_ipv4_is_addr_bcast_raw(net_pkt_iface(pkt), NET_IPV4_HDR(pkt)->dst) &&
 	    (!IS_ENABLED(CONFIG_NET_ICMPV4_ACCEPT_BROADCAST) ||
 	     icmp_hdr->type != NET_ICMPV4_ECHO_REQUEST)) {
 		NET_DBG("DROP: broadcast pkt");
 		goto drop;
 	}
 
-	net_pkt_acknowledge_data(pkt, &icmp_access);
+	ret = net_pkt_acknowledge_data(pkt, icmp_access);
+	if (ret < 0) {
+		NET_DBG("DROP: cannot acknowledge data");
+		goto drop;
+	}
+
+	return icmp_hdr;
+
+drop:
+	net_stats_update_icmp_drop(net_pkt_iface(pkt));
+
+	return NULL;
+}
+
+enum net_verdict net_icmpv4_process(struct net_pkt *pkt, struct net_ipv4_hdr *ip_hdr,
+				    struct net_icmp_hdr *icmp_hdr)
+{
+	enum net_verdict verdict;
 
 	NET_DBG("ICMPv4 packet received type %d code %d",
 		icmp_hdr->type, icmp_hdr->code);
 
 	net_stats_update_icmp_recv(net_pkt_iface(pkt));
 
-	ret = net_icmp_call_ipv4_handlers(pkt, ip_hdr, icmp_hdr);
-	if (ret < 0 && ret != -ENOENT) {
-		NET_ERR("ICMPv4 handling failure (%d)", ret);
+	verdict = net_icmp_call_ipv4_handlers(pkt, ip_hdr, icmp_hdr);
+	if (verdict == NET_DROP) {
+		NET_DBG("ICMPv4 handling failure");
+		net_stats_update_icmp_drop(net_pkt_iface(pkt));
+
+		return NET_DROP;
 	}
 
 	net_pkt_unref(pkt);
 
 	return NET_OK;
-
-drop:
-	net_stats_update_icmp_drop(net_pkt_iface(pkt));
-
-	return NET_DROP;
 }
 
-#if defined(CONFIG_NET_IPV4_PMTU)
+#if defined(CONFIG_NET_IPV4_PMTU_PTB)
 /* The RFC 1191 chapter 3 says the minimum MTU size is 68 octets.
  * This is way too small in modern world, so make the minimum 576 octets.
  */
 #define MIN_IPV4_MTU NET_IPV4_MTU
 
-static int icmpv4_handle_dst_unreach(struct net_icmp_ctx *ctx,
-				     struct net_pkt *pkt,
-				     struct net_icmp_ip_hdr *hdr,
-				     struct net_icmp_hdr *icmp_hdr,
-				     void *user_data)
+static enum net_verdict icmpv4_handle_dst_unreach(struct net_icmp_ctx *ctx,
+						  struct net_pkt *pkt,
+						  struct net_icmp_ip_hdr *hdr,
+						  struct net_icmp_hdr *icmp_hdr,
+						  void *user_data)
 {
 	NET_PKT_DATA_ACCESS_CONTIGUOUS_DEFINE(dst_unreach_access,
 					      struct net_icmpv4_dest_unreach);
@@ -680,10 +750,13 @@ static int icmpv4_handle_dst_unreach(struct net_icmp_ctx *ctx,
 	struct net_sockaddr_in sockaddr_src = {
 		.sin_family = NET_AF_INET,
 	};
+	struct net_pkt_cursor backup;
 	uint16_t mtu;
 	int ret;
 
 	ARG_UNUSED(user_data);
+
+	net_pkt_cursor_backup(pkt, &backup);
 
 	dest_unreach_hdr = (struct net_icmpv4_dest_unreach *)
 		net_pkt_get_data(pkt, &dst_unreach_access);
@@ -708,7 +781,11 @@ static int icmpv4_handle_dst_unreach(struct net_icmp_ctx *ctx,
 		goto drop;
 	}
 
-	net_pkt_acknowledge_data(pkt, &dst_unreach_access);
+	ret = net_pkt_acknowledge_data(pkt, &dst_unreach_access);
+	if (ret < 0) {
+		NET_DBG("DROP: cannot acknowledge data");
+		goto drop;
+	}
 
 	mtu = net_ntohs(dest_unreach_hdr->mtu);
 
@@ -743,23 +820,25 @@ static int icmpv4_handle_dst_unreach(struct net_icmp_ctx *ctx,
 			net_sprint_ipv4_addr(&ip_hdr->src), ret, mtu);
 	}
 
-	return 0;
+	net_pkt_cursor_restore(pkt, &backup);
+	return NET_CONTINUE;
 drop:
 	net_stats_update_ipv4_pmtu_drop(net_pkt_iface(pkt));
 
-	return -EIO;
+	return NET_DROP;
 
 silent_drop:
 	/* If the event is not really an error then just ignore it and
-	 * return 0 so that icmpv4 module will not complain about it.
+	 * return NET_CONTINUE so that icmpv4 module will not complain about it.
 	 */
 	net_stats_update_ipv4_pmtu_drop(net_pkt_iface(pkt));
 
-	return 0;
+	net_pkt_cursor_restore(pkt, &backup);
+	return NET_CONTINUE;
 }
 
 static struct net_icmp_ctx dst_unreach_ctx;
-#endif /* CONFIG_NET_IPV4_PMTU */
+#endif /* CONFIG_NET_IPV4_PMTU_PTB */
 
 void net_icmpv4_init(void)
 {
@@ -773,7 +852,7 @@ void net_icmpv4_init(void)
 			ret);
 	}
 
-#if defined(CONFIG_NET_IPV4_PMTU)
+#if defined(CONFIG_NET_IPV4_PMTU_PTB)
 	ret = net_icmp_init_ctx(&dst_unreach_ctx, NET_AF_INET, NET_ICMPV4_DST_UNREACH, 0,
 				icmpv4_handle_dst_unreach);
 	if (ret < 0) {

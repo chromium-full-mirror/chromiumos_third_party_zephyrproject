@@ -5,6 +5,7 @@
 /*
  * Copyright (c) 2015-2016 Intel Corporation
  * Copyright (C) 2024 Xiaomi Corporation
+ * Copyright 2025 NXP
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -21,9 +22,9 @@
 #include <zephyr/bluetooth/classic/sdp.h>
 #include <zephyr/bluetooth/l2cap.h>
 
-#include "host/hci_core.h"
-#include "host/conn_internal.h"
-#include "host/l2cap_internal.h"
+#include <host/hci_core.h>
+#include <host/conn_internal.h>
+#include <host/l2cap_internal.h>
 #include "avctp_internal.h"
 #include "avrcp_internal.h"
 
@@ -94,12 +95,15 @@ NET_BUF_POOL_FIXED_DEFINE(avctp_ctrl_tx_pool, CONFIG_BT_MAX_CONN,
 			  BT_L2CAP_BUF_SIZE(CONFIG_BT_L2CAP_TX_MTU),
 			  CONFIG_BT_CONN_TX_USER_DATA_SIZE, NULL);
 
+#if defined(CONFIG_BT_AVRCP_BROWSING)
 NET_BUF_POOL_DEFINE(avctp_browsing_rx_pool, BT_BUF_ACL_RX_COUNT,
 		    CONFIG_BT_AVRCP_BROWSING_L2CAP_MTU,
 		    CONFIG_BT_CONN_TX_USER_DATA_SIZE, NULL);
+#endif /* CONFIG_BT_AVRCP_BROWSING */
+
 /*
  * This macros returns true if the CT/TG has been initialized, which
- * typically happens after the avrcp callack have been registered.
+ * typically happens after the avrcp callback have been registered.
  * Use these macros to determine whether the CT/TG role is supported.
  */
 #define IS_CT_ROLE_SUPPORTED() (avrcp_ct_cb != NULL)
@@ -508,23 +512,58 @@ static void avrcp_connected(struct bt_avctp *session)
 	}
 }
 
+static void cleanup_fragmentation_context(struct bt_avrcp_ct *ct)
+{
+	if (ct == NULL) {
+		return;
+	}
+
+	if (ct->reassembly_buf != NULL) {
+		net_buf_drop(&ct->reassembly_buf);
+	}
+}
+
 /* The AVCTP L2CAP channel released */
 static void avrcp_disconnected(struct bt_avctp *session)
 {
 	struct bt_avrcp *avrcp = AVRCP_AVCTP(session);
+	struct bt_avrcp_ct *ct = get_avrcp_ct(avrcp);
+	struct bt_avrcp_tg *tg = get_avrcp_tg(avrcp);
+	sys_snode_t *node;
 
 	if ((avrcp_ct_cb != NULL) && (avrcp_ct_cb->disconnected != NULL)) {
-		avrcp_ct_cb->disconnected(get_avrcp_ct(avrcp));
+		avrcp_ct_cb->disconnected(ct);
 	}
 
 	if ((avrcp_tg_cb != NULL) && (avrcp_tg_cb->disconnected != NULL)) {
-		avrcp_tg_cb->disconnected(get_avrcp_tg(avrcp));
+		avrcp_tg_cb->disconnected(tg);
 	}
 
-	if (avrcp->acl_conn != NULL) {
-		bt_conn_unref(avrcp->acl_conn);
-		avrcp->acl_conn = NULL;
+	/* Cancel the vendor dependent response TX machine and drop any
+	 * queued or partially sent responses. The TX state, including the
+	 * TX_ONGOING flag, lives in the buffer user data, so releasing the
+	 * buffers also resets the TX state. Without this, a disconnection
+	 * in the middle of a fragmented response leaks the buffer and
+	 * leaves the TX machine stalled on the stale list head when the
+	 * object is reused for a new connection.
+	 */
+	k_work_cancel_delayable(&tg->vd_rsp_tx_work);
+
+	avrcp_tg_lock(tg);
+	node = sys_slist_get(&tg->vd_rsp_tx_pending);
+	while (node != NULL) {
+		net_buf_unref(CONTAINER_OF(node, struct net_buf, node));
+		node = sys_slist_get(&tg->vd_rsp_tx_pending);
 	}
+	avrcp_tg_unlock(tg);
+
+	/* Drop any partially reassembled vendor dependent response */
+	cleanup_fragmentation_context(ct);
+
+	memset(&ct->ct_notify, 0, sizeof(ct->ct_notify));
+	memset(&tg->tg_notify, 0, sizeof(tg->tg_notify));
+
+	bt_conn_drop(&avrcp->acl_conn);
 }
 
 static struct net_buf *avrcp_create_unit_pdu(struct bt_avrcp *avrcp, uint8_t ctype_or_rsp)
@@ -630,6 +669,7 @@ static int avrcp_send(struct bt_avrcp *avrcp, struct net_buf *buf, bt_avctp_cr_t
 	return 0;
 }
 
+#if defined(CONFIG_BT_AVRCP_BROWSING)
 static struct net_buf *avrcp_create_browsing_pdu(struct bt_avrcp *avrcp)
 {
 	return bt_avrcp_create_pdu(NULL);
@@ -652,6 +692,7 @@ static int avrcp_browsing_send(struct bt_avrcp *avrcp, struct net_buf *buf, bt_a
 
 	return 0;
 }
+#endif /* CONFIG_BT_AVRCP_BROWSING */
 
 static int bt_avrcp_send_unit_info_err_rsp(struct bt_avrcp *avrcp, uint8_t tid)
 {
@@ -728,8 +769,7 @@ static int init_fragmentation_context(struct bt_avrcp_ct *ct, uint8_t tid, uint8
 	/* Clean up any existing reassembly buffer */
 	if (ct->reassembly_buf != NULL) {
 		LOG_WRN("Interleaving fragments not allowed (tid=%u, rsp=%u)", tid, rsp);
-		net_buf_unref(ct->reassembly_buf);
-		ct->reassembly_buf = NULL;
+		net_buf_drop(&ct->reassembly_buf);
 	}
 
 	/* Allocate reassembly buffer */
@@ -775,18 +815,6 @@ static int add_fragment_data(struct bt_avrcp_ct *ct, const uint8_t *data, uint16
 	/* Add fragment data to reassembly buffer */
 	net_buf_add_mem(ct->reassembly_buf, data, data_len);
 	return 0;
-}
-
-static void cleanup_fragmentation_context(struct bt_avrcp_ct *ct)
-{
-	if (ct == NULL) {
-		return;
-	}
-
-	if (ct->reassembly_buf != NULL) {
-		net_buf_unref(ct->reassembly_buf);
-		ct->reassembly_buf = NULL;
-	}
 }
 
 static struct net_buf *avrcp_prepare_vendor_pdu(struct bt_avrcp *avrcp,
@@ -840,7 +868,6 @@ static int send_single_vendor_rsp(struct bt_avrcp_tg *tg, uint8_t tid, uint8_t r
 
 	if (net_buf_headroom(buf) < (sizeof(*pdu) + sizeof(*hdr))) {
 		LOG_WRN("Not enough headroom: for vendor dependent PDU");
-		net_buf_unref(buf);
 		return -ENOMEM;
 	}
 
@@ -866,6 +893,7 @@ static int send_fragmented_vendor_rsp(struct bt_avrcp_tg_vd_rsp_tx *tx,
 {
 	struct bt_avrcp_tg *tg = tx->tg;
 	struct net_buf *buf;
+	int err;
 
 	if ((tg == NULL) || (tg->avrcp == NULL)) {
 		return -EINVAL;
@@ -879,13 +907,20 @@ static int send_fragmented_vendor_rsp(struct bt_avrcp_tg_vd_rsp_tx *tx,
 	if (data_len > 0U) {
 		net_buf_add_mem(buf, data, data_len);
 	}
-	return avrcp_send(tg->avrcp, buf, BT_AVCTP_RESPONSE, tx->tid);
+
+	err = avrcp_send(tg->avrcp, buf, BT_AVCTP_RESPONSE, tx->tid);
+	if (err < 0) {
+		net_buf_unref(buf);
+	}
+
+	return err;
 }
 
 static int bt_avrcp_ct_continuing_rsp_cmd_send(struct bt_avrcp_ct *ct, uint8_t tid,
 					       uint8_t op_pdu_id, uint8_t target_pdu_id)
 {
 	struct net_buf *buf;
+	int err;
 
 	if ((ct == NULL) || (ct->avrcp == NULL)) {
 		return -EINVAL;
@@ -900,7 +935,12 @@ static int bt_avrcp_ct_continuing_rsp_cmd_send(struct bt_avrcp_ct *ct, uint8_t t
 
 	net_buf_add_u8(buf, target_pdu_id);
 
-	return avrcp_send(ct->avrcp, buf, BT_AVCTP_CMD, tid);
+	err = avrcp_send(ct->avrcp, buf, BT_AVCTP_CMD, tid);
+	if (err < 0) {
+		net_buf_unref(buf);
+	}
+
+	return err;
 }
 
 static int bt_avrcp_ct_send_req_continuing_rsp(struct bt_avrcp_ct *ct, uint8_t tid, uint8_t pdu_id)
@@ -1010,13 +1050,15 @@ static void bt_avrcp_tg_vendor_tx_work(struct k_work *work)
 
 	/* Check if fragmentation is needed */
 	if ((tx->sent_len == 0) && (buf->len <= max_payload_size)) {
-		/* Single packet response */
+		/* Single packet response. AVCTP queues the buffer itself, using its
+		 * node and user data, so it has to leave the pending list first.
+		 */
+		avrcp_tg_tx_remove(tg, buf);
 		err = send_single_vendor_rsp(tg, tx->tid, tx->rsp, tx->pdu_id, buf);
 		if (err < 0) {
 			LOG_ERR("Failed to send single len: %u", buf->len);
 			goto done;
 		}
-		avrcp_tg_tx_remove(tg, buf);
 		k_work_reschedule(&tg->vd_rsp_tx_work, K_NO_WAIT);
 		return;
 	}
@@ -1038,6 +1080,7 @@ static void bt_avrcp_tg_vendor_tx_work(struct k_work *work)
 		if (tx->rsp == BT_AVRCP_RSP_REJECTED) {
 			if (net_buf_tailroom(rsp_buf) < sizeof(uint8_t)) {
 				LOG_ERR("Insufficient space in response buffer");
+				net_buf_unref(rsp_buf);
 				goto done;
 			}
 			net_buf_add_u8(rsp_buf, error_code);
@@ -1296,7 +1339,7 @@ static int process_register_notification_rsp(struct bt_avrcp *avrcp, uint8_t tid
 
 	if ((rsp_code == BT_AVRCP_RSP_INTERIM) && (ct->ct_notify[event_id].interim_received == 0)) {
 		/* Mark as interim_received flag on interim response */
-		ct->ct_notify[event_id].interim_received = 1;
+		ct->ct_notify[event_id].interim_received = true;
 		avrcp_ct_cb->notification(get_avrcp_ct(avrcp), tid, BT_AVRCP_STATUS_SUCCESS,
 					  event_id, (struct bt_avrcp_event_data *)event_data);
 		return BT_AVRCP_STATUS_OPERATION_COMPLETED;
@@ -1304,7 +1347,7 @@ static int process_register_notification_rsp(struct bt_avrcp *avrcp, uint8_t tid
 	}
 
 	if ((ct->ct_notify[event_id].interim_received == 1) && (rsp_code == BT_AVRCP_RSP_CHANGED)) {
-		ct->ct_notify[event_id].interim_received = 0;
+		ct->ct_notify[event_id].interim_received = false;
 		if (ct->ct_notify[event_id].cb != NULL) {
 			bt_avrcp_notify_changed_cb_t cb;
 
@@ -1322,7 +1365,7 @@ notify_callback:
 		if (ct->ct_notify[i].tid == tid && ct->ct_notify[i].cb != NULL) {
 			failed_evt = i;
 			ct->ct_notify[i].cb = NULL;
-			ct->ct_notify[i].interim_received = 0;
+			ct->ct_notify[i].interim_received = false;
 			found = true;
 			break;
 		}
@@ -2024,7 +2067,8 @@ static void avrcp_unit_info_cmd_handler(struct bt_avrcp *avrcp, uint8_t tid, str
 		goto err_rsp;
 	}
 
-	return avrcp_tg_cb->unit_info_req(get_avrcp_tg(avrcp), tid);
+	avrcp_tg_cb->unit_info_req(get_avrcp_tg(avrcp), tid);
+	return;
 
 err_rsp:
 	err = bt_avrcp_send_unit_info_err_rsp(avrcp, tid);
@@ -2200,7 +2244,6 @@ static int process_inform_batt_status_of_ct_cmd(struct bt_avrcp *avrcp, uint8_t 
 	avrcp_tg_cb->inform_batt_status_of_ct(get_avrcp_tg(avrcp), tid, battery_status);
 	return BT_AVRCP_STATUS_OPERATION_COMPLETED;
 }
-
 
 static int process_set_absolute_volume_cmd(struct bt_avrcp *avrcp, uint8_t tid,
 					   uint8_t ctype_or_rsp, struct net_buf *buf)
@@ -2385,7 +2428,6 @@ static void avrcp_vendor_dependent_cmd_handler(struct bt_avrcp *avrcp, uint8_t t
 		goto err_rsp;
 	}
 
-
 	error_code = handle_vendor_pdu(avrcp, tid, buf, ctype_or_rsp, pdu->pdu_id,
 				       cmd_vendor_handlers, ARRAY_SIZE(cmd_vendor_handlers));
 	if (error_code != BT_AVRCP_STATUS_OPERATION_COMPLETED) {
@@ -2441,7 +2483,8 @@ static void avrcp_subunit_info_cmd_handler(struct bt_avrcp *avrcp, uint8_t tid,
 		goto err_rsp;
 	}
 
-	return avrcp_tg_cb->subunit_info_req(get_avrcp_tg(avrcp), tid);
+	avrcp_tg_cb->subunit_info_req(get_avrcp_tg(avrcp), tid);
+	return;
 
 err_rsp:
 	err = bt_avrcp_send_subunit_info(avrcp, tid, BT_AVRCP_RSP_REJECTED);
@@ -2477,7 +2520,8 @@ static void avrcp_pass_through_cmd_handler(struct bt_avrcp *avrcp, uint8_t tid,
 		goto err_rsp;
 	}
 
-	return avrcp_tg_cb->passthrough_req(get_avrcp_tg(avrcp), tid, buf);
+	avrcp_tg_cb->passthrough_req(get_avrcp_tg(avrcp), tid, buf);
+	return;
 
 err_rsp:
 	rsp_buf = bt_avrcp_create_pdu(NULL);
@@ -2890,7 +2934,11 @@ static struct net_buf *browsing_avrcp_l2cap_alloc_buf(struct bt_avctp *session)
 {
 	struct net_buf *buf;
 
-	buf = net_buf_alloc(&avctp_browsing_rx_pool, K_FOREVER);
+	/* Called from the Bluetooth RX workqueue, which is also the context that
+	 * releases these buffers once an SDU has been delivered, so waiting here
+	 * could never be satisfied.
+	 */
+	buf = net_buf_alloc(&avctp_browsing_rx_pool, K_NO_WAIT);
 	if (buf == NULL) {
 		LOG_ERR("Failed to allocate buffer");
 	}
@@ -2935,44 +2983,11 @@ static int avrcp_browsing_accept(struct bt_conn *conn, struct bt_avctp **session
 }
 #endif /* CONFIG_BT_AVRCP_BROWSING */
 
-int bt_avrcp_init(void)
+void bt_avrcp_init(void)
 {
-	int err;
+	__maybe_unused int err;
 
-	/* Register event handlers with AVCTP */
-	avctp_server.l2cap.psm = BT_L2CAP_PSM_AVRCP;
-	avctp_server.accept = avrcp_accept;
-	err = bt_avctp_server_register(&avctp_server);
-	if (err < 0) {
-		LOG_ERR("AVRCP registration failed");
-		return err;
-	}
-
-#if defined(CONFIG_BT_AVRCP_BROWSING)
-	avctp_browsing_server.l2cap.psm = BT_L2CAP_PSM_AVRCP_BROWSING;
-	avctp_browsing_server.accept = avrcp_browsing_accept;
-	err = bt_avctp_server_register(&avctp_browsing_server);
-	if (err < 0) {
-		LOG_ERR("AVRCP browsing registration failed");
-		return err;
-	}
-#endif /* CONFIG_BT_AVRCP_BROWSING */
-
-#if defined(CONFIG_BT_AVRCP_TG_COVER_ART)
-	err = bt_avrcp_tg_cover_art_init(&bt_avrcp_tg_cover_art_psm);
-	if (err < 0) {
-		LOG_ERR("AVRCP Cover Art initialization failed");
-		return err;
-	}
-#endif /* CONFIG_BT_AVRCP_TG_COVER_ART */
-
-#if defined(CONFIG_BT_AVRCP_TARGET)
-	bt_sdp_register_service(&avrcp_tg_rec);
-#endif /* CONFIG_BT_AVRCP_CONTROLLER */
-
-#if defined(CONFIG_BT_AVRCP_CONTROLLER)
-	bt_sdp_register_service(&avrcp_ct_rec);
-#endif /* CONFIG_BT_AVRCP_CONTROLLER */
+	static bool initialized;
 
 	/* Init CT and TG connection pool*/
 	__ASSERT(ARRAY_SIZE(bt_avrcp_ct_pool) == ARRAY_SIZE(avrcp_connection), "CT size mismatch");
@@ -2981,19 +2996,27 @@ int bt_avrcp_init(void)
 	ARRAY_FOR_EACH(avrcp_connection, i) {
 		bt_avrcp_ct_pool[i].avrcp = &avrcp_connection[i];
 		bt_avrcp_tg_pool[i].avrcp = &avrcp_connection[i];
-		/* Init delay work */
-		k_work_init_delayable(&bt_avrcp_tg_pool[i].vd_rsp_tx_work,
-				      bt_avrcp_tg_vendor_tx_work);
-		sys_slist_init(&bt_avrcp_tg_pool[i].vd_rsp_tx_pending);
 
-		k_sem_init(&bt_avrcp_tg_pool[i].lock, 1, 1);
+		if (!initialized) {
+			/* Init delay work */
+			k_work_init_delayable(&bt_avrcp_tg_pool[i].vd_rsp_tx_work,
+					      bt_avrcp_tg_vendor_tx_work);
+			sys_slist_init(&bt_avrcp_tg_pool[i].vd_rsp_tx_pending);
+
+			k_sem_init(&bt_avrcp_tg_pool[i].lock, 1, 1);
+		}
 
 		memset(bt_avrcp_ct_pool[i].ct_notify, 0, sizeof(bt_avrcp_ct_pool[i].ct_notify));
-
 		memset(bt_avrcp_tg_pool[i].tg_notify, 0, sizeof(bt_avrcp_tg_pool[i].tg_notify));
 	}
+
+	if (initialized) {
+		return;
+	}
+
 	LOG_DBG("AVRCP Initialized successfully.");
-	return 0;
+
+	initialized = true;
 }
 
 int bt_avrcp_connect(struct bt_conn *conn)
@@ -3245,9 +3268,6 @@ int bt_avrcp_ct_register_notification(struct bt_avrcp_ct *ct, uint8_t tid, uint8
 	if (ct->ct_notify[event_id].cb != NULL) {
 		return -EBUSY;
 	}
-	ct->ct_notify[event_id].cb = cb;
-	ct->ct_notify[event_id].interim_received = 0;
-	ct->ct_notify[event_id].tid = tid;
 
 	buf = avrcp_prepare_vendor_pdu(ct->avrcp, BT_AVRCP_PKT_TYPE_SINGLE, BT_AVRCP_CTYPE_NOTIFY,
 				       BT_AVRCP_PDU_ID_REGISTER_NOTIFICATION, param_len);
@@ -3260,15 +3280,18 @@ int bt_avrcp_ct_register_notification(struct bt_avrcp_ct *ct, uint8_t tid, uint8
 	/* Add playback interval */
 	net_buf_add_be32(buf, interval);
 
-	err = avrcp_send(ct->avrcp, buf, BT_AVCTP_CMD, ct->ct_notify[event_id].tid);
+	err = avrcp_send(ct->avrcp, buf, BT_AVCTP_CMD, tid);
 	if (err < 0) {
 		LOG_ERR("Failed to send AVRCP PDU (err: %d)", err);
 		net_buf_unref(buf);
-		/* Roll back state so the app can retry */
-		ct->ct_notify[event_id].cb = NULL;
-		ct->ct_notify[event_id].interim_received = 0;
+		return err;
 	}
-	return err;
+
+	ct->ct_notify[event_id].cb = cb;
+	ct->ct_notify[event_id].interim_received = false;
+	ct->ct_notify[event_id].tid = tid;
+
+	return 0;
 }
 
 static int bt_avrcp_ct_vendor_dependent(struct bt_avrcp_ct *ct, uint8_t tid, uint8_t pdu_id,
@@ -3794,8 +3817,45 @@ int bt_avrcp_ct_add_to_now_playing(struct bt_avrcp_ct *ct, uint8_t tid, struct n
 	return err;
 }
 
+static int avctp_server_register(void)
+{
+	int err;
+
+	/* Register event handlers with AVCTP */
+	avctp_server.l2cap.psm = BT_L2CAP_PSM_AVRCP;
+	avctp_server.l2cap.sec_level = BT_SECURITY_L2;
+	avctp_server.accept = avrcp_accept;
+	err = bt_avctp_server_register(&avctp_server);
+	if (err < 0 && err != -EEXIST) {
+		LOG_ERR("AVCTP server registration failed (err %d)", err);
+		goto failed;
+	}
+
+#if defined(CONFIG_BT_AVRCP_BROWSING)
+	avctp_browsing_server.l2cap.psm = BT_L2CAP_PSM_AVRCP_BROWSING;
+	avctp_browsing_server.accept = avrcp_browsing_accept;
+	avctp_browsing_server.l2cap.sec_level = BT_SECURITY_L2;
+	err = bt_avctp_server_register(&avctp_browsing_server);
+	if (err < 0 && err != -EEXIST) {
+		LOG_ERR("AVCTP browsing server registration failed (err %d)", err);
+		goto failed;
+	}
+#endif /* CONFIG_BT_AVRCP_BROWSING */
+	LOG_DBG("AVCTP server registered");
+	return 0;
+
+failed:
+	/* TODO: Consider remove registered AVCTP servers here. */
+	return err;
+}
+
 int bt_avrcp_ct_register_cb(const struct bt_avrcp_ct_cb *cb)
 {
+#if defined(CONFIG_BT_AVRCP_CONTROLLER)
+	bool sdp_registered = false;
+#endif /* CONFIG_BT_AVRCP_CONTROLLER */
+	int err;
+
 	if (!cb) {
 		return -EINVAL;
 	}
@@ -3806,11 +3866,48 @@ int bt_avrcp_ct_register_cb(const struct bt_avrcp_ct_cb *cb)
 
 	avrcp_ct_cb = cb;
 
+#if defined(CONFIG_BT_AVRCP_CONTROLLER)
+	/* Register SDP record when CT callback is registered */
+	err = bt_sdp_register_service(&avrcp_ct_rec);
+	if (err < 0 && err != -EEXIST) {
+		LOG_ERR("AVRCP CT SDP registration failed (err %d)", err);
+		goto failed;
+	} else {
+		sdp_registered = true;
+	}
+	LOG_DBG("AVRCP CT SDP record registered");
+#endif /* CONFIG_BT_AVRCP_CONTROLLER */
+
+	/* Register AVCTP server on first role registration */
+	err = avctp_server_register();
+	if (err < 0) {
+		goto failed;
+	}
+
 	return 0;
+
+failed:
+#if defined(CONFIG_BT_AVRCP_CONTROLLER)
+	if (sdp_registered) {
+		int sdp_err = bt_sdp_unregister_service(&avrcp_ct_rec);
+
+		if (sdp_err != 0) {
+			LOG_ERR("Failed to unregister CT SDP record: %d", sdp_err);
+		}
+	}
+#endif /* CONFIG_BT_AVRCP_CONTROLLER */
+
+	avrcp_ct_cb = NULL;
+	return err;
 }
 
 int bt_avrcp_tg_register_cb(const struct bt_avrcp_tg_cb *cb)
 {
+#if defined(CONFIG_BT_AVRCP_TARGET)
+	bool sdp_registered = false;
+#endif /* CONFIG_BT_AVRCP_TARGET */
+	int err;
+
 	if (!cb) {
 		return -EINVAL;
 	}
@@ -3821,7 +3918,47 @@ int bt_avrcp_tg_register_cb(const struct bt_avrcp_tg_cb *cb)
 
 	avrcp_tg_cb = cb;
 
+#if defined(CONFIG_BT_AVRCP_TG_COVER_ART)
+	err = bt_avrcp_tg_cover_art_init(&bt_avrcp_tg_cover_art_psm);
+	if (err < 0) {
+		LOG_ERR("AVRCP Cover Art initialization failed (err %d)", err);
+		goto failed;
+	}
+#endif /* CONFIG_BT_AVRCP_TG_COVER_ART */
+
+#if defined(CONFIG_BT_AVRCP_TARGET)
+	/* Register SDP record when TG callback is registered */
+	err = bt_sdp_register_service(&avrcp_tg_rec);
+	if (err < 0 && err != -EEXIST) {
+		LOG_ERR("AVRCP TG SDP registration failed (err %d)", err);
+		goto failed;
+	} else {
+		sdp_registered = true;
+	}
+	LOG_DBG("AVRCP TG SDP record registered");
+#endif /* CONFIG_BT_AVRCP_TARGET */
+
+	/* Register AVCTP server on first role registration */
+	err = avctp_server_register();
+	if (err < 0) {
+		goto failed;
+	}
+
 	return 0;
+
+failed:
+#if defined(CONFIG_BT_AVRCP_TARGET)
+	if (sdp_registered) {
+		int sdp_err = bt_sdp_unregister_service(&avrcp_tg_rec);
+
+		if (sdp_err != 0) {
+			LOG_ERR("Failed to unregister TG SDP record: %d", sdp_err);
+		}
+	}
+#endif /* CONFIG_BT_AVRCP_TARGET */
+
+	avrcp_tg_cb = NULL;
+	return err;
 }
 
 int bt_avrcp_tg_send_unit_info_rsp(struct bt_avrcp_tg *tg, uint8_t tid,
@@ -3872,6 +4009,7 @@ int bt_avrcp_tg_send_subunit_info_rsp(struct bt_avrcp_tg *tg, uint8_t tid)
 	return bt_avrcp_send_subunit_info(tg->avrcp, tid, BT_AVRCP_RSP_STABLE);
 }
 
+#if defined(CONFIG_BT_AVRCP_BROWSING)
 static int bt_avrcp_browsing_send(struct bt_avrcp *avrcp, struct net_buf *buf, uint8_t pdu_id,
 				  uint8_t avctp_type, uint8_t tid)
 {
@@ -3928,7 +4066,6 @@ static int bt_avrcp_browsing_send(struct bt_avrcp *avrcp, struct net_buf *buf, u
 	return avrcp_browsing_send(avrcp, buf, avctp_type, tid);
 }
 
-#if defined(CONFIG_BT_AVRCP_BROWSING)
 static inline int avrcp_ct_precheck(struct bt_avrcp_ct *ct, struct net_buf *buf)
 {
 	if ((ct == NULL) || (ct->avrcp == NULL) || (buf == NULL)) {

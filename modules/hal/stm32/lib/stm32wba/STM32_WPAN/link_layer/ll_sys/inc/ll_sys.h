@@ -24,8 +24,10 @@
 #include "cmsis_compiler.h"
 #include <stdint.h>
 
+#ifndef __ZEPHYR__
 #define LL_DP_SLP_NO_WAKEUP                 ((uint32_t) ~(0) )
 #define LL_INTERNAL_TMR_US_TO_STEPS(US)     (((US)*4)/125)
+#endif
 
 /**
   * @brief  Link Layer Status structure definition
@@ -93,11 +95,17 @@ void ll_sys_phy_start_clbr(void);
 void ll_sys_phy_stop_clbr(void);
 
 /* Link Layer system interface deep sleep module functions  ************************************************/
+#ifndef __ZEPHYR__
 ll_sys_status_t ll_sys_dp_slp_init(void);
 ll_sys_status_t ll_sys_dp_slp_enter(uint32_t dp_slp_duration);
+#else
+ll_sys_status_t ll_sys_dp_slp_enter(void);
+#endif
 ll_sys_status_t ll_sys_dp_slp_exit(void);
 ll_sys_dp_slp_state_t ll_sys_dp_slp_get_state(void);
+#ifndef __ZEPHYR__
 void ll_sys_dp_slp_wakeup_evt_clbk(void const *ptr_arg);
+#endif
 
 /* Link Layer system interface temperature calibration functions  ************************************************/
 #if (USE_TEMPERATURE_BASED_RADIO_CALIBRATION == 1)
@@ -112,7 +120,7 @@ void ll_sys_bg_temperature_measurement(void);
   */
 uint8_t ll_sys_get_concurrent_state_machines_num(void);
 
-#if BLE
+#if SUPPORT_BLE
 /**
   * @brief  Updating Link Layer BLE timings
   * @param  drift_time[in]: number of Link Layer sleep timer cycles (1 cycle = 31us) for the DRIFT TIME timing.
@@ -122,7 +130,7 @@ uint8_t ll_sys_get_concurrent_state_machines_num(void);
   * @retval uint32_t : Effective EXEC_Time value computed from the exec_time value profiled and given in parameter.
   */
 uint32_t ll_sys_config_BLE_schldr_timings(uint8_t drift_time, uint8_t exec_time);
-#endif /* BLE */
+#endif /* SUPPORT_BLE */
 
 uint32_t ll_intf_cmn_get_slptmr_value(void);
 

@@ -9,6 +9,7 @@ LOG_MODULE_REGISTER(net_virtual, CONFIG_NET_L2_VIRTUAL_LOG_LEVEL);
 
 #include <zephyr/net/net_core.h>
 #include <zephyr/net/net_l2.h>
+#include <zephyr/net/net_log.h>
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/net_mgmt.h>
 #include <zephyr/net/virtual.h>
@@ -24,10 +25,11 @@ static enum net_verdict virtual_recv(struct net_if *iface,
 				     struct net_pkt *pkt)
 {
 	struct virtual_interface_context *ctx, *tmp;
-	const struct virtual_interface_api *api;
+	const struct virtual_interface_driver_api *api;
 	struct net_if *filtered_iface = NULL;
 	enum net_verdict verdict;
 	sys_slist_t *interfaces;
+	const struct device *dev;
 
 	interfaces = &iface->config.virtual_interfaces;
 
@@ -36,8 +38,12 @@ static enum net_verdict virtual_recv(struct net_if *iface,
 			continue;
 		}
 
-		api = net_if_get_device(ctx->virtual_iface)->api;
-		if (!api || api->recv == NULL) {
+		dev = net_if_get_device(ctx->virtual_iface);
+
+		NET_ASSERT(dev != NULL);
+
+		api = dev->api;
+		if (api->recv == NULL) {
 			continue;
 		}
 
@@ -99,11 +105,19 @@ static enum net_verdict virtual_recv(struct net_if *iface,
 		goto silent_drop;
 	}
 
+	if (net_if_l2(iface) != &NET_L2_GET_NAME(VIRTUAL)) {
+		goto silent_drop;
+	}
+
 	/* If there are no virtual interfaces attached, then pass the packet
 	 * to the actual virtual network interface.
 	 */
-	api = net_if_get_device(iface)->api;
-	if (!api || api->recv == NULL) {
+	dev = net_if_get_device(iface);
+
+	NET_ASSERT(dev != NULL);
+
+	api = dev->api;
+	if (api->recv == NULL) {
 		goto drop;
 	}
 
@@ -144,13 +158,14 @@ silent_drop:
 
 static int virtual_send(struct net_if *iface, struct net_pkt *pkt)
 {
-	const struct virtual_interface_api *api = net_if_get_device(iface)->api;
+	const struct device *dev = net_if_get_device(iface);
+	const struct virtual_interface_driver_api *api;
 	size_t pkt_len;
 	int ret;
 
-	if (!api) {
-		return -ENOENT;
-	}
+	NET_ASSERT(dev != NULL);
+
+	api = dev->api;
 
 	if (!net_if_is_up(iface)) {
 		NET_DBG("Interface %d is down.",
@@ -176,16 +191,20 @@ static int virtual_send(struct net_if *iface, struct net_pkt *pkt)
 
 static int virtual_enable(struct net_if *iface, bool state)
 {
-	const struct virtual_interface_api *virt;
+	const struct virtual_interface_driver_api *virt;
 	struct virtual_interface_context *ctx;
+	const struct device *dev;
 	int ret = 0;
 
-	virt = net_if_get_device(iface)->api;
-	if (!virt) {
-		return -ENOENT;
-	}
+	dev = net_if_get_device(iface);
+
+	NET_ASSERT(dev != NULL);
+
+	virt = dev->api;
 
 	ctx = net_if_l2_data(iface);
+
+	NET_ASSERT(ctx != NULL);
 
 	if (state) {
 		/* Take the interfaces below this interface up as
@@ -210,17 +229,19 @@ static int virtual_enable(struct net_if *iface, bool state)
 
 			net_if_up(ctx->iface);
 			ctx = net_if_l2_data(ctx->iface);
+
+			NET_ASSERT(ctx != NULL);
 		}
 
 		if (virt->start) {
-			ret = virt->start(net_if_get_device(iface));
+			ret = virt->start(dev);
 		}
 
 		return ret;
 	}
 
 	if (virt->stop) {
-		ret = virt->stop(net_if_get_device(iface));
+		ret = virt->stop(dev);
 	}
 
 	return ret;
@@ -230,19 +251,17 @@ enum net_l2_flags virtual_flags(struct net_if *iface)
 {
 	struct virtual_interface_context *ctx = net_if_l2_data(iface);
 
+	NET_ASSERT(ctx != NULL);
+
 	return ctx->virtual_l2_flags;
 }
 
-#if defined(CONFIG_NET_L2_ETHERNET_RESERVE_HEADER) && defined(CONFIG_NET_VLAN)
-extern int vlan_alloc_buffer(struct net_if *iface, struct net_pkt *pkt,
-			     size_t size, uint16_t proto, k_timeout_t timeout);
+#if defined(CONFIG_NET_L2_ETHERNET_RESERVE_HEADER) && defined(CONFIG_NET_VLAN) \
+	&& CONFIG_NET_VLAN_COUNT > 0
+extern int vlan_alloc_buffer(struct net_if *iface, struct net_pkt *pkt, size_t size,
+			     enum net_ip_protocol proto, k_timeout_t timeout);
 
-static int virtual_l2_alloc(struct net_if *iface, struct net_pkt *pkt,
-			    size_t size, enum net_ip_protocol proto,
-			    k_timeout_t timeout)
-{
-	return vlan_alloc_buffer(iface, pkt, size, proto, timeout);
-}
+#define virtual_l2_alloc vlan_alloc_buffer
 #else
 #define virtual_l2_alloc NULL
 #endif
@@ -261,8 +280,9 @@ static void random_linkaddr(uint8_t *linkaddr, size_t len)
 int net_virtual_interface_attach(struct net_if *virtual_iface,
 				 struct net_if *iface)
 {
-	const struct virtual_interface_api *api;
+	const struct virtual_interface_driver_api *api;
 	struct virtual_interface_context *ctx;
+	const struct device *dev;
 	bool up = false;
 
 	if (net_if_get_by_iface(virtual_iface) < 0 ||
@@ -274,12 +294,18 @@ int net_virtual_interface_attach(struct net_if *virtual_iface,
 		return -EINVAL;
 	}
 
-	api = net_if_get_device(virtual_iface)->api;
+	dev = net_if_get_device(virtual_iface);
+
+	NET_ASSERT(dev != NULL);
+
+	api = dev->api;
 	if (api->attach == NULL) {
 		return -ENOENT;
 	}
 
 	ctx = net_if_l2_data(virtual_iface);
+
+	NET_ASSERT(ctx != NULL);
 
 	if (ctx->iface) {
 		if (iface != NULL) {
@@ -394,6 +420,8 @@ struct net_if *net_virtual_get_iface(struct net_if *iface)
 
 	ctx = net_if_l2_data(iface);
 
+	NET_ASSERT(ctx != NULL);
+
 	return ctx->iface;
 }
 
@@ -410,6 +438,8 @@ char *net_virtual_get_name(struct net_if *iface, char *buf, size_t len)
 	}
 
 	ctx = net_if_l2_data(iface);
+
+	NET_ASSERT(ctx != NULL);
 
 	strncpy(buf, ctx->name, MIN(len, sizeof(ctx->name)));
 	buf[len - 1] = '\0';
@@ -431,6 +461,8 @@ void net_virtual_set_name(struct net_if *iface, const char *name)
 
 	ctx = net_if_l2_data(iface);
 
+	NET_ASSERT(ctx != NULL);
+
 	strncpy(ctx->name, name, ARRAY_SIZE(ctx->name) - 1);
 	ctx->name[ARRAY_SIZE(ctx->name) - 1] = '\0';
 }
@@ -450,6 +482,9 @@ enum net_l2_flags net_virtual_set_flags(struct net_if *iface,
 	}
 
 	ctx = net_if_l2_data(iface);
+
+	NET_ASSERT(ctx != NULL);
+
 	old_flags = ctx->virtual_l2_flags;
 	ctx->virtual_l2_flags = flags;
 
@@ -467,6 +502,9 @@ void net_virtual_init(struct net_if *iface)
 	}
 
 	ctx = net_if_l2_data(iface);
+
+	NET_ASSERT(ctx != NULL);
+
 	if (ctx->is_init) {
 		return;
 	}

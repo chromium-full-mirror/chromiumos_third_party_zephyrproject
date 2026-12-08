@@ -5,19 +5,23 @@
 #
 zephyr_library()
 
-zephyr_library_sources(soc.c)
-zephyr_library_sources_ifdef(CONFIG_SOC_RESET_HOOK gcc/startup_LPC54114_cm4.S)
+zephyr_library_sources_ifdef(CONFIG_CPU_HAS_CUSTOM_FIXED_SOC_MPU_REGIONS mpu_regions.c)
 
 zephyr_library_include_directories(
   ${ZEPHYR_BASE}/kernel/include
   ${ZEPHYR_BASE}/arch/${ARCH}/include
-  )
+)
 
+if(CONFIG_SOC_LPC54114)
+  add_subdirectory(lpc5411x)
+elseif(CONFIG_SOC_LPC54628)
+  add_subdirectory(lpc546xx)
+endif()
 
-# CMSIS SystemInit allows us to skip enabling clock to SRAM2 bank via
-# this compiler definition
-if(NOT DEFINED CONFIG_LPC54XXX_SRAM2_CLOCK)
-zephyr_compile_definitions(DONT_ENABLE_DISABLED_RAMBANKS=1)
+# CMSIS SystemInit allows us to skip enabling the clock to the RAM banks that
+# are disabled out of reset, via this compiler definition
+if(NOT CONFIG_SOC_SERIES_LPC54XXX_SRAM_CLOCKS)
+  zephyr_compile_definitions(DONT_ENABLE_DISABLED_RAMBANKS=1)
 endif()
 
 zephyr_include_directories(.)

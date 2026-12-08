@@ -11,12 +11,14 @@
 bq24190@0 {
 	compatible = "ti,bq24190";
 	reg = <0x0>;
-	status = "okay";
 
 	constant-charge-current-max-microamp = <1000000>;
 	constant-charge-voltage-max-microvolt = <4208000>;
 
+	watchdog-timeout-ms = <0>;
+
 	ce-gpios = <&test_gpio 0 0>;
+	status = "okay";
 };
 
 max20335@1 {
@@ -50,6 +52,7 @@ bq25186@3 {
 	constant-charge-voltage-max-microvolt = <4200000>;
 	re-charge-threshold-millivolt = <200>;
 	vsys-target-regulation = "Vin Passthrough";
+	safety-timer = "Disable";
 };
 
 bq25188@4 {
@@ -82,5 +85,128 @@ axp2101@7 {
 		constant-charge-current-max-microamp = <300000>;
 		constant-charge-voltage-max-microvolt = <4200000>;
 		charge-term-current-microamp = <100000>;
+	};
+};
+
+npm10xx@8 {
+	reg = <0x8>;
+
+	charger {
+		compatible = "nordic,npm10xx-charger";
+	};
+};
+
+adp5360@9 {
+	compatible = "adi,adp5360";
+	reg = <0x9>;
+
+	charger {
+		compatible = "adi,adp5360-charger";
+		battery-name = "dummy-charger";
+		device-chemistry = "lithium-ion";
+		constant-charge-current-max-microamp = <20000>;
+		constant-charge-voltage-max-microvolt = <4160000>;
+		charge-term-current-microamp = <5000>;
+	};
+};
+
+sy6974b@a {
+	compatible = "silergy,sy6974b";
+	reg = <0xa>;
+	constant-charge-current-max-microamp = <1500000>;
+	constant-charge-voltage-max-microvolt = <4208000>;
+};
+
+bq24295@b {
+	compatible = "ti,bq24295";
+	reg = <0xb>;
+
+	constant-charge-current-max-microamp = <512000>;
+	constant-charge-voltage-max-microvolt = <4208000>;
+
+	watchdog-timeout-ms = <0>;
+
+	ce-gpios = <&test_gpio 0 0>;
+
+	status = "okay";
+};
+
+bq24296@c {
+	compatible = "ti,bq24296";
+	reg = <0xc>;
+
+	constant-charge-current-max-microamp = <512000>;
+	constant-charge-voltage-max-microvolt = <4208000>;
+
+	watchdog-timeout-ms = <0>;
+
+	ce-gpios = <&test_gpio 0 0>;
+
+	status = "okay";
+};
+
+bq24296m@d {
+	compatible = "ti,bq24296m";
+	reg = <0xd>;
+
+	constant-charge-current-max-microamp = <512000>;
+	constant-charge-voltage-max-microvolt = <4208000>;
+
+	watchdog-timeout-ms = <0>;
+
+	ce-gpios = <&test_gpio 0 0>;
+
+	status = "okay";
+};
+
+bq24297@e {
+	compatible = "ti,bq24297";
+	reg = <0xe>;
+
+	constant-charge-current-max-microamp = <512000>;
+	constant-charge-voltage-max-microvolt = <4208000>;
+
+	watchdog-timeout-ms = <0>;
+
+	ce-gpios = <&test_gpio 0 0>;
+
+	status = "okay";
+};
+
+bq24298@f {
+	compatible = "ti,bq24298";
+	reg = <0xf>;
+
+	constant-charge-current-max-microamp = <512000>;
+	constant-charge-voltage-max-microvolt = <4208000>;
+
+	watchdog-timeout-ms = <0>;
+
+	ce-gpios = <&test_gpio 0 0>;
+
+	status = "okay";
+};
+
+bq25896@10 {
+	compatible = "ti,bq25896";
+	reg = <0x10>;
+
+	charger {
+		compatible = "ti,bq25896-charger";
+		constant-charge-current-max-microamp = <512000>;
+		constant-charge-voltage-max-microvolt = <4208000>;
+		precharge-current-microamp = <128000>;
+		charge-term-current-microamp = <128000>;
+	};
+};
+
+sy6970@11 {
+	compatible = "silergy,sy6970";
+	reg = <0x11>;
+
+	charger {
+		compatible = "silergy,sy6970-charger";
+		constant-charge-current-max-microamp = <512000>;
+		constant-charge-voltage-max-microvolt = <4208000>;
 	};
 };

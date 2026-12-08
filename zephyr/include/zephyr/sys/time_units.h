@@ -4,10 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef ZEPHYR_INCLUDE_TIME_UNITS_H_
-#define ZEPHYR_INCLUDE_TIME_UNITS_H_
+#ifndef ZEPHYR_INCLUDE_SYS_TIME_UNITS_H_
+#define ZEPHYR_INCLUDE_SYS_TIME_UNITS_H_
 
 #include <zephyr/toolchain.h>
+#include <zephyr/sys/div64.h>
 #include <zephyr/sys/util.h>
 
 #ifdef __cplusplus
@@ -38,32 +39,69 @@ extern "C" {
  */
 #define SYS_FOREVER_US (-1)
 
-/** @brief System-wide macro to initialize #k_timeout_t with a number of ticks
- * converted from milliseconds.
- */
-#define SYS_TIMEOUT_MS_INIT(ms) \
-	Z_TIMEOUT_TICKS_INIT((ms) == SYS_FOREVER_MS ? \
-	K_TICKS_FOREVER : Z_TIMEOUT_MS_TICKS(ms))
-
 /** @brief System-wide macro to convert milliseconds to kernel timeouts
  */
-#define SYS_TIMEOUT_MS(ms) ((k_timeout_t) SYS_TIMEOUT_MS_INIT(ms))
+#define SYS_TIMEOUT_MS(ms) \
+	Z_TIMEOUT_TICKS((ms) == SYS_FOREVER_MS ? \
+	K_TICKS_FOREVER : Z_TIMEOUT_MS_TICKS(ms))
 
 /* Exhaustively enumerated, highly optimized time unit conversion API */
 
-#if defined(CONFIG_TIMER_READS_ITS_FREQUENCY_AT_RUNTIME)
+#if defined(CONFIG_TIMER_READS_ITS_FREQUENCY_AT_RUNTIME) || \
+	defined(CONFIG_SYSTEM_CLOCK_HW_CYCLES_PER_SEC_RUNTIME_UPDATE)
+/**
+ * @brief Get the current system timer frequency.
+ *
+ * Returns the system timer frequency in Hz as a runtime value. This is used by
+ * sys_clock_hw_cycles_per_sec() and by time conversion helpers, and may change
+ * after boot on some platforms.
+ */
 __syscall unsigned int sys_clock_hw_cycles_per_sec_runtime_get(void);
+
+/** @cond INTERNAL_HIDDEN */
+
+/* z_sys_clock_cyc_recip holds the reciprocal of the system timer frequency,
+ * with the frequency in .div. z_sys_clock_hw_cycles_per_sec_set() updates
+ * it under a spinlock. Readers of more than .div take the same lock.
+ */
+extern struct sys_div64_recip z_sys_clock_cyc_recip;
+
+static inline unsigned int z_sys_clock_hw_cycles_per_sec_get(void)
+{
+	return z_sys_clock_cyc_recip.div;
+}
+
+/* The reciprocal of the system timer frequency, coherent with itself,
+ * copied to buf. For time conversions on 32-bit targets.
+ */
+__syscall const struct sys_div64_recip *z_sys_clock_cyc_recip_get(struct sys_div64_recip *buf);
+
+#if defined(Z_DIV64_PLAIN_RECIP)
+/* A plain reciprocal is the frequency alone, read without the lock. */
+static inline const struct sys_div64_recip *
+z_impl_z_sys_clock_cyc_recip_get(struct sys_div64_recip *buf)
+{
+	buf->div = z_sys_clock_hw_cycles_per_sec_get();
+	return buf;
+}
+#endif
+
+/* The system timer frequency, read only. z_sys_clock_hw_cycles_per_sec_set()
+ * changes it.
+ */
+#define z_clock_hw_cycles_per_sec z_sys_clock_hw_cycles_per_sec_get()
+
+/** @endcond */
 
 static inline unsigned int z_impl_sys_clock_hw_cycles_per_sec_runtime_get(void)
 {
-	extern unsigned int z_clock_hw_cycles_per_sec;
-
 	return z_clock_hw_cycles_per_sec;
 }
 #endif /* CONFIG_TIMER_READS_ITS_FREQUENCY_AT_RUNTIME */
 
 #if defined(__cplusplus) && (__cplusplus >= 201402L)
-  #if defined(CONFIG_TIMER_READS_ITS_FREQUENCY_AT_RUNTIME)
+	#if defined(CONFIG_TIMER_READS_ITS_FREQUENCY_AT_RUNTIME) || \
+		defined(CONFIG_SYSTEM_CLOCK_HW_CYCLES_PER_SEC_RUNTIME_UPDATE)
     #define TIME_CONSTEXPR
   #else
     #define TIME_CONSTEXPR constexpr
@@ -76,7 +114,8 @@ static inline unsigned int z_impl_sys_clock_hw_cycles_per_sec_runtime_get(void)
  * @brief Get the system timer frequency.
  * @return system timer frequency in Hz
  */
-#if defined(CONFIG_TIMER_READS_ITS_FREQUENCY_AT_RUNTIME)
+#if defined(CONFIG_TIMER_READS_ITS_FREQUENCY_AT_RUNTIME) || \
+	defined(CONFIG_SYSTEM_CLOCK_HW_CYCLES_PER_SEC_RUNTIME_UPDATE)
 #define sys_clock_hw_cycles_per_sec() sys_clock_hw_cycles_per_sec_runtime_get()
 #else
 #define sys_clock_hw_cycles_per_sec() (uint32_t)CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC
@@ -106,11 +145,12 @@ static inline unsigned int z_impl_sys_clock_hw_cycles_per_sec_runtime_get(void)
  * result is 32 bits.
  *
  * This isn't intended to be used directly, instead being wrapped
- * appropriately in a user-facing API.  The boolean arguments are:
+ * appropriately in a user-facing API.  The other arguments are:
  *
- *    const_hz  - The hz arguments are known to be compile-time
+ *    const_hz  - true if the hz arguments are known to be compile-time
  *                constants (because otherwise the modulus test would
- *                have to be done at runtime)
+ *                have to be done at runtime), Z_TMCVT_RT_CYC if one of
+ *                them is the cycle rate set at run time, else false
  *    result32  - The result will be truncated to 32 bits on use
  *    round_up  - Return the ceiling of the resulting fraction
  *    round_off - Return the nearest value to the resulting fraction
@@ -160,7 +200,19 @@ static inline unsigned int z_impl_sys_clock_hw_cycles_per_sec_runtime_get(void)
  * GNU extension; 2. everything in this file is designed to be computed
  * at compile time anyway.
  */
-#define z_tmcvt_divisor(a, b) ((a)/(b) ? (a)/(b) : 01u)
+#define z_tmcvt_divisor(a, b) ((a)/(b) ? (a)/(b) : 1U)
+
+/*
+ * 64-bit n / d and n % d. A conversion picks one form for all its
+ * divisions, so it writes its argument once per form, not once per
+ * division: plain C for a constant argument, as a static initializer
+ * needs, and the div64 helpers otherwise.
+ */
+#define z_tmcvt_c_div(__n, __d) ((uint64_t)(__n) / (__d))
+#define z_tmcvt_c_mod(__n, __d) ((uint64_t)(__n) % (__d))
+#define z_tmcvt_r_div(__n, __d)                                                                    \
+	z_div64_u32_const((__n), (__d), IS_ENABLED(CONFIG_SPEED_OPTIMIZATIONS))
+#define z_tmcvt_r_mod(__n, __d) ((uint64_t)z_mod64_u32_const((__n), (__d)))
 
 /*
  * Compute the offset needed to round the result correctly when
@@ -172,98 +224,190 @@ static inline unsigned int z_impl_sys_clock_hw_cycles_per_sec_runtime_get(void)
 	 0)
 
 /* Integer division 32-bit conversion */
-#define z_tmcvt_int_div_32(__t, __from_hz, __to_hz, __round_up, __round_off) \
+#define z_tmcvt_int_div_32(__dv, __t, __from_hz, __to_hz, __round_up, __round_off) \
 	((uint64_t) (__t) <= 0xffffffffU -				\
 	 z_tmcvt_off_div(__from_hz, __to_hz, __round_up, __round_off) ?	\
-	 ((uint32_t)(((__t) +						\
+	 ((uint32_t)((__t) +						\
 		     z_tmcvt_off_div(__from_hz, __to_hz,		\
 				     __round_up, __round_off)) /	\
-	  z_tmcvt_divisor(__from_hz, __to_hz)))				\
+	  (uint32_t)z_tmcvt_divisor(__from_hz, __to_hz))		\
 	 :								\
-	 (uint32_t) (((uint64_t) (__t) +				\
-		      z_tmcvt_off_div(__from_hz, __to_hz,		\
-				      __round_up, __round_off)) /	\
-		     z_tmcvt_divisor(__from_hz, __to_hz))		\
+	 (uint32_t) __dv##_div((uint64_t) (__t) +			\
+			       z_tmcvt_off_div(__from_hz, __to_hz,	\
+					       __round_up, __round_off), \
+			       z_tmcvt_divisor(__from_hz, __to_hz))	\
 		)
 
 /* Integer multiplication 32-bit conversion */
 #define z_tmcvt_int_mul_32(__t, __from_hz, __to_hz)	\
-	((uint32_t) ((__t)*((__to_hz) / (__from_hz))))
+	((uint32_t) (((uint32_t) (__t))*((uint32_t) ((__to_hz) / (__from_hz)))))
 
 /* General 32-bit conversion */
-#define z_tmcvt_gen_32(__t, __from_hz, __to_hz, __round_up, __round_off) \
-	((uint32_t) (((uint64_t) (__t)*(__to_hz) +			\
-		      z_tmcvt_off_gen(__from_hz, __to_hz, __round_up, __round_off)) / (__from_hz)))
+#define z_tmcvt_gen_32(__dv, __t, __from_hz, __to_hz, __round_up, __round_off) \
+	((uint32_t) __dv##_div((uint64_t) (__t)*(__to_hz) +		\
+		z_tmcvt_off_gen(__from_hz, __to_hz, __round_up, __round_off), __from_hz))
 
 /* Integer division 64-bit conversion */
-#define z_tmcvt_int_div_64(__t, __from_hz, __to_hz, __round_up, __round_off) \
-	(((uint64_t) (__t) + z_tmcvt_off_div(__from_hz, __to_hz,	\
-					     __round_up, __round_off)) / \
-	z_tmcvt_divisor(__from_hz, __to_hz))
+#define z_tmcvt_int_div_64(__dv, __t, __from_hz, __to_hz, __round_up, __round_off) \
+	__dv##_div((uint64_t) (__t) + z_tmcvt_off_div(__from_hz, __to_hz, \
+						      __round_up, __round_off), \
+		   z_tmcvt_divisor(__from_hz, __to_hz))
 
 /* Integer multiplication 64-bit conversion */
 #define z_tmcvt_int_mul_64(__t, __from_hz, __to_hz)	\
 	(uint64_t) (__t)*((__to_hz) / (__from_hz))
 
 /* Fast 64-bit conversion. This relies on the multiply not overflowing */
-#define z_tmcvt_gen_64_fast(__t, __from_hz, __to_hz, __round_up, __round_off) \
-	(((uint64_t) (__t)*(__to_hz) + \
-	  z_tmcvt_off_gen(__from_hz, __to_hz, __round_up, __round_off)) / (__from_hz))
+#define z_tmcvt_gen_64_fast(__dv, __t, __from_hz, __to_hz, __round_up, __round_off) \
+	__dv##_div((uint64_t) (__t)*(__to_hz) +				\
+		z_tmcvt_off_gen(__from_hz, __to_hz, __round_up, __round_off), __from_hz)
 
 /* Slow 64-bit conversion. This avoids overflowing the multiply */
-#define z_tmcvt_gen_64_slow(__t, __from_hz, __to_hz, __round_up, __round_off) \
-	((((uint64_t) (__t) / (__from_hz))*(__to_hz)) +			\
-	 (((((uint64_t) (__t) % (__from_hz))*(__to_hz)) +		\
-	  z_tmcvt_off_gen(__from_hz, __to_hz, __round_up, __round_off)) / (__from_hz)))
+#define z_tmcvt_gen_64_slow(__dv, __t, __from_hz, __to_hz, __round_up, __round_off) \
+	((__dv##_div(__t, __from_hz)*(__to_hz)) +			\
+	 __dv##_div((__dv##_mod(__t, __from_hz)*(__to_hz)) +		\
+		z_tmcvt_off_gen(__from_hz, __to_hz, __round_up, __round_off), __from_hz))
 
 /* General 64-bit conversion. Uses one of the two above macros */
-#define z_tmcvt_gen_64(__t, __from_hz, __to_hz, __round_up, __round_off) \
+#define z_tmcvt_gen_64(__dv, __t, __from_hz, __to_hz, __round_up, __round_off) \
 	(z_tmcvt_use_fast_algo(__from_hz, __to_hz) ?			\
-	 z_tmcvt_gen_64_fast(__t, __from_hz, __to_hz, __round_up, __round_off) : \
-	 z_tmcvt_gen_64_slow(__t, __from_hz, __to_hz, __round_up, __round_off))
+	 z_tmcvt_gen_64_fast(__dv, __t, __from_hz, __to_hz, __round_up, __round_off) : \
+	 z_tmcvt_gen_64_slow(__dv, __t, __from_hz, __to_hz, __round_up, __round_off))
+
+/* const_hz for a conversion to or from the cycle rate set at run time */
+#define Z_TMCVT_RT_CYC 2
+
+/* The cast keeps g++ from warning that a bool is compared with 2 */
+#define z_tmcvt_const_hz_is(__const_hz, __val) ((int)(__const_hz) == (__val))
+
+#if !defined(CONFIG_64BIT) &&                                                                      \
+	(defined(CONFIG_TIMER_READS_ITS_FREQUENCY_AT_RUNTIME) ||                                   \
+	 defined(CONFIG_SYSTEM_CLOCK_HW_CYCLES_PER_SEC_RUNTIME_UPDATE))
+/* z_tmcvt_cyc() modes */
+#define Z_TMCVT_CYC_UP   1U
+#define Z_TMCVT_CYC_NEAR 2U
+#define Z_TMCVT_CYC_32   4U
+
+/* (t * to_hz + rounding) / the cycle rate, through its reciprocal. A 64-bit
+ * result takes two steps, as z_tmcvt_gen_64_slow(), with one copy of the
+ * reciprocal for both divisions.
+ */
+static ALWAYS_INLINE uint64_t z_tmcvt_cyc_inline(uint64_t t, uint32_t to_hz, uint32_t mode)
+{
+	struct sys_div64_recip buf;
+	const struct sys_div64_recip *r = z_sys_clock_cyc_recip_get(&buf);
+	uint32_t from_hz = r->div;
+	uint32_t off = ((mode & Z_TMCVT_CYC_NEAR) != 0U) ? (from_hz / 2U) :
+		       (((mode & Z_TMCVT_CYC_UP) != 0U) ? (from_hz - 1U) : 0U);
+	uint64_t q;
+	uint32_t rem;
+
+	if ((mode & Z_TMCVT_CYC_32) != 0U) {
+		return (uint32_t)sys_div64_recip_div((t * to_hz) + off, r);
+	}
+
+	q = sys_div64_recip_div(t, r);
+	rem = (uint32_t)t - ((uint32_t)q * from_hz);
+
+	return (q * to_hz) + sys_div64_recip_div(((uint64_t)rem * to_hz) + off, r);
+}
+
+uint64_t z_tmcvt_cyc_out(uint64_t t, uint32_t to_hz, uint32_t mode);
+
+static ALWAYS_INLINE uint64_t z_tmcvt_cyc(uint64_t t, uint32_t to_hz, bool round_up,
+					  bool round_off, bool result32)
+{
+	uint32_t mode = (round_off ? Z_TMCVT_CYC_NEAR : (round_up ? Z_TMCVT_CYC_UP : 0U)) |
+			(result32 ? Z_TMCVT_CYC_32 : 0U);
+
+	if (IS_ENABLED(CONFIG_SPEED_OPTIMIZATIONS)) {
+		return z_tmcvt_cyc_inline(t, to_hz, mode);
+	}
+
+	return z_tmcvt_cyc_out(t, to_hz, mode);
+}
+
+/* With Z_TMCVT_RT_CYC, a source rate that is not constant is the cycle rate */
+#define z_tmcvt_rt_32(__dv, __t, __from_hz, __to_hz, __const_hz, __round_up, __round_off)          \
+	((z_tmcvt_const_hz_is(__const_hz, Z_TMCVT_RT_CYC) &&                                       \
+	  !Z_DIV64_IF_CONST(__from_hz, true, false))                                               \
+		 ? (uint32_t)z_tmcvt_cyc(__t, __to_hz, __round_up, __round_off, true)              \
+		 : z_tmcvt_gen_32(__dv, __t, __from_hz, __to_hz, __round_up, __round_off))
+#define z_tmcvt_rt_64(__dv, __t, __from_hz, __to_hz, __const_hz, __round_up, __round_off)          \
+	((z_tmcvt_const_hz_is(__const_hz, Z_TMCVT_RT_CYC) &&                                       \
+	  !Z_DIV64_IF_CONST(__from_hz, true, false))                                               \
+		 ? z_tmcvt_cyc(__t, __to_hz, __round_up, __round_off, false)                       \
+		 : z_tmcvt_gen_64_slow(__dv, __t, __from_hz, __to_hz, __round_up, __round_off))
+#else
+#define z_tmcvt_rt_32(__dv, __t, __from_hz, __to_hz, __const_hz, __round_up, __round_off)          \
+	z_tmcvt_gen_32(__dv, __t, __from_hz, __to_hz, __round_up, __round_off)
+#define z_tmcvt_rt_64(__dv, __t, __from_hz, __to_hz, __const_hz, __round_up, __round_off)          \
+	z_tmcvt_gen_64_slow(__dv, __t, __from_hz, __to_hz, __round_up, __round_off)
+#endif
 
 /* Convert, generating a 32-bit result */
-#define z_tmcvt_32(__t, __from_hz, __to_hz, __const_hz, __round_up, __round_off) \
-	((__const_hz) ?							\
+#define z_tmcvt_32_dv(__dv, __t, __from_hz, __to_hz, __const_hz, __round_up, __round_off) \
+	(z_tmcvt_const_hz_is(__const_hz, 1) ?						\
 	 (								\
 		 z_tmcvt_is_identity(__from_hz, __to_hz) ?		\
 		 (uint32_t) (__t)					\
 		 :							\
 		 z_tmcvt_is_int_div(__from_hz, __to_hz) ?		\
-		 z_tmcvt_int_div_32(__t, __from_hz, __to_hz, __round_up, __round_off) \
+		 z_tmcvt_int_div_32(__dv, __t, __from_hz, __to_hz, __round_up, __round_off) \
 		 :							\
 		 z_tmcvt_is_int_mul(__from_hz, __to_hz) ?		\
 		 z_tmcvt_int_mul_32(__t, __from_hz, __to_hz)		\
 		 :							\
-		 z_tmcvt_gen_32(__t, __from_hz, __to_hz, __round_up, __round_off) \
+		 z_tmcvt_gen_32(__dv, __t, __from_hz, __to_hz, __round_up, __round_off) \
 		 )							\
 	 :								\
-	 z_tmcvt_gen_32(__t, __from_hz, __to_hz, __round_up, __round_off) \
+	 z_tmcvt_rt_32(__dv, __t, __from_hz, __to_hz, __const_hz, __round_up, __round_off) \
 		)
 
 /* Convert, generating a 64-bit result */
-#define z_tmcvt_64(__t, __from_hz, __to_hz, __const_hz, __round_up, __round_off) \
-	((__const_hz) ?							\
+#define z_tmcvt_64_dv(__dv, __t, __from_hz, __to_hz, __const_hz, __round_up, __round_off) \
+	(z_tmcvt_const_hz_is(__const_hz, 1) ?						\
 	 (								\
 		 z_tmcvt_is_identity(__from_hz, __to_hz) ?		\
 		 (uint64_t) (__t)					\
 		 :							\
 		 z_tmcvt_is_int_div(__from_hz, __to_hz) ?		\
-		 z_tmcvt_int_div_64(__t, __from_hz, __to_hz, __round_up, __round_off) \
+		 z_tmcvt_int_div_64(__dv, __t, __from_hz, __to_hz, __round_up, __round_off) \
 		 :							\
 		 z_tmcvt_is_int_mul(__from_hz, __to_hz) ?		\
 		 z_tmcvt_int_mul_64(__t, __from_hz, __to_hz)		\
 		 :							\
-		 z_tmcvt_gen_64(__t, __from_hz, __to_hz, __round_up, __round_off) \
+		 z_tmcvt_gen_64(__dv, __t, __from_hz, __to_hz, __round_up, __round_off) \
 		 )							\
 	 :								\
-	 z_tmcvt_gen_64_slow(__t, __from_hz, __to_hz, __round_up, __round_off) \
+	 z_tmcvt_rt_64(__dv, __t, __from_hz, __to_hz, __const_hz, __round_up, __round_off) \
 		)
 
-#define z_tmcvt(__t, __from_hz, __to_hz, __const_hz, __result32, __round_up, __round_off) \
+#define z_tmcvt_dv(__dv, __t, __from_hz, __to_hz, __const_hz, __result32, __round_up, __round_off) \
 	((__result32) ?							\
-	 z_tmcvt_32(__t, __from_hz, __to_hz, __const_hz, __round_up, __round_off) : \
-	 z_tmcvt_64(__t, __from_hz, __to_hz, __const_hz, __round_up, __round_off))
+	 z_tmcvt_32_dv(__dv, __t, __from_hz, __to_hz, __const_hz, __round_up, __round_off) : \
+	 z_tmcvt_64_dv(__dv, __t, __from_hz, __to_hz, __const_hz, __round_up, __round_off))
+
+#define z_tmcvt_32(__t, __from_hz, __to_hz, __const_hz, __round_up, __round_off) \
+	Z_DIV64_IF_CONST(__t,						\
+		z_tmcvt_32_dv(z_tmcvt_c, __t, __from_hz, __to_hz, __const_hz,	\
+			      __round_up, __round_off),			\
+		z_tmcvt_32_dv(z_tmcvt_r, __t, __from_hz, __to_hz, __const_hz,	\
+			      __round_up, __round_off))
+
+#define z_tmcvt_64(__t, __from_hz, __to_hz, __const_hz, __round_up, __round_off) \
+	Z_DIV64_IF_CONST(__t,						\
+		z_tmcvt_64_dv(z_tmcvt_c, __t, __from_hz, __to_hz, __const_hz,	\
+			      __round_up, __round_off),			\
+		z_tmcvt_64_dv(z_tmcvt_r, __t, __from_hz, __to_hz, __const_hz,	\
+			      __round_up, __round_off))
+
+#define z_tmcvt(__t, __from_hz, __to_hz, __const_hz, __result32, __round_up, __round_off) \
+	Z_DIV64_IF_CONST(__t,						\
+		z_tmcvt_dv(z_tmcvt_c, __t, __from_hz, __to_hz, __const_hz, __result32, \
+			   __round_up, __round_off),			\
+		z_tmcvt_dv(z_tmcvt_r, __t, __from_hz, __to_hz, __const_hz, __result32, \
+			   __round_up, __round_off))
 
 /* The following code is programmatically generated using this perl
  * code, which enumerates all possible combinations of units, rounding
@@ -346,7 +490,12 @@ static inline unsigned int z_impl_sys_clock_hw_cycles_per_sec_runtime_get(void)
 #define Z_HZ_ns 1000000000
 #define Z_HZ_cyc sys_clock_hw_cycles_per_sec()
 #define Z_HZ_ticks CONFIG_SYS_CLOCK_TICKS_PER_SEC
-#define Z_CCYC (!IS_ENABLED(CONFIG_TIMER_READS_ITS_FREQUENCY_AT_RUNTIME))
+#if defined(CONFIG_TIMER_READS_ITS_FREQUENCY_AT_RUNTIME) || \
+	defined(CONFIG_SYSTEM_CLOCK_HW_CYCLES_PER_SEC_RUNTIME_UPDATE)
+#define Z_CCYC Z_TMCVT_RT_CYC
+#else
+#define Z_CCYC true
+#endif
 
 /** @brief Convert seconds to hardware cycles. 32 bits. Truncates.
  *
@@ -1018,6 +1167,96 @@ static inline unsigned int z_impl_sys_clock_hw_cycles_per_sec_runtime_get(void)
  */
 #define k_ns_to_cyc_ceil64(t) \
 	z_tmcvt_64(t, Z_HZ_ns, Z_HZ_cyc, Z_CCYC, true, false)
+
+
+/** @brief Convert nanoseconds to cycles at a given frequency. 32 bits. Truncates.
+ *
+ * Converts time values in nanoseconds to cycles at the specified frequency.
+ * Computes result in 32 bit precision.
+ * Truncates to the next lowest output unit.
+ *
+ * @param t Source time in nanoseconds. uint64_t
+ * @param freq Target frequency in Hz. uint32_t
+ *
+ * @return The converted time value in cycles. uint32_t
+ */
+#define ns_to_cyc_at_hz_floor32(t, freq) \
+	z_tmcvt_32(t, Z_HZ_ns, freq, false, false, false)
+
+
+/** @brief Convert nanoseconds to cycles at a given frequency. 64 bits. Truncates.
+ *
+ * Converts time values in nanoseconds to cycles at the specified frequency.
+ * Computes result in 64 bit precision.
+ * Truncates to the next lowest output unit.
+ *
+ * @param t Source time in nanoseconds. uint64_t
+ * @param freq Target frequency in Hz. uint32_t
+ *
+ * @return The converted time value in cycles. uint64_t
+ */
+#define ns_to_cyc_at_hz_floor64(t, freq) \
+	z_tmcvt_64(t, Z_HZ_ns, freq, false, false, false)
+
+
+/** @brief Convert nanoseconds to cycles at a given frequency. 32 bits. Round nearest.
+ *
+ * Converts time values in nanoseconds to cycles at the specified frequency.
+ * Computes result in 32 bit precision.
+ * Rounds to the nearest output unit.
+ *
+ * @param t Source time in nanoseconds. uint64_t
+ * @param freq Target frequency in Hz. uint32_t
+ *
+ * @return The converted time value in cycles. uint32_t
+ */
+#define ns_to_cyc_at_hz_near32(t, freq) \
+	z_tmcvt_32(t, Z_HZ_ns, freq, false, false, true)
+
+
+/** @brief Convert nanoseconds to cycles at a given frequency. 64 bits. Round nearest.
+ *
+ * Converts time values in nanoseconds to cycles at the specified frequency.
+ * Computes result in 64 bit precision.
+ * Rounds to the nearest output unit.
+ *
+ * @param t Source time in nanoseconds. uint64_t
+ * @param freq Target frequency in Hz. uint32_t
+ *
+ * @return The converted time value in cycles. uint64_t
+ */
+#define ns_to_cyc_at_hz_near64(t, freq) \
+	z_tmcvt_64(t, Z_HZ_ns, freq, false, false, true)
+
+
+/** @brief Convert nanoseconds to cycles at a given frequency. 32 bits. Rounds up.
+ *
+ * Converts time values in nanoseconds to cycles at the specified frequency.
+ * Computes result in 32 bit precision.
+ * Rounds up to the next highest output unit.
+ *
+ * @param t Source time in nanoseconds. uint64_t
+ * @param freq Target frequency in Hz. uint32_t
+ *
+ * @return The converted time value in cycles. uint32_t
+ */
+#define ns_to_cyc_at_hz_ceil32(t, freq) \
+	z_tmcvt_32(t, Z_HZ_ns, freq, false, true, false)
+
+
+/** @brief Convert nanoseconds to cycles at a given frequency. 64 bits. Rounds up.
+ *
+ * Converts time values in nanoseconds to cycles at the specified frequency.
+ * Computes result in 64 bit precision.
+ * Rounds up to the next highest output unit.
+ *
+ * @param t Source time in nanoseconds. uint64_t
+ * @param freq Target frequency in Hz. uint32_t
+ *
+ * @return The converted time value in cycles. uint64_t
+ */
+#define ns_to_cyc_at_hz_ceil64(t, freq) \
+	z_tmcvt_64(t, Z_HZ_ns, freq, false, true, false)
 
 
 /** @brief Convert nanoseconds to ticks. 32 bits. Truncates.
@@ -2075,7 +2314,8 @@ static inline unsigned int z_impl_sys_clock_hw_cycles_per_sec_runtime_get(void)
 #define k_ticks_to_cyc_ceil64(t) \
 	z_tmcvt_64(t, Z_HZ_ticks, Z_HZ_cyc, Z_CCYC, true, false)
 
-#if defined(CONFIG_TIMER_READS_ITS_FREQUENCY_AT_RUNTIME)
+#if defined(CONFIG_TIMER_READS_ITS_FREQUENCY_AT_RUNTIME) || \
+	defined(CONFIG_SYSTEM_CLOCK_HW_CYCLES_PER_SEC_RUNTIME_UPDATE)
 #include <zephyr/syscalls/time_units.h>
 #endif
 
@@ -2089,4 +2329,4 @@ static inline unsigned int z_impl_sys_clock_hw_cycles_per_sec_runtime_get(void)
 } /* extern "C" */
 #endif
 
-#endif /* ZEPHYR_INCLUDE_TIME_UNITS_H_ */
+#endif /* ZEPHYR_INCLUDE_SYS_TIME_UNITS_H_ */

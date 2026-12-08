@@ -3,8 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef INCLUDE_ZEPHYR_SYS_LINEAR_RANGE_H_
-#define INCLUDE_ZEPHYR_SYS_LINEAR_RANGE_H_
+/**
+ * @file
+ * @brief Map values in a linear range to a range index.
+ * @ingroup linear_range
+ */
+
+#ifndef ZEPHYR_INCLUDE_SYS_LINEAR_RANGE_H_
+#define ZEPHYR_INCLUDE_SYS_LINEAR_RANGE_H_
 
 #include <errno.h>
 #include <stdint.h>
@@ -18,6 +24,8 @@ extern "C" {
 
 /**
  * @defgroup linear_range Linear Range
+ * @since 3.3
+ * @version 1.0.0
  * @ingroup utilities
  *
  * The linear range API maps values in a linear range to a range index. A linear
@@ -288,7 +296,7 @@ static inline int linear_range_get_win_index(const struct linear_range *r,
 	}
 
 	*idx = r->min_idx + DIV_ROUND_UP((uint32_t)(val_min - r->min), r->step);
-	if ((r->min + r->step * (*idx - r->min_idx)) > val_max) {
+	if ((r->min + (int64_t)r->step * (*idx - r->min_idx)) > val_max) {
 		return -EINVAL;
 	}
 
@@ -338,4 +346,4 @@ static inline int linear_range_group_get_win_index(const struct linear_range *r,
 }
 #endif
 
-#endif /* INCLUDE_ZEPHYR_SYS_LINEAR_RANGE_H_ */
+#endif /* ZEPHYR_INCLUDE_SYS_LINEAR_RANGE_H_ */

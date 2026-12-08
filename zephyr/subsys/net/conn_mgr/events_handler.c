@@ -9,16 +9,13 @@ LOG_MODULE_DECLARE(conn_mgr, CONFIG_NET_CONNECTION_MANAGER_LOG_LEVEL);
 
 #include <errno.h>
 #include <zephyr/net/net_if.h>
+#include <zephyr/net/net_log.h>
 #include <zephyr/net/net_mgmt.h>
 #include "conn_mgr_private.h"
 
-static struct net_mgmt_event_callback iface_events_cb;
-static struct net_mgmt_event_callback ipv6_events_cb;
-static struct net_mgmt_event_callback ipv4_events_cb;
-
-static void conn_mgr_iface_events_handler(struct net_mgmt_event_callback *cb,
-					  uint64_t mgmt_event,
-					  struct net_if *iface)
+static void conn_mgr_iface_events_handler(uint64_t mgmt_event, struct net_if *iface,
+					  void *info __unused, size_t info_length __unused,
+					  void *user_data __unused)
 {
 	uint16_t *iface_states = conn_mgr_if_state_internal();
 	int idx;
@@ -30,9 +27,12 @@ static void conn_mgr_iface_events_handler(struct net_mgmt_event_callback *cb,
 		return;
 	}
 
-	idx = net_if_get_by_iface(iface) - 1;
+	idx = conn_mgr_get_index_for_if(iface);
+	if (idx < 0) {
+		return;
+	}
 
-	NET_DBG("Iface index %u", idx);
+	NET_DBG("Iface index %d", idx);
 
 	k_mutex_lock(&conn_mgr_mon_lock, K_FOREVER);
 
@@ -52,10 +52,13 @@ done:
 	k_mutex_unlock(&conn_mgr_mon_lock);
 }
 
+NET_MGMT_REGISTER_EVENT_HANDLER(conn_mgr_iface_events, CONN_MGR_IFACE_EVENTS_MASK,
+				conn_mgr_iface_events_handler, NULL);
+
 #if defined(CONFIG_NET_IPV6)
-static void conn_mgr_ipv6_events_handler(struct net_mgmt_event_callback *cb,
-					 uint64_t mgmt_event,
-					 struct net_if *iface)
+static void conn_mgr_ipv6_events_handler(uint64_t mgmt_event, struct net_if *iface,
+					 void *info __unused, size_t info_length __unused,
+					 void *user_data __unused)
 {
 	uint16_t *iface_states = conn_mgr_if_state_internal();
 	int idx;
@@ -67,9 +70,12 @@ static void conn_mgr_ipv6_events_handler(struct net_mgmt_event_callback *cb,
 		return;
 	}
 
-	idx = net_if_get_by_iface(iface) - 1;
+	idx = conn_mgr_get_index_for_if(iface);
+	if (idx < 0) {
+		return;
+	}
 
-	NET_DBG("Iface index %u", idx);
+	NET_DBG("Iface index %d", idx);
 
 	k_mutex_lock(&conn_mgr_mon_lock, K_FOREVER);
 
@@ -98,22 +104,15 @@ static void conn_mgr_ipv6_events_handler(struct net_mgmt_event_callback *cb,
 done:
 	k_mutex_unlock(&conn_mgr_mon_lock);
 }
-#else
-static inline
-void conn_mgr_ipv6_events_handler(struct net_mgmt_event_callback *cb,
-				  uint64_t mgmt_event,
-				  struct net_if *iface)
-{
-	ARG_UNUSED(cb);
-	ARG_UNUSED(mgmt_event);
-	ARG_UNUSED(iface);
-}
+
+NET_MGMT_REGISTER_EVENT_HANDLER(conn_mgr_ipv6_events, CONN_MGR_IPV6_EVENTS_MASK,
+				conn_mgr_ipv6_events_handler, NULL);
 #endif /* CONFIG_NET_IPV6 */
 
 #if defined(CONFIG_NET_IPV4)
-static void conn_mgr_ipv4_events_handler(struct net_mgmt_event_callback *cb,
-					 uint64_t mgmt_event,
-					 struct net_if *iface)
+static void conn_mgr_ipv4_events_handler(uint64_t mgmt_event, struct net_if *iface,
+					 void *info __unused, size_t info_length __unused,
+					 void *user_data __unused)
 {
 	uint16_t *iface_states = conn_mgr_if_state_internal();
 	int idx;
@@ -125,9 +124,12 @@ static void conn_mgr_ipv4_events_handler(struct net_mgmt_event_callback *cb,
 		return;
 	}
 
-	idx = net_if_get_by_iface(iface) - 1;
+	idx = conn_mgr_get_index_for_if(iface);
+	if (idx < 0) {
+		return;
+	}
 
-	NET_DBG("Iface index %u", idx);
+	NET_DBG("Iface index %d", idx);
 
 	k_mutex_lock(&conn_mgr_mon_lock, K_FOREVER);
 
@@ -157,36 +159,25 @@ static void conn_mgr_ipv4_events_handler(struct net_mgmt_event_callback *cb,
 done:
 	k_mutex_unlock(&conn_mgr_mon_lock);
 }
-#else
-static inline
-void conn_mgr_ipv4_events_handler(struct net_mgmt_event_callback *cb,
-				  uint64_t mgmt_event,
-				  struct net_if *iface)
-{
-	ARG_UNUSED(cb);
-	ARG_UNUSED(mgmt_event);
-	ARG_UNUSED(iface);
-}
+
+NET_MGMT_REGISTER_EVENT_HANDLER(conn_mgr_ipv4_events, CONN_MGR_IPV4_EVENTS_MASK,
+				conn_mgr_ipv4_events_handler, NULL);
 #endif /* CONFIG_NET_IPV4 */
 
-void conn_mgr_init_events_handler(void)
+#if defined(CONFIG_DNS_RESOLVER)
+static void conn_mgr_dns_events_handler(uint64_t mgmt_event, struct net_if *iface __unused,
+					void *info __unused, size_t info_length __unused,
+					void *user_data __unused)
 {
-	net_mgmt_init_event_callback(&iface_events_cb,
-				     conn_mgr_iface_events_handler,
-				     CONN_MGR_IFACE_EVENTS_MASK);
-	net_mgmt_add_event_callback(&iface_events_cb);
+	NET_DBG("DNS event 0x%" PRIx64 " received", mgmt_event);
 
-	if (IS_ENABLED(CONFIG_NET_IPV6)) {
-		net_mgmt_init_event_callback(&ipv6_events_cb,
-					     conn_mgr_ipv6_events_handler,
-					     CONN_MGR_IPV6_EVENTS_MASK);
-		net_mgmt_add_event_callback(&ipv6_events_cb);
+	if ((mgmt_event & CONN_MGR_DNS_EVENTS_MASK) != mgmt_event) {
+		return;
 	}
 
-	if (IS_ENABLED(CONFIG_NET_IPV4)) {
-		net_mgmt_init_event_callback(&ipv4_events_cb,
-					     conn_mgr_ipv4_events_handler,
-					     CONN_MGR_IPV4_EVENTS_MASK);
-		net_mgmt_add_event_callback(&ipv4_events_cb);
-	}
+	k_sem_give(&conn_mgr_mon_updated);
 }
+
+NET_MGMT_REGISTER_EVENT_HANDLER(conn_mgr_dns_events, CONN_MGR_DNS_EVENTS_MASK,
+				conn_mgr_dns_events_handler, NULL);
+#endif /* CONFIG_DNS_RESOLVER */

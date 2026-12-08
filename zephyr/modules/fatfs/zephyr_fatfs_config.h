@@ -83,13 +83,22 @@
 #define FF_MULTI_PARTITION	CONFIG_FS_FATFS_MULTI_PARTITION
 #endif /* defined(CONFIG_FS_FATFS_MULTI_PARTITION) */
 
+#undef FF_FS_TINY
+#if defined(CONFIG_FS_FATFS_TINY)
+#define FF_FS_TINY		1
+#else
+#define FF_FS_TINY		0
+#endif /* defined(CONFIG_FS_FATFS_TINY) */
+
+#if defined(CONFIG_FS_FATFS_FASTSEEK)
+#undef FF_USE_FASTSEEK
+#define FF_USE_FASTSEEK		1
+#endif /* defined(CONFIG_FS_FATFS_FASTSEEK) */
+
 /*
  * These options are override from default values, but have no Kconfig
  * options.
  */
-#undef FF_FS_TINY
-#define FF_FS_TINY 1
-
 #undef FF_FS_NORTC
 #if defined(CONFIG_FS_FATFS_HAS_RTC)
 #define FF_FS_NORTC 0
@@ -108,13 +117,18 @@
 
 #define _FF_DISK_NAME(node) DT_PROP(node, disk_name),
 
+/* clang-format off */
 #undef FF_VOLUME_STRS
-#define FF_VOLUME_STRS \
-	DT_FOREACH_STATUS_OKAY(zephyr_flash_disk, _FF_DISK_NAME) \
-	DT_FOREACH_STATUS_OKAY(zephyr_ram_disk, _FF_DISK_NAME) \
-	DT_FOREACH_STATUS_OKAY(zephyr_sdmmc_disk, _FF_DISK_NAME) \
-	DT_FOREACH_STATUS_OKAY(zephyr_mmc_disk, _FF_DISK_NAME) \
-	DT_FOREACH_STATUS_OKAY(st_stm32_sdmmc, _FF_DISK_NAME)
+#define FF_VOLUME_STRS                                                                             \
+	DT_FOREACH_STATUS_OKAY(zephyr_flash_disk, _FF_DISK_NAME)                                   \
+	DT_FOREACH_STATUS_OKAY(zephyr_ram_disk, _FF_DISK_NAME)                                     \
+	DT_FOREACH_STATUS_OKAY(zephyr_memc_ram_disk, _FF_DISK_NAME)                                \
+	DT_FOREACH_STATUS_OKAY(zephyr_sdmmc_disk, _FF_DISK_NAME)                                   \
+	DT_FOREACH_STATUS_OKAY(zephyr_mmc_disk, _FF_DISK_NAME)                                     \
+	IF_ENABLED(CONFIG_SDMMC_STM32, (DT_FOREACH_STATUS_OKAY(st_stm32_sdmmc, _FF_DISK_NAME)))    \
+	DT_FOREACH_STATUS_OKAY(zephyr_ftl_dhara, _FF_DISK_NAME)                                    \
+	DT_FOREACH_STATUS_OKAY(virtio_blk, _FF_DISK_NAME)
+/* clang-format on */
 
 #undef FF_VOLUMES
 #define FF_VOLUMES NUM_VA_ARGS_LESS_1(FF_VOLUME_STRS _)
@@ -149,7 +163,7 @@
  */
 /*
  * The FS_FATFS_WINDOW_ALIGNMENT is used to align win buffer of FATFS structure
- * to allow more optimal use with MCUs that require specific bufer alignment
+ * to allow more optimal use with MCUs that require specific buffer alignment
  * for DMA to work.
  */
 #if defined(CONFIG_FS_FATFS_WINDOW_ALIGNMENT)

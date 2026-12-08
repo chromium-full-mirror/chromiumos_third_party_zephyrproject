@@ -4,8 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#if defined(CONFIG_SOC_SERIES_STM32H5X)
+#if defined(CONFIG_SOC_SERIES_STM32C5X)
+#include <stm32c5xx_ll_i3c.h>
+#elif defined(CONFIG_SOC_SERIES_STM32G5X)
+#include <stm32g5xx_ll_i3c.h>
+#elif defined(CONFIG_SOC_SERIES_STM32H5X)
 #include <stm32h5xx_ll_i3c.h>
+#elif defined(CONFIG_SOC_SERIES_STM32H7PX)
+#include <stm32h7pxx_ll_i3c.h>
 #elif defined(CONFIG_SOC_SERIES_STM32H7RSX)
 #include <stm32h7rsxx_ll_i3c.h>
 #elif defined(CONFIG_SOC_SERIES_STM32MP2X)

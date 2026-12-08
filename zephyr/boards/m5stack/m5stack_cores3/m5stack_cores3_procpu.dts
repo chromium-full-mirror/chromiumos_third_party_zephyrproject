@@ -9,25 +9,33 @@
 #include "m5stack_cores3_procpu_common.dtsi"
 
 / {
-	model = "M5Stack CoreS3 PROCPU";
 	compatible = "m5stack,cores3";
+	model = "M5Stack CoreS3 PROCPU";
 
 	aliases {
 		accel0 = &bmi270;
 		magn0 = &bmm150;
+		light-sensor = &ltr553;
+		prox-sensor0 = &ltr553;
 	};
 };
 
 &i2c0 {
+	bmm150: bmm150@10 {
+		compatible = "bosch,bmm150";
+		reg = <0x10>;
+		status = "okay";
+	};
+
+	ltr553: ltr553@23 {
+		compatible = "liteon,ltr553";
+		reg = <0x23>;
+		status = "okay";
+	};
+
 	bmi270: bmi270@69 {
 		compatible = "bosch,bmi270";
 		reg = <0x69>;
-	};
-
-	bmm150: bmm150@10 {
-		compatible = "bosch,bmm150";
-		status = "okay";
-		reg = <0x10>;
 	};
 };
 

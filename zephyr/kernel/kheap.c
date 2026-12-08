@@ -35,44 +35,18 @@ void k_heap_init(struct k_heap *heap, void *mem, size_t bytes)
 static int statics_init(void)
 {
 	STRUCT_SECTION_FOREACH(k_heap, heap) {
-#if defined(CONFIG_DEMAND_PAGING) && !defined(CONFIG_LINKER_GENERIC_SECTIONS_PRESENT_AT_BOOT)
-		/* Some heaps may not present at boot, so we need to wait for
-		 * paging mechanism to be initialized before we can initialize
-		 * each heap.
-		 */
-		extern bool z_sys_post_kernel;
-		bool do_clear = z_sys_post_kernel;
-
-		/* During pre-kernel init, z_sys_post_kernel == false,
-		 * initialize if within pinned region. Otherwise skip.
-		 * In post-kernel init, z_sys_post_kernel == true, skip those in
-		 * pinned region as they have already been initialized and
-		 * possibly already in use. Otherwise initialize.
-		 */
-		if (lnkr_is_pinned((uint8_t *)heap) &&
-		    lnkr_is_pinned((uint8_t *)&heap->wait_q) &&
-		    lnkr_is_region_pinned((uint8_t *)heap->heap.init_mem,
-					  heap->heap.init_bytes)) {
-			do_clear = !do_clear;
-		}
-
-		if (do_clear)
-#endif /* CONFIG_DEMAND_PAGING && !CONFIG_LINKER_GENERIC_SECTIONS_PRESENT_AT_BOOT */
-		{
-			k_heap_init(heap, heap->heap.init_mem, heap->heap.init_bytes);
-		}
+		k_heap_init(heap, heap->heap.init_mem, heap->heap.init_bytes);
 	}
 	return 0;
 }
 
-SYS_INIT_NAMED(statics_init_pre, statics_init, PRE_KERNEL_1, CONFIG_KERNEL_INIT_PRIORITY_OBJECTS);
-
-#if defined(CONFIG_DEMAND_PAGING) && !defined(CONFIG_LINKER_GENERIC_SECTIONS_PRESENT_AT_BOOT)
-/* Need to wait for paging mechanism to be initialized before
- * heaps that are not in pinned sections can be initialized.
+/*
+ * Static heap init must stay a PRE_KERNEL_1 SYS_INIT: the heap KASAN shadow is
+ * registered at (PRE_KERNEL_1, 0) via K_HEAP_KASAN_ENABLE() and must run before
+ * sys_heap_init(). A K_KERNEL_INIT_PRE() hook would run ahead of that, leaving
+ * the shadow unregistered and KASAN tracking disabled.
  */
-SYS_INIT_NAMED(statics_init_post, statics_init, POST_KERNEL, 0);
-#endif /* CONFIG_DEMAND_PAGING && !CONFIG_LINKER_GENERIC_SECTIONS_PRESENT_AT_BOOT */
+SYS_INIT_NAMED(statics_init_pre, statics_init, PRE_KERNEL_1, CONFIG_KERNEL_INIT_PRIORITY_OBJECTS);
 
 typedef void * (sys_heap_allocator_t)(struct sys_heap *heap, size_t align, size_t bytes);
 
@@ -92,8 +66,12 @@ static void *z_heap_alloc_helper(struct k_heap *heap, size_t align, size_t bytes
 	while (ret == NULL) {
 		ret = sys_heap_allocator(&heap->heap, align, bytes);
 
-		if (!IS_ENABLED(CONFIG_MULTITHREADING) ||
-		    (ret != NULL) || K_TIMEOUT_EQ(timeout, K_NO_WAIT)) {
+		if (!IS_ENABLED(CONFIG_MULTITHREADING) || (ret != NULL)) {
+			break;
+		}
+
+		timeout = sys_timepoint_timeout(end);
+		if (K_TIMEOUT_EQ(timeout, K_NO_WAIT)) {
 			break;
 		}
 
@@ -107,7 +85,6 @@ static void *z_heap_alloc_helper(struct k_heap *heap, size_t align, size_t bytes
 			 */
 		}
 
-		timeout = sys_timepoint_timeout(end);
 		(void) z_pend_curr(&heap->lock, key, &heap->wait_q, timeout);
 		key = k_spin_lock(&heap->lock);
 	}
@@ -179,6 +156,7 @@ void *k_heap_realloc(struct k_heap *heap, void *ptr, size_t bytes, k_timeout_t t
 	void *ret = NULL;
 
 	k_spinlock_key_t key = k_spin_lock(&heap->lock);
+	size_t old_size = (ptr != NULL) ? sys_heap_usable_size(&heap->heap, ptr) : 0U;
 
 	SYS_PORT_TRACING_OBJ_FUNC_ENTER(k_heap, realloc, heap, ptr, bytes, timeout);
 
@@ -187,19 +165,32 @@ void *k_heap_realloc(struct k_heap *heap, void *ptr, size_t bytes, k_timeout_t t
 	while (ret == NULL) {
 		ret = sys_heap_realloc(&heap->heap, ptr, bytes);
 
-		if (!IS_ENABLED(CONFIG_MULTITHREADING) ||
-		    (ret != NULL) || K_TIMEOUT_EQ(timeout, K_NO_WAIT)) {
+		/* A zero size realloc frees ptr and returns NULL: never retry it */
+		if (!IS_ENABLED(CONFIG_MULTITHREADING) || (ret != NULL) || (bytes == 0U)) {
 			break;
 		}
 
 		timeout = sys_timepoint_timeout(end);
+		if (K_TIMEOUT_EQ(timeout, K_NO_WAIT)) {
+			break;
+		}
+
 		(void) z_pend_curr(&heap->lock, key, &heap->wait_q, timeout);
 		key = k_spin_lock(&heap->lock);
 	}
 
+	if (IS_ENABLED(CONFIG_MULTITHREADING) && (ptr != NULL) &&
+	    ((bytes == 0U) || ((ret != NULL) && (ret != ptr)) ||
+	     ((ret == ptr) && (bytes < old_size) &&
+	      (sys_heap_usable_size(&heap->heap, ret) < old_size))) &&
+	    (z_unpend_all(&heap->wait_q) != 0)) {
+		z_reschedule(&heap->lock, key);
+	} else {
+		k_spin_unlock(&heap->lock, key);
+	}
+
 	SYS_PORT_TRACING_OBJ_FUNC_EXIT(k_heap, realloc, heap, ptr, bytes, timeout, ret);
 
-	k_spin_unlock(&heap->lock, key);
 	return ret;
 }
 

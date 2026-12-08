@@ -36,7 +36,7 @@ zephyr_library_sources(
 zephyr_library_sources(${ZEPHYR_BASE}/soc/nordic/common/gpiote_nrfx.c)
 
 # Include gppi_init from real SOC code if enabled
-if(CONFIG_NRFX_GPPI AND NOT CONFIG_NRFX_GPPI_V1)
+if(CONFIG_NRFX_GPPI)
   zephyr_library_sources(${ZEPHYR_BASE}/soc/nordic/common/gppi_init.c)
 endif()
 
@@ -91,5 +91,9 @@ target_compile_options(native_simulator INTERFACE
 add_subdirectory(${ZEPHYR_BASE}/boards/native/common/extra_args/
   ${CMAKE_CURRENT_BINARY_DIR}/extra_args
 )
+
+if(CONFIG_BT_LLL_VENDOR_BSIM)
+  add_subdirectory(neutral_2g4_radio)
+endif()
 
 include(../common/natsim_config.cmake)

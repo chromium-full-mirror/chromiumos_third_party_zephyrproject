@@ -48,7 +48,7 @@ static ALWAYS_INLINE void usbc_handler(void *port_dev)
 /* format makes the backslashes exceed 100 lines: */
 /* clang-format off */
 #define USBC_SUBSYS_INIT(inst)                                                                     \
-	K_THREAD_STACK_DEFINE(my_stack_area_##inst, CONFIG_USBC_STACK_SIZE);                       \
+	K_KERNEL_STACK_DEFINE(my_stack_area_##inst, CONFIG_USBC_STACK_SIZE);                       \
                                                                                                    \
 	static struct tc_sm_t tc_##inst;                                                           \
 	static struct policy_engine pe_##inst;                                                     \
@@ -69,7 +69,7 @@ static ALWAYS_INLINE void usbc_handler(void *port_dev)
                                                                                                    \
 		port->port_thread = k_thread_create(                                               \
 			&port->thread_data, my_stack_area_##inst,                                  \
-			K_THREAD_STACK_SIZEOF(my_stack_area_##inst), run_usbc_##inst, (void *)dev, \
+			K_KERNEL_STACK_SIZEOF(my_stack_area_##inst), run_usbc_##inst, (void *)dev, \
 			0, 0, CONFIG_USBC_THREAD_PRIORITY, K_ESSENTIAL, K_NO_WAIT);                \
 		k_thread_suspend(port->port_thread);                                               \
 	}                                                                                          \
@@ -169,7 +169,7 @@ void *usbc_get_dpm_data(const struct device *dev)
 	return data->dpm_data;
 }
 
-#ifdef CONFIG_USBC_CSM_SINK_ONLY
+#ifdef CONFIG_USBC_CSM_SUPPORTS_SINK
 /**
  * @brief Set the callback that gets the Sink Capabilities from the
  *	  Device Policy Manager
@@ -217,7 +217,8 @@ void usbc_set_policy_cb_is_snk_at_default(
 	data->policy_cb_is_snk_at_default = policy_cb_is_snk_at_default;
 }
 
-#else /* CONFIG_USBC_CSM_SOURCE_ONLY */
+#endif /* CONFIG_USBC_CSM_SUPPORTS_SINK */
+#ifdef CONFIG_USBC_CSM_SUPPORTS_SOURCE
 
 /**
  * @brief Set the callback for sending the Sink Caps to the DPM
@@ -317,7 +318,7 @@ void usbc_set_vconn_control_cb(const struct device *dev, const tcpc_vconn_contro
 	struct usbc_port_data *data = dev->data;
 	const struct device *tcpc = data->tcpc;
 
-	tcpc_set_vconn_cb(tcpc, cb);
+	tcpc_set_vconn_cb(tcpc, cb, dev);
 }
 
 /**
@@ -329,10 +330,10 @@ void usbc_set_vconn_discharge(const struct device *dev, const tcpc_vconn_dischar
 	struct usbc_port_data *data = dev->data;
 	const struct device *tcpc = data->tcpc;
 
-	tcpc_set_vconn_discharge_cb(tcpc, cb);
+	tcpc_set_vconn_discharge_cb(tcpc, cb, dev);
 }
 
-#endif /* CONFIG_USBC_CSM_SINK_ONLY */
+#endif /* CONFIG_USBC_CSM_SUPPORTS_SOURCE */
 
 /**
  * @brief Set the callback for the Device Policy Manager policy check

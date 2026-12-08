@@ -68,7 +68,7 @@ int sc18im704_transfer(const struct device *dev,
 
 		for (uint8_t i = 0; i < rx_len && ret == 0; ++i)  {
 			/* Make sure we don't wait forever */
-			end = sys_timepoint_calc(K_SECONDS(1));
+			end = sys_timepoint_calc(K_MSEC(CONFIG_I2C_SC18IM704_READ_TIMEOUT_MS));
 
 			do {
 				ret = uart_poll_in(cfg->bus, &rx_data[i]);
@@ -90,6 +90,8 @@ int sc18im704_transfer(const struct device *dev,
 
 static int i2c_sc18im_configure(const struct device *dev, uint32_t config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct i2c_sc18im_data *data = dev->data;
 
 	if (!(I2C_MODE_CONTROLLER & config)) {
@@ -135,6 +137,8 @@ static int i2c_sc18im_configure(const struct device *dev, uint32_t config)
 
 static int i2c_sc18im_get_config(const struct device *dev, uint32_t *config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct i2c_sc18im_data *data = dev->data;
 
 	*config = data->i2c_config;
@@ -158,7 +162,7 @@ static int i2c_sc18im_transfer_msg(const struct device *dev,
 		return -EINVAL;
 	}
 
-	start[1] = addr | (msg->flags & I2C_MSG_RW_MASK);
+	start[1] = (addr << 1) | (msg->flags & I2C_MSG_RW_MASK);
 	start[2] = msg->len;
 
 	ret = sc18im704_transfer(dev, start, sizeof(start), NULL, 0);
@@ -194,11 +198,9 @@ static int i2c_sc18im_transfer(const struct device *dev,
 			       struct i2c_msg *msgs,
 			       uint8_t num_msgs, uint16_t addr)
 {
-	int ret;
+	DEVICE_DT_INST_ASSUME_ANY(dev);
 
-	if (num_msgs == 0) {
-		return 0;
-	}
+	int ret;
 
 	ret = sc18im704_claim(dev);
 	if (ret < 0) {
@@ -234,6 +236,8 @@ static int i2c_sc18im_transfer(const struct device *dev,
 
 static int i2c_sc18im_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct i2c_sc18im_config *cfg = dev->config;
 	struct i2c_sc18im_data *data = dev->data;
 	int ret;
@@ -306,7 +310,7 @@ static int i2c_sc18im_init(const struct device *dev)
 		}
 
 		/* Make sure UART buffer is sent */
-		k_msleep(1);
+		k_msleep(3);
 
 		/* Re-configure the UART controller with the new baudrate */
 		uart_cfg.baudrate = cfg->bus_speed;

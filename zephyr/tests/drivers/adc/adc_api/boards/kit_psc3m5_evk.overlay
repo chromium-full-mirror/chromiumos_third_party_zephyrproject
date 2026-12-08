@@ -1,6 +1,6 @@
 /*
- * Copyright (c) 2025 Infineon Technologies AG,
- * or an affiliate of Infineon Technologies AG.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Infineon Technologies AG,
+ * SPDX-FileCopyrightText: or an affiliate of Infineon Technologies AG. All rights reserved.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -14,7 +14,6 @@
 };
 
 &adc0 {
-	status = "okay";
 	#address-cells = <1>; /* child channels */
 	#size-cells = <0>;
 
@@ -34,11 +33,8 @@
 		zephyr,resolution = <12>;
 	};
 
-	channel@12 {
-		reg = <12>;
-		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
-		zephyr,gain = "ADC_GAIN_1";
+	/* The potentiometer channel comes from the board; only its reference differs here. */
+	channel@c {
 		zephyr,reference = "ADC_REF_EXTERNAL0";
-		zephyr,resolution = <12>;
 	};
 };

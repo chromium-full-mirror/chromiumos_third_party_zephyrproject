@@ -76,12 +76,36 @@ ZTEST(mem_attr, test_mem_attr)
 	 */
 	zassert_equal(mem_attr_check_buf((void *) 0x10000000, 0x2000, DT_MEM_NON_VOLATILE),
 		      -ENOSPC, "Unexpected return value");
+	zassert_equal(mem_attr_check_buf((void *)0x10000100, SIZE_MAX, DT_MEM_NON_VOLATILE),
+		      -ENOSPC, "Unexpected return value");
 
 	/*
 	 * Check a buffer in a disabled region
 	 */
 	zassert_equal(mem_attr_check_buf((void *) 0x30000000, 0x1000, DT_MEM_OOO),
 		      -ENOBUFS, "Unexpected return value");
+}
+
+ZTEST(mem_attr, test_get_index_by_name_success)
+{
+	int index;
+
+	/* Check first region */
+	index = mem_attr_get_region_index_by_name("memory@10000000");
+	zassert_equal(index, 0, "Index for 'memory@10000000 should be 0");
+
+	/* Check second region */
+	index = mem_attr_get_region_index_by_name("memory@20000000");
+	zassert_equal(index, 1, "Index for 'memory@20000000 should be 1");
+}
+
+ZTEST(mem_attr, test_get_index_by_name_not_found)
+{
+	int index;
+
+	/* Search for a non-existent memory node name */
+	index = mem_attr_get_region_index_by_name("memory@30000000");
+	zassert_equal(index, -ENOENT, "Should return -ENOENT for unknown names");
 }
 
 ZTEST_SUITE(mem_attr, NULL, NULL, NULL, NULL, NULL);

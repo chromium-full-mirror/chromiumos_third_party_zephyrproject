@@ -109,7 +109,8 @@ static int eeprom_at2x_read(const struct device *dev, off_t offset, void *buf,
 	while (len) {
 		ret = config->read_fn(dev, offset, pbuf, len);
 		if (ret < 0) {
-			LOG_ERR("failed to read EEPROM (err %d)", ret);
+			LOG_ERR("failed to read EEPROM dev:%s offset: 0x%lx, len: %zu (err %d)",
+				dev->name, (long)offset, len, ret);
 			k_mutex_unlock(&data->lock);
 			return ret;
 		}
@@ -183,7 +184,8 @@ static int eeprom_at2x_write(const struct device *dev, off_t offset,
 	while (len) {
 		ret = config->write_fn(dev, offset, pbuf, len);
 		if (ret < 0) {
-			LOG_ERR("failed to write to EEPROM (err %d)", ret);
+			LOG_ERR("failed to write to EEPROM dev:%s offset: 0x%lx, len: %zu (err %d)",
+				dev->name, (long)offset, len, ret);
 #if ANY_INST_HAS_WP_GPIOS
 			eeprom_at2x_write_protect(dev);
 #endif /* ANY_INST_HAS_WP_GPIOS */
@@ -231,7 +233,7 @@ static bool eeprom_at24_bus_is_ready(const struct device *dev)
  *
  * It allows to address several devices as a continuous memory region
  * but also to address higher part of eeprom for chips
- * with more than 2^(addr_width) adressable word.
+ * with more than 2^(addr_width) addressable word.
  */
 static uint16_t eeprom_at24_translate_offset(const struct device *dev,
 					     off_t *offset)
@@ -457,6 +459,12 @@ static int eeprom_at25_read(const struct device *dev, off_t offset, void *buf,
 
 	paddr = &cmd[1];
 	switch (config->addr_width) {
+	case 9:
+		if (offset & BIT(8)) {
+			cmd[0] |= BIT(3);
+		}
+		*paddr = offset & 0xFF;
+		break;
 	case 24:
 		*paddr++ = offset >> 16;
 		__fallthrough;
@@ -526,6 +534,12 @@ static int eeprom_at25_write(const struct device *dev, off_t offset,
 
 	paddr = &cmd[1];
 	switch (config->addr_width) {
+	case 9:
+		if (offset & BIT(8)) {
+			cmd[0] |= BIT(3);
+		}
+		*paddr = offset & 0xFF;
+		break;
 	case 24:
 		*paddr++ = offset >> 16;
 		__fallthrough;
@@ -602,7 +616,7 @@ static DEVICE_API(eeprom, eeprom_at2x_api) = {
 		     "Unsupported address width")
 
 #define ASSERT_AT25_ADDR_W_VALID(w)			\
-	BUILD_ASSERT(w == 8U || w == 16U || w == 24U,	\
+	BUILD_ASSERT(w == 8U || w == 9U || w == 16U || w == 24U,	\
 		     "Unsupported address width")
 
 #define ASSERT_PAGESIZE_IS_POWER_OF_2(page) \
@@ -620,7 +634,7 @@ static DEVICE_API(eeprom, eeprom_at2x_api) = {
 
 #define EEPROM_AT25_BUS(n, t)						 \
 	{ .spi = SPI_DT_SPEC_GET(INST_DT_AT2X(n, t),			 \
-				 SPI_OP_MODE_MASTER | SPI_TRANSFER_MSB | \
+				 SPI_OP_MODE_CONTROLLER | SPI_TRANSFER_MSB | \
 				 SPI_WORD_SET(8)) }
 
 #define EEPROM_AT2X_WP_GPIOS(id)					\

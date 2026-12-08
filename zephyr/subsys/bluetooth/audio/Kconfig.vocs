@@ -29,7 +29,8 @@ config BT_VOCS_MAX_OUTPUT_DESCRIPTION_SIZE
 	default 32
 	range 0 512
 	help
-	  This option sets the maximum output description size in octets.
+	  This option sets the maximum output description size in octets,
+	  excluding the NULL terminator.
 
 endif # BT_VOCS
 
@@ -47,5 +48,6 @@ config BT_VOCS_CLIENT_MAX_INSTANCE_COUNT
 config BT_VOCS_CLIENT
 	bool # hidden
 	default y if BT_VOCS_CLIENT_MAX_INSTANCE_COUNT > 0
+	depends on BT_GATT_AUTO_DISCOVER_CCC
 	help
 	  This hidden option enables support for Volume Offset Control Service.

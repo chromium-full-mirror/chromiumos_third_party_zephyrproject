@@ -83,8 +83,13 @@
 /** @defgroup RCC_Private_Macros RCC Private Macros
   * @{
   */
+#if defined(STM32U366xx) || defined(STM32U356xx)
+#define __MCO_PORTB_CLK_ENABLE()        __HAL_RCC_GPIOB_CLK_ENABLE()
+#define MCO_GPIO_PORTB                  GPIOB
+#endif /* defined(STM32U366xx) || defined(STM32U356xx) */
 #define __MCO_CLK_ENABLE()              __HAL_RCC_GPIOA_CLK_ENABLE()
 #define MCO_GPIO_PORT                   GPIOA
+
 /**
   * @}
   */
@@ -708,7 +713,8 @@ HAL_StatusTypeDef HAL_RCC_OscConfig(const RCC_OscInitTypeDef *RCC_OscInitStruct)
         if (sysclksrc == RCC_SYSCLKSOURCE_STATUS_MSIS)
         {
           /* Update the SystemCoreClock global variable */
-          SystemCoreClock = HAL_RCC_GetSysClockFreq() >> AHBPrescTable[(RCC->CFGR2 & RCC_CFGR2_HPRE) >> RCC_CFGR2_HPRE_Pos];
+          SystemCoreClock = HAL_RCC_GetSysClockFreq() >>
+                            AHBPrescTable[(RCC->CFGR2 & RCC_CFGR2_HPRE) >> RCC_CFGR2_HPRE_Pos];
 
           /* Configure the source of time base considering new system clocks settings*/
           if (HAL_InitTick(uwTickPrio) != HAL_OK)
@@ -773,7 +779,8 @@ HAL_StatusTypeDef HAL_RCC_OscConfig(const RCC_OscInitTypeDef *RCC_OscInitStruct)
       {
         /* Adjusts the MSIK source and divider, and force MSI selection to ICSCR1 */
         tmpreg1 = RCC->ICSCR1 & ~(RCC_ICSCR1_MSIKSEL | RCC_ICSCR1_MSIKDIV);
-        tmpreg1 |= (RCC_ICSCR1_MSIRGSEL | ((RCC_OscInitStruct->MSIKSource | RCC_OscInitStruct->MSIKDiv) >> (RCC_ICSCR1_MSISSEL_Pos - RCC_ICSCR1_MSIKSEL_Pos)));
+        tmpreg1 |= (RCC_ICSCR1_MSIRGSEL | ((RCC_OscInitStruct->MSIKSource | RCC_OscInitStruct->MSIKDiv) >>
+                                           (RCC_ICSCR1_MSISSEL_Pos - RCC_ICSCR1_MSIKSEL_Pos)));
         RCC->ICSCR1 = tmpreg1;
 
         /* Enable the MSIK */
@@ -1011,6 +1018,8 @@ HAL_StatusTypeDef  HAL_RCC_ClockConfig(const RCC_ClkInitTypeDef *RCC_ClkInitStru
   * @param  RCC_MCOx  specifies the instance of clock output and its associated pin.
   *            @arg @ref RCC_MCO1_PA8  Clock source to output on MCO1 pin(PA8)
   *            @arg @ref RCC_MCO1_PA9  Clock source to output on MCO1 pin(PA9)
+  *            @arg @ref RCC_MCO1_PB8  Clock source to output on MCO1 pin(PB8) **Only
+  *                      for STM32U356xx and STM32U366xx**
   *            @arg @ref RCC_MCO2_PA8  Clock source to output on MCO2 pin(PA8)
   *            @arg @ref RCC_MCO2_PA10  Clock source to output on MCO2 pin(PA10)
   * @param  RCC_MCOSource  specifies the clock source to output.
@@ -1057,12 +1066,25 @@ void HAL_RCC_MCOConfig(uint32_t RCC_MCOx, uint32_t RCC_MCOSource, uint32_t RCC_M
 {
   GPIO_InitTypeDef GPIO_InitStruct;
   uint32_t clearmask;
+  GPIO_TypeDef *gpio_port = MCO_GPIO_PORT;
 
   /* Check the parameters */
   assert_param(IS_RCC_MCO(RCC_MCOx));
 
-  /* MCO Clock Enable. On U3, MCO1 and MCO2 are always on GPIOA */
+  /* MCO Clock Enable and select correct GPIO port */
+#if defined(STM32U366xx) || defined(STM32U356xx)
+  if (((RCC_MCOx & RCC_MCO_GPIOPORT_MASK) >> RCC_MCO_GPIOPORT_POS) == RCC_MCO_GPIOPORTB)
+  {
+    __MCO_PORTB_CLK_ENABLE();
+    gpio_port = MCO_GPIO_PORTB;
+  }
+  else
+  {
+    __MCO_CLK_ENABLE();
+  }
+#else
   __MCO_CLK_ENABLE();
+#endif /* defined(STM32U366xx) || defined(STM32U356xx) */
 
   /* Configure the MCO1 pin in alternate function mode */
   GPIO_InitStruct.Pin = (RCC_MCOx & RCC_MCO_GPIOPIN_MASK);
@@ -1070,7 +1092,7 @@ void HAL_RCC_MCOConfig(uint32_t RCC_MCOx, uint32_t RCC_MCOSource, uint32_t RCC_M
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Alternate = ((RCC_MCOx & RCC_MCO_GPIOAF_MASK) >> RCC_MCO_GPIOAF_POS);
-  HAL_GPIO_Init(MCO_GPIO_PORT, &GPIO_InitStruct);
+  HAL_GPIO_Init(gpio_port, &GPIO_InitStruct);
 
   if ((RCC_MCOx & RCC_MCO_INDEX_MASK) != 0x00u)
   {
@@ -1373,8 +1395,10 @@ void HAL_RCC_GetOscConfig(RCC_OscInitTypeDef *RCC_OscInitStruct)
     RCC_OscInitStruct->MSISDiv = (regvalue & RCC_ICSCR1_MSISDIV);
 
     /* Check which MSIRCx is selected as MSIK source and get prescaler */
-    RCC_OscInitStruct->MSIKSource = ((regvalue & RCC_ICSCR1_MSIKSEL) << (RCC_ICSCR1_MSISSEL_Pos - RCC_ICSCR1_MSIKSEL_Pos));
-    RCC_OscInitStruct->MSIKDiv = ((regvalue & RCC_ICSCR1_MSIKDIV) << (RCC_ICSCR1_MSISDIV_Pos - RCC_ICSCR1_MSIKDIV_Pos));
+    RCC_OscInitStruct->MSIKSource = ((regvalue & RCC_ICSCR1_MSIKSEL) <<
+                                     (RCC_ICSCR1_MSISSEL_Pos - RCC_ICSCR1_MSIKSEL_Pos));
+    RCC_OscInitStruct->MSIKDiv = ((regvalue & RCC_ICSCR1_MSIKDIV) <<
+                                  (RCC_ICSCR1_MSISDIV_Pos - RCC_ICSCR1_MSIKDIV_Pos));
   }
   else
   {
@@ -1529,7 +1553,7 @@ void HAL_RCC_ConfigAttributes(uint32_t Item, uint32_t Attributes)
 
 #if !defined(CPU_IN_SECURE_STATE)
   /* Prevent unused argument(s) compilation warning */
-  UNUSED( Item);
+  UNUSED(Item);
 #endif /* CPU_IN_SECURE_STATE */
 
   switch (Attributes)
@@ -1633,4 +1657,3 @@ HAL_StatusTypeDef HAL_RCC_GetConfigAttributes(uint32_t Item, uint32_t *pAttribut
 /**
   * @}
   */
-

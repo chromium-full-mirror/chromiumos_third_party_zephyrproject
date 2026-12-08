@@ -1,4 +1,8 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * SPDX-FileCopyrightText: Copyright 2025 Ambiq Micro Inc.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 
 /dts-v1/;
 #include <ambiq/ambiq_apollo2.dtsi>
@@ -6,8 +10,8 @@
 #include "apollo2_evb-pinctrl.dtsi"
 
 / {
-	model = "Ambiq Apollo2 evaluation board";
 	compatible = "ambiq,apollo2_evb";
+	model = "Ambiq Apollo2 evaluation board";
 
 	chosen {
 		zephyr,sram = &sram0;
@@ -20,32 +24,33 @@
 };
 
 &flash0 {
-	erase-block-size = <8192>;
-	write-block-size = <4>;
-
 	partitions {
-		compatible = "fixed-partitions";
+		ranges;
 		#address-cells = <1>;
 		#size-cells = <1>;
 
 		boot_partition: partition@c000 {
-			label = "mcuboot";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x0000c000 0xc000>;
+			label = "mcuboot";
 		};
 
 		slot0_partition: partition@18000 {
-			label = "image-0";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x00018000 0x72000>;
+			label = "image-0";
 		};
 
 		slot1_partition: partition@8a000 {
-			label = "image-1";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x0008a000 0x72000>;
+			label = "image-1";
 		};
 
 		storage_partition: partition@fc000 {
-			label = "storage";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x000fc000 0x4000>;
+			label = "storage";
 		};
 	};
 };

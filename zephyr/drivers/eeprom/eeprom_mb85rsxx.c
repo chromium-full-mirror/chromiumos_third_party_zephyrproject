@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2024 Antmicro <www.antmicro.com>
+ * Copyright (c) 2026 RAKwireless Technology Limited
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -42,13 +43,24 @@ LOG_MODULE_REGISTER(mb85rsxx, CONFIG_EEPROM_LOG_LEVEL);
 #define EEPROM_MB85RSXX_CON_CODE	0x7FU
 
 /*
- * MB85RSXX product ID (2 bytes); first byte provides memory size, so let's use a mask later when
- * checking it
+ * Product ID, 1st and 2nd byte. Bits 7:5 of the 1st byte are "proprietary use",
+ * bits 4:0 the density code; a zero bit in id1_mask ignores that bit of the 1st byte.
  */
-#define EEPROM_MB85RSXX_PROD_ID1_MB85RS2MT	0x20U
-#define EEPROM_MB85RSXX_PROD_ID1_MB85RS2MTA	0x48U
-#define EEPROM_MB85RSXX_PROD_ID2	        0x03U
-#define EEPROM_MB85RSXX_PROD_MASK	        GENMASK(7, 5)
+struct eeprom_mb85rsxx_prod_id {
+	uint8_t id1;
+	uint8_t id1_mask;
+	uint8_t id2;
+};
+
+static const struct eeprom_mb85rsxx_prod_id eeprom_mb85rsxx_prod_ids[] = {
+	{0x03U, 0xFFU, 0x02U},         /* MB85RS64V */
+	{0x20U, GENMASK(7, 5), 0x03U}, /* MB85RSxxT, any density */
+	{0x48U, 0xFFU, 0x03U},         /* MB85RS2MTA */
+	{0x49U, 0xFFU, 0x03U},         /* MB85RS4MT */
+};
+
+/* Up to 512 Kbit the address is 2 bytes, above that 3 */
+#define EEPROM_MB85RSXX_CMD_LEN(config)		((config)->size > 0x10000 ? 4U : 3U)
 
 struct eeprom_mb85rsxx_config {
 	struct spi_dt_spec spi;
@@ -64,6 +76,7 @@ static int eeprom_mb85rsxx_read(const struct device *dev, off_t offset, void *bu
 {
 	const struct eeprom_mb85rsxx_config *config = dev->config;
 	struct eeprom_mb85rsxx_data *data = dev->data;
+	const size_t cmd_len = EEPROM_MB85RSXX_CMD_LEN(config);
 	uint8_t cmd[4] = {EEPROM_MB85RSXX_READ, 0, 0, 0};
 	uint8_t *paddr = &cmd[1];
 	int err;
@@ -78,13 +91,15 @@ static int eeprom_mb85rsxx_read(const struct device *dev, off_t offset, void *bu
 	}
 
 	/* Populate address in command */
-	*paddr++ = (offset >> 16);
+	if (cmd_len == 4U) {
+		*paddr++ = (offset >> 16);
+	}
 	*paddr++ = (offset >> 8);
 	*paddr++ = offset;
 
 	const struct spi_buf tx_buf = {
 		.buf = cmd,
-		.len = sizeof(cmd),
+		.len = cmd_len,
 	};
 	const struct spi_buf_set tx = {
 		.buffers = &tx_buf,
@@ -93,7 +108,7 @@ static int eeprom_mb85rsxx_read(const struct device *dev, off_t offset, void *bu
 	const struct spi_buf rx_bufs[2] = {
 		{
 			.buf = NULL,
-			.len = sizeof(cmd),
+			.len = cmd_len,
 		},
 		{
 			.buf = buf,
@@ -155,6 +170,7 @@ static int eeprom_mb85rsxx_write(const struct device *dev, off_t offset, const v
 {
 	const struct eeprom_mb85rsxx_config *config = dev->config;
 	struct eeprom_mb85rsxx_data *data = dev->data;
+	const size_t cmd_len = EEPROM_MB85RSXX_CMD_LEN(config);
 	uint8_t cmd[4] = {EEPROM_MB85RSXX_WRITE, 0, 0, 0};
 	uint8_t *paddr = &cmd[1];
 	int err;
@@ -170,14 +186,16 @@ static int eeprom_mb85rsxx_write(const struct device *dev, off_t offset, const v
 	}
 
 	/* Populate address in command */
-	*paddr++ = (offset >> 16) & 0xFF;
+	if (cmd_len == 4U) {
+		*paddr++ = (offset >> 16) & 0xFF;
+	}
 	*paddr++ = (offset >> 8) & 0xFF;
 	*paddr++ = offset & 0xFF;
 
 	const struct spi_buf tx_bufs[2] = {
 		{
 			.buf = cmd,
-			.len = sizeof(cmd),
+			.len = cmd_len,
 		},
 		{
 			.buf = (void *)buf,
@@ -222,6 +240,24 @@ static size_t eeprom_mb85rsxx_size(const struct device *dev)
 	return config->size;
 }
 
+static bool eeprom_mb85rsxx_id_supported(const uint8_t id[4])
+{
+	if ((id[0] != EEPROM_MB85RSXX_MAN_ID) || (id[1] != EEPROM_MB85RSXX_CON_CODE)) {
+		return false;
+	}
+
+	ARRAY_FOR_EACH_PTR(eeprom_mb85rsxx_prod_ids, pid) {
+		const bool id1_match = (id[2] & pid->id1_mask) == pid->id1;
+		const bool id2_match = id[3] == pid->id2;
+
+		if (id1_match && id2_match) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
 static int eeprom_mb85rsxx_rdid(const struct device *dev)
 {
 	const struct eeprom_mb85rsxx_config *config = dev->config;
@@ -261,11 +297,7 @@ static int eeprom_mb85rsxx_rdid(const struct device *dev)
 		return err;
 	}
 
-	/* Validate Manufacturer ID and Product ID */
-	if (id[0] != EEPROM_MB85RSXX_MAN_ID || id[1] != EEPROM_MB85RSXX_CON_CODE ||
-		(((id[2] & EEPROM_MB85RSXX_PROD_MASK) != EEPROM_MB85RSXX_PROD_ID1_MB85RS2MT) &&
-		 (id[2] != EEPROM_MB85RSXX_PROD_ID1_MB85RS2MTA)) ||
-		id[3] != EEPROM_MB85RSXX_PROD_ID2) {
+	if (!eeprom_mb85rsxx_id_supported(id)) {
 		LOG_ERR("invalid device ID: %02X %02X %02X %02X", id[0], id[1], id[2], id[3]);
 		return -EIO;
 	}
@@ -307,7 +339,7 @@ static DEVICE_API(eeprom, mb85rsxx_driver_api) = {
                                                                                                    \
 	static const struct eeprom_mb85rsxx_config eeprom_mb85rsxx_config_##inst = {             \
 		.spi = SPI_DT_SPEC_INST_GET(                                                       \
-			inst, SPI_OP_MODE_MASTER | SPI_TRANSFER_MSB | SPI_WORD_SET(8)),            \
+			inst, SPI_OP_MODE_CONTROLLER | SPI_TRANSFER_MSB | SPI_WORD_SET(8)),        \
 		.size = DT_INST_PROP(inst, size),                                                  \
 		.readonly = DT_INST_PROP(inst, read_only),                                         \
 	};                                                                                         \

@@ -156,17 +156,27 @@ int32_t bmi08x_gyr_reg_val_to_range(uint8_t reg_val)
 
 static int bmi08x_gyr_odr_set(const struct device *dev, uint16_t freq_int, uint16_t freq_milli)
 {
-	int odr = bmi08x_freq_to_odr_val(freq_int, freq_milli);
+	static const struct {
+		uint16_t freq;
+		uint8_t reg_val;
+	} bmi08x_gyr_odr_map[] = {
+		{100, BMI08X_GYRO_BW_12_ODR_100_HZ},	{200, BMI08X_GYRO_BW_23_ODR_200_HZ},
+		{400, BMI08X_GYRO_BW_47_ODR_400_HZ},	{1000, BMI08X_GYRO_BW_116_ODR_1000_HZ},
+		{2000, BMI08X_GYRO_BW_532_ODR_2000_HZ},
+	};
 
-	if (odr < 0) {
-		return odr;
-	}
-
-	if (odr < BMI08X_GYRO_BW_532_ODR_2000_HZ || odr > BMI08X_GYRO_BW_32_ODR_100_HZ) {
+	if (freq_milli != 0U) {
 		return -ENOTSUP;
 	}
 
-	return bmi08x_gyro_byte_write(dev, BMI08X_REG_GYRO_BANDWIDTH, (uint8_t)odr);
+	for (size_t i = 0; i < ARRAY_SIZE(bmi08x_gyr_odr_map); i++) {
+		if (freq_int == bmi08x_gyr_odr_map[i].freq) {
+			return bmi08x_gyro_byte_write(dev, BMI08X_REG_GYRO_BANDWIDTH,
+						      bmi08x_gyr_odr_map[i].reg_val);
+		}
+	}
+
+	return -ENOTSUP;
 }
 
 static int bmi08x_gyr_range_set(const struct device *dev, uint16_t range)
@@ -185,7 +195,7 @@ static int bmi08x_gyr_range_set(const struct device *dev, uint16_t range)
 		return ret;
 	}
 
-	bmi08x->scale = BMI08X_GYR_SCALE(range);
+	bmi08x->scale = BMI08X_GYR_SCALE(bmi08x_gyr_reg_val_to_range((uint8_t)reg_val));
 	bmi08x->range = reg_val;
 
 	return ret;
@@ -360,7 +370,7 @@ int bmi08x_gyro_init(const struct device *dev)
 
 	ret = bmi08x_bus_check(dev);
 	if (ret < 0) {
-		LOG_ERR("Bus not ready for '%s'", dev->name);
+		LOG_ERR_DEVICE_NOT_READY(dev);
 		return ret;
 	}
 
@@ -442,7 +452,7 @@ int bmi08x_gyro_init(const struct device *dev)
 
 #define BMI08X_CONFIG_SPI(inst)                                                                    \
 	.bus.spi = SPI_DT_SPEC_INST_GET(                                                           \
-		inst, SPI_OP_MODE_MASTER | SPI_TRANSFER_MSB | SPI_WORD_SET(8)),
+		inst, SPI_OP_MODE_CONTROLLER | SPI_TRANSFER_MSB | SPI_WORD_SET(8)),
 
 #define BMI08X_CONFIG_I2C(inst) .bus.i2c = I2C_DT_SPEC_INST_GET(inst),
 
@@ -466,10 +476,9 @@ BUILD_ASSERT(CONFIG_BMI08X_GYRO_TRIGGER_NONE,
 #define BMI08X_CREATE_INST(inst)                                                                   \
                                                                                                    \
 	IF_ENABLED(CONFIG_BMI08X_GYRO_STREAM,							   \
-		   (BUILD_ASSERT(DT_INST_PROP_OR(inst, fifo_watermark, 0) > 0 &&		   \
-				 DT_INST_PROP_OR(inst, fifo_watermark, 0) < 100,		   \
-				 "FIFO Watermark must be defined for streaming mode, and be "	   \
-				 "within 1 and 99. Please define fifo-watermark accordingly or "   \
+		   (BUILD_ASSERT(DT_INST_NODE_HAS_PROP(inst, fifo_watermark),			   \
+				 "FIFO Watermark must be defined for streaming mode. "		   \
+				 "Please define fifo-watermark accordingly or "			   \
 				 "disable CONFIG_BMI08X_GYRO_STREAM")));			   \
 												   \
 	RTIO_DEFINE(bmi08x_gyro_rtio_ctx_##inst, 16, 16);                                          \
@@ -480,7 +489,8 @@ BUILD_ASSERT(CONFIG_BMI08X_GYRO_TRIGGER_NONE,
 	(COND_CODE_1(DT_INST_ON_BUS(inst, spi),							   \
 		    (SPI_DT_IODEV_DEFINE(bmi08x_gyro_rtio_bus_##inst,				   \
 					 DT_DRV_INST(inst),					   \
-					 SPI_OP_MODE_MASTER | SPI_WORD_SET(8) | SPI_TRANSFER_MSB)),\
+					 SPI_OP_MODE_CONTROLLER | SPI_WORD_SET(8) |		   \
+					 SPI_TRANSFER_MSB)),					   \
 		    ())));									   \
                                                                                                    \
 	static struct bmi08x_gyro_data bmi08x_drv_##inst = {					   \

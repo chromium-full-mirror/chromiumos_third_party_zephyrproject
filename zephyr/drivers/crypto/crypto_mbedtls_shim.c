@@ -14,21 +14,20 @@
 #include <zephyr/init.h>
 #include <errno.h>
 #include <zephyr/crypto/crypto.h>
-
-#if !defined(CONFIG_MBEDTLS_CFG_FILE)
-#include "mbedtls/config.h"
-#else
-#include CONFIG_MBEDTLS_CFG_FILE
-#endif /* CONFIG_MBEDTLS_CFG_FILE */
+#include <zephyr/sys/check.h>
 
 #include <psa/crypto.h>
 
 #define MBEDTLS_SUPPORT (CAP_RAW_KEY | CAP_SEPARATE_IO_BUFS | CAP_SYNC_OPS | \
 		      CAP_NO_IV_PREFIX)
 
+#define CRYPTO_CIPHER_AES_128_KEY_LEN 16U
+#define CRYPTO_CIPHER_AES_192_KEY_LEN 24U
+#define CRYPTO_CIPHER_AES_256_KEY_LEN 32U
+
 #define LOG_LEVEL CONFIG_CRYPTO_LOG_LEVEL
 #include <zephyr/logging/log.h>
-LOG_MODULE_REGISTER(mbedtls);
+LOG_MODULE_REGISTER(mbedtls_shim);
 
 struct mbedtls_shim_session {
 	union {
@@ -42,15 +41,9 @@ struct mbedtls_shim_session {
 
 #define CRYPTO_MAX_SESSION CONFIG_CRYPTO_MBEDTLS_SHIM_MAX_SESSION
 
-struct mbedtls_shim_session mbedtls_sessions[CRYPTO_MAX_SESSION];
+static struct mbedtls_shim_session mbedtls_sessions[CRYPTO_MAX_SESSION];
 
 static K_MUTEX_DEFINE(mbedtls_sessions_lock);
-
-#if defined(MBEDTLS_MEMORY_BUFFER_ALLOC_C)
-#include "mbedtls/memory_buffer_alloc.h"
-#else
-#error "You need to define MBEDTLS_MEMORY_BUFFER_ALLOC_C"
-#endif /* MBEDTLS_MEMORY_BUFFER_ALLOC_C */
 
 static struct mbedtls_shim_session *mbedtls_get_unused_session(void)
 {
@@ -106,19 +99,19 @@ static int mbedtls_ecb(struct cipher_ctx *ctx, struct cipher_pkt *pkt)
 					    &out_len);
 	}
 
-	pkt->out_len = out_len;
-
 	if (status != PSA_SUCCESS) {
 		LOG_ERR("psa_cipher_[en|de]crypt() failed (%d)", status);
 		return -EINVAL;
 	}
+
+	pkt->out_len = out_len;
 
 	return 0;
 }
 #endif /* CONFIG_PSA_WANT_ALG_ECB_NO_PADDING */
 
 #if CONFIG_PSA_WANT_ALG_CBC_NO_PADDING
-int mbedtls_cbc(struct cipher_ctx *ctx, struct cipher_pkt *pkt, uint8_t *iv)
+static int mbedtls_cbc(struct cipher_ctx *ctx, struct cipher_pkt *pkt, uint8_t *iv)
 {
 	struct mbedtls_shim_session *session = ctx->drv_sessn_state;
 	psa_cipher_operation_t psa_op = PSA_CIPHER_OPERATION_INIT;
@@ -158,14 +151,14 @@ int mbedtls_cbc(struct cipher_ctx *ctx, struct cipher_pkt *pkt, uint8_t *iv)
 	status = psa_cipher_set_iv(&psa_op, iv, 16);
 	if (status != PSA_SUCCESS) {
 		LOG_ERR("psa_cipher_set_iv() failed (%d)", status);
-		return -EINVAL;
+		goto error;
 	}
 
 	status = psa_cipher_update(&psa_op, in_buf_ptr, in_buf_size,
 				   out_buf_ptr, out_buf_size, &out_len);
 	if (status != PSA_SUCCESS) {
 		LOG_ERR("psa_cipher_update() failed (%d)", status);
-		return -EINVAL;
+		goto error;
 	}
 	out_buf_ptr += out_len;
 	out_buf_size -= out_len;
@@ -174,12 +167,20 @@ int mbedtls_cbc(struct cipher_ctx *ctx, struct cipher_pkt *pkt, uint8_t *iv)
 	status = psa_cipher_finish(&psa_op, out_buf_ptr, out_buf_size, &out_len);
 	if (status != PSA_SUCCESS) {
 		LOG_ERR("psa_cipher_finish() failed (%d)", status);
-		return -EINVAL;
+		goto error;
 	}
 
 	pkt->out_len += out_len;
 
 	return 0;
+
+error:
+	status = psa_cipher_abort(&psa_op);
+	CHECKIF(status != PSA_SUCCESS) {
+		LOG_ERR("psa_cipher_abort() failed (%d)", status);
+	}
+
+	return -EINVAL;
 }
 #endif /* CONFIG_PSA_WANT_ALG_CBC_NO_PADDING */
 
@@ -214,22 +215,22 @@ static int mbedtls_aead(struct cipher_ctx *ctx, struct cipher_aead_pkt *apkt, ui
 		return -EIO;
 	}
 
-	status = psa_aead_set_nonce(&psa_op, nonce, nonce_len);
-	if (status != PSA_SUCCESS) {
-		LOG_ERR("psa_aead_set_nonce() failed (%d)", status);
-		return -EIO;
-	}
-
 	status = psa_aead_set_lengths(&psa_op, apkt->ad_len, apkt->pkt->in_len);
 	if (status != PSA_SUCCESS) {
 		LOG_ERR("psa_aead_set_lengths() failed (%d)", status);
-		return -EIO;
+		goto error;
+	}
+
+	status = psa_aead_set_nonce(&psa_op, nonce, nonce_len);
+	if (status != PSA_SUCCESS) {
+		LOG_ERR("psa_aead_set_nonce() failed (%d)", status);
+		goto error;
 	}
 
 	status = psa_aead_update_ad(&psa_op, apkt->ad, apkt->ad_len);
 	if (status != PSA_SUCCESS) {
 		LOG_ERR("psa_aead_update_ad() failed (%d)", status);
-		return -EIO;
+		goto error;
 	}
 
 	apkt->pkt->out_len = 0;
@@ -238,7 +239,7 @@ static int mbedtls_aead(struct cipher_ctx *ctx, struct cipher_aead_pkt *apkt, ui
 				 out_buf_ptr, out_buf_size, &out_len);
 	if (status != PSA_SUCCESS) {
 		LOG_ERR("psa_aead_update() failed (%d)", status);
-		return -EIO;
+		goto error;
 	}
 
 	out_buf_ptr += out_len;
@@ -256,10 +257,18 @@ static int mbedtls_aead(struct cipher_ctx *ctx, struct cipher_aead_pkt *apkt, ui
 	}
 	if (status != PSA_SUCCESS) {
 		LOG_ERR("psa_aead_[finish|verify]() failed (%d)", status);
-		return -EIO;
+		goto error;
 	}
 
 	return 0;
+
+error:
+	status = psa_aead_abort(&psa_op);
+	CHECKIF(status != PSA_SUCCESS) {
+		LOG_ERR("psa_aead_abort() failed (%d)", status);
+	}
+
+	return -EIO;
 }
 #endif /* CONFIG_PSA_WANT_ALG_CCM || CONFIG_PSA_WANT_ALG_GCM */
 #endif /* CONFIG_PSA_WANT_KEY_TYPE_AES */
@@ -283,7 +292,9 @@ static int mbedtls_cipher_session_setup(const struct device *dev,
 		return -EINVAL;
 	}
 
-	if (ctx->keylen != 16U) {
+	if (ctx->keylen != CRYPTO_CIPHER_AES_128_KEY_LEN &&
+	    ctx->keylen != CRYPTO_CIPHER_AES_192_KEY_LEN &&
+	    ctx->keylen != CRYPTO_CIPHER_AES_256_KEY_LEN) {
 		LOG_ERR("%u key size is not supported", ctx->keylen);
 		return -EINVAL;
 	}
@@ -443,10 +454,30 @@ static int mbedtls_hash_session_setup(const struct device *dev,
 		session->psa_alg = PSA_ALG_SHA_512;
 		break;
 #endif
+#if CONFIG_PSA_WANT_ALG_SHA3_224
+	case CRYPTO_HASH_ALGO_SHA3_224:
+		session->psa_alg = PSA_ALG_SHA3_224;
+		break;
+#endif
+#if CONFIG_PSA_WANT_ALG_SHA3_256
+	case CRYPTO_HASH_ALGO_SHA3_256:
+		session->psa_alg = PSA_ALG_SHA3_256;
+		break;
+#endif
+#if CONFIG_PSA_WANT_ALG_SHA3_384
+	case CRYPTO_HASH_ALGO_SHA3_384:
+		session->psa_alg = PSA_ALG_SHA3_384;
+		break;
+#endif
+#if CONFIG_PSA_WANT_ALG_SHA3_512
+	case CRYPTO_HASH_ALGO_SHA3_512:
+		session->psa_alg = PSA_ALG_SHA3_512;
+		break;
+#endif
 	default:
 		LOG_ERR("Unsupported algo: %d", algo);
 		mbedtls_free_session(session);
-		return -EINVAL;
+		return -ENOTSUP;
 	}
 
 	ctx->hash_hndlr = mbedtls_hash_compute;
@@ -459,15 +490,16 @@ static int mbedtls_hash_session_setup(const struct device *dev,
 static int mbedtls_hash_session_free(const struct device *dev, struct hash_ctx *ctx)
 {
 	struct mbedtls_shim_session *session = ctx->drv_sessn_state;
+	psa_status_t status;
 
-	if (psa_hash_abort(&session->hash_op) != PSA_SUCCESS) {
+	status = psa_hash_abort(&session->hash_op);
+	if (status != PSA_SUCCESS) {
 		LOG_ERR("PSA hash abort failed");
-		return -EIO;
 	}
 
 	mbedtls_free_session(session);
 
-	return 0;
+	return (status == PSA_SUCCESS) ? 0 : -EIO;
 }
 
 static int mbedtls_query_caps(const struct device *dev)

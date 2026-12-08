@@ -8,12 +8,12 @@
 /dts-v1/;
 #include <st/f4/stm32f429Xi.dtsi>
 #include <st/f4/stm32f429zitx-pinctrl.dtsi>
-#include <zephyr/dt-bindings/display/ili9xxx.h>
+#include <zephyr/dt-bindings/display/panel.h>
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 
 / {
-	model = "STMicroelectronics STM32F429I_DISC1 board";
 	compatible = "st,stm32f4discovery";
+	model = "STMicroelectronics STM32F429I_DISC1 board";
 
 	chosen {
 		zephyr,console = &usart1;
@@ -23,13 +23,6 @@
 		zephyr,dtcm = &ccm0;
 		zephyr,display = &ltdc;
 		zephyr,touch = &stmpe811;
-	};
-
-	sdram2: sdram@d0000000 {
-		compatible = "zephyr,memory-region", "mmio-sram";
-		device_type = "memory";
-		reg = <0xd0000000 DT_SIZE_M(8)>;
-		zephyr,memory-region = "SDRAM2";
 	};
 
 	leds {
@@ -51,7 +44,7 @@
 
 		user_button: button {
 			label = "User";
-			gpios = <&gpioa 0 GPIO_ACTIVE_LOW>;
+			gpios = <&gpioa 0 GPIO_ACTIVE_HIGH>;
 			zephyr,code = <INPUT_KEY_0>;
 		};
 	};
@@ -71,12 +64,13 @@
 
 		ili9341: ili9341@0 {
 			compatible = "ilitek,ili9341";
-			mipi-max-frequency = <5625000>;
 			reg = <0>;
+			mipi-max-frequency = <5625000>;
 			width = <240>;
 			height = <320>;
 			rotation = <180>;
-			pixel-format = <ILI9XXX_PIXEL_FORMAT_RGB565>;
+			h-mirror;
+			pixel-format = <PANEL_PIXEL_FORMAT_RGB_565>;
 			pwctrla = [39 2c 00 34 02];
 			pwctrlb = [00 c1 30];
 			timctrla = [85 00 78];
@@ -93,9 +87,16 @@
 			frmctr1 = [00 1b];
 			pwctrl1 = [10];
 			pwctrl2 = [10];
-			pgamctrl = [0F 29 24 0c 0e 09 4e 78 3c 09 13 05 17 11 00];
+			pgamctrl = [0f 29 24 0c 0e 09 4e 78 3c 09 13 05 17 11 00];
 			ngamctrl = [00 16 1b 04 11 07 31 33 42 05 0c 0a 28 2f 0f];
 		};
+	};
+
+	sdram2: sdram@d0000000 {
+		compatible = "zephyr,memory-region", "mmio-sram";
+		reg = <0xd0000000 DT_SIZE_M(8)>;
+		device_type = "memory";
+		zephyr,memory-region = "SDRAM2";
 	};
 };
 
@@ -121,7 +122,7 @@
 	div-m = <8>;
 	mul-n = <192>;
 	div-r = <4>;
-	div-divr = <8>;
+	post-div-r = <8>;
 	clocks = <&clk_hse>;
 	status = "okay";
 };
@@ -132,6 +133,14 @@
 	ahb-prescaler = <1>;
 	apb1-prescaler = <4>;
 	apb2-prescaler = <2>;
+};
+
+&stop {
+	/*
+	 * Leaving Stop restarts the HSE crystal and waits for the PLL and PLLSAI
+	 * locks: up to about 670 us on this board.
+	 */
+	exit-latency-us = <800>;
 };
 
 &usart1 {
@@ -150,26 +159,33 @@
 &i2c1 {
 	pinctrl-0 = <&i2c1_scl_pb8 &i2c1_sda_pb9>;
 	pinctrl-names = "default";
-	status = "okay";
+	scl-gpios = <&gpiob 8 GPIO_ACTIVE_HIGH>;
+	sda-gpios = <&gpiob 9 GPIO_ACTIVE_HIGH>;
 	clock-frequency = <I2C_BITRATE_FAST>;
+	/* Disabled by default: PB8 and PB9 are LCD lines (LTDC B6/B7) */
+	status = "disabled";
 };
 
 &i2c2 {
 	pinctrl-0 = <&i2c2_scl_pb10 &i2c2_sda_pb11>;
 	pinctrl-names = "default";
-	status = "okay";
+	scl-gpios = <&gpiob 10 GPIO_ACTIVE_HIGH>;
+	sda-gpios = <&gpiob 11 GPIO_ACTIVE_HIGH>;
 	clock-frequency = <I2C_BITRATE_FAST>;
+	/* Disabled by default: PB10 and PB11 are LCD lines (LTDC G4/G5) */
+	status = "disabled";
 };
 
 &i2c3 {
 	pinctrl-0 = <&i2c3_scl_pa8 &i2c3_sda_pc9>;
 	pinctrl-names = "default";
-	status = "okay";
+	scl-gpios = <&gpioa 8 GPIO_ACTIVE_HIGH>;
+	sda-gpios = <&gpioc 9 GPIO_ACTIVE_HIGH>;
 	clock-frequency = <I2C_BITRATE_FAST>;
+	status = "okay";
 
 	stmpe811: stmpe811@41 {
 		compatible = "st,stmpe811";
-		status = "okay";
 		reg = <0x41>;
 		int-gpios = <&gpioa 15 GPIO_ACTIVE_LOW>;
 		screen-width = <240>;
@@ -184,6 +200,7 @@
 		tracking-index = <127>;
 		inverted-x;
 		inverted-y;
+		status = "okay";
 	};
 };
 
@@ -191,12 +208,11 @@
 	pinctrl-0 = <&spi5_nss_pf6 &spi5_sck_pf7
 		     &spi5_miso_pf8 &spi5_mosi_pf9>;
 	pinctrl-names = "default";
-	status = "okay";
 	cs-gpios = <&gpioc 2 GPIO_ACTIVE_LOW>;
+	status = "okay";
 };
 
 &fmc {
-	status = "okay";
 	pinctrl-0 = <&fmc_nbl0_pe0 &fmc_nbl1_pe1
 		     &fmc_sdclk_pg8 &fmc_sdnwe_pc0 &fmc_sdcke1_pb5
 		     &fmc_sdne1_pb6 &fmc_sdnras_pf11 &fmc_sdncas_pg15
@@ -209,14 +225,16 @@
 		     &fmc_d8_pe11 &fmc_d9_pe12 &fmc_d10_pe13 &fmc_d11_pe14
 		     &fmc_d12_pe15 &fmc_d13_pd8 &fmc_d14_pd9 &fmc_d15_pd10>;
 	pinctrl-names = "default";
+	status = "okay";
 
 	sdram {
-		status = "okay";
 
 		power-up-delay = <100>;
 		num-auto-refresh = <1>;
 		mode-register = <0>;
-		refresh-rate = <1386>;
+		/* 64 ms / 4096 rows x 56 MHz SDCLK (HCLK / 3) - 20 */
+		refresh-rate = <855>;
+		status = "okay";
 
 		bank@1 {
 			reg = <1>;
@@ -244,11 +262,15 @@
 	pinctrl-names = "default";
 	ext-sdram = <&sdram2>;
 	display-controller = <&ili9341>;
-	status = "okay";
 
 	width = <240>;
 	height = <320>;
 	pixel-format = <PANEL_PIXEL_FORMAT_RGB_888>;
+
+	def-back-color-red = <0xff>;
+	def-back-color-green = <0xff>;
+	def-back-color-blue = <0xff>;
+	status = "okay";
 
 	display-timings {
 		compatible = "zephyr,panel-timing";
@@ -263,14 +285,14 @@
 		hfront-porch = <10>;
 		vfront-porch = <4>;
 	};
-
-	def-back-color-red = <0xff>;
-	def-back-color-green = <0xff>;
-	def-back-color-blue = <0xff>;
 };
 
 zephyr_udc0: &usbotg_hs {
 	pinctrl-0 = <&usb_otg_hs_dm_pb14 &usb_otg_hs_dp_pb15 &usb_otg_hs_id_pb12>;
 	pinctrl-names = "default";
+	status = "okay";
+};
+
+&dma2d {
 	status = "okay";
 };

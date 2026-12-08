@@ -2,7 +2,7 @@
 
 /*
  * Copyright (c) 2015-2016 Intel Corporation
- * Copyright 2024 NXP
+ * Copyright 2024-2026 NXP
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -11,19 +11,18 @@
 #include <errno.h>
 
 #include <zephyr/sys/atomic.h>
-#include <zephyr/sys/check.h>
 #include <zephyr/sys/byteorder.h>
 
 #include <zephyr/bluetooth/hci.h>
 #include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/conn.h>
 
-#include "common/bt_str.h"
+#include <common/bt_str.h>
 
-#include "host/addr_internal.h"
-#include "host/hci_core.h"
+#include <host/addr_internal.h>
+#include <host/hci_core.h>
 #include "br.h"
-#include "host/conn_internal.h"
+#include <host/conn_internal.h>
 #include "sco_internal.h"
 
 #define LOG_LEVEL CONFIG_BT_CONN_LOG_LEVEL
@@ -39,7 +38,7 @@ static sys_slist_t sco_hci_cbs = SYS_SLIST_STATIC_INIT(&sco_hci_cbs);
 
 int bt_sco_server_register(struct bt_sco_server *server)
 {
-	CHECKIF(!server) {
+	if (!server) {
 		LOG_DBG("Invalid parameter: server %p", server);
 		return -EINVAL;
 	}
@@ -65,7 +64,7 @@ int bt_sco_server_register(struct bt_sco_server *server)
 
 int bt_sco_server_unregister(struct bt_sco_server *server)
 {
-	CHECKIF(!server) {
+	if (!server) {
 		LOG_DBG("Invalid parameter: server %p", server);
 		return -EINVAL;
 	}
@@ -294,7 +293,7 @@ static int sco_accept(struct bt_conn *acl, struct bt_conn *sco)
 	struct bt_sco_chan *chan;
 	int err;
 
-	CHECKIF(!sco || sco->type != BT_CONN_TYPE_SCO) {
+	if (!sco || sco->type != BT_CONN_TYPE_SCO) {
 		LOG_ERR("Invalid parameters: sco %p sco->type %u", sco, sco ? sco->type : 0);
 		return -EINVAL;
 	}
@@ -324,7 +323,7 @@ static int sco_accept(struct bt_conn *acl, struct bt_conn *sco)
 
 static int accept_sco_conn(const bt_addr_t *bdaddr, struct bt_conn *sco_conn)
 {
-	struct bt_hci_cp_accept_sync_conn_req *cp;
+	struct bt_hci_cp_accept_sync_conn_req cp;
 	struct net_buf *buf;
 	int err;
 
@@ -333,23 +332,25 @@ static int accept_sco_conn(const bt_addr_t *bdaddr, struct bt_conn *sco_conn)
 		return err;
 	}
 
+	bt_addr_copy(&cp.bdaddr, bdaddr);
+	cp.pkt_type = sys_cpu_to_le16(sco_conn->sco.pkt_type);
+	cp.tx_bandwidth = sys_cpu_to_le32(0x00001f40);
+	cp.rx_bandwidth = sys_cpu_to_le32(0x00001f40);
+	cp.max_latency = sys_cpu_to_le16(BT_HCI_SCO_MAX_LATENCY_DEFAULT);
+	cp.retrans_effort = BT_HCI_SCO_RETRANS_EFFORT_DEFAULT;
+	cp.content_format = sys_cpu_to_le16(sco_conn->sco.chan->voice_setting);
+
+	/* Callbacks may need command buffers for controller configuration. */
+	notify_accept_sco_req_cmd(&cp);
+
 	buf = bt_hci_cmd_alloc(K_FOREVER);
 	if (!buf) {
 		return -ENOBUFS;
 	}
 
-	cp = net_buf_add(buf, sizeof(*cp));
-	bt_addr_copy(&cp->bdaddr, bdaddr);
-	cp->pkt_type = sys_cpu_to_le16(sco_conn->sco.pkt_type);
-	cp->tx_bandwidth = sys_cpu_to_le32(0x00001f40);
-	cp->rx_bandwidth = sys_cpu_to_le32(0x00001f40);
-	cp->max_latency = sys_cpu_to_le16(BT_HCI_SCO_MAX_LATENCY_DEFAULT);
-	cp->retrans_effort = BT_HCI_SCO_RETRANS_EFFORT_DEFAULT;
-	cp->content_format = sys_cpu_to_le16(sco_conn->sco.chan->voice_setting);
+	net_buf_add_mem(buf, &cp, sizeof(cp));
 
-	notify_accept_sco_req_cmd(cp);
-
-	err = bt_hci_cmd_send_sync(BT_HCI_OP_ACCEPT_SYNC_CONN_REQ, buf, NULL);
+	err = bt_hci_cmd_send_sync(BT_HCI_OP_ACCEPT_SYNC_CONN_REQ, net_buf_take_plain(&buf), NULL);
 	if (err) {
 		return err;
 	}
@@ -375,7 +376,7 @@ uint8_t bt_esco_conn_req(struct bt_hci_evt_conn_request *evt)
 	sec_err = sco_server_check_security(sco_conn->sco.acl);
 	if (BT_HCI_ERR_SUCCESS != sec_err) {
 		LOG_DBG("Insufficient security %u", sec_err);
-		bt_sco_cleanup(sco_conn);
+		bt_sco_cleanup(bt_conn_take(&sco_conn));
 		return sec_err;
 	}
 
@@ -383,8 +384,22 @@ uint8_t bt_esco_conn_req(struct bt_hci_evt_conn_request *evt)
 	sco_conn->sco.link_type = evt->link_type;
 
 	if (accept_sco_conn(&evt->bdaddr, sco_conn)) {
+		struct bt_sco_chan *chan = sco_conn->sco.chan;
+
 		LOG_ERR("Error accepting connection from %s", bt_addr_str(&evt->bdaddr));
-		bt_sco_cleanup(sco_conn);
+
+		/* If the server accepted the connection request, a channel was
+		 * attached in sco_accept(). Detach it before releasing the
+		 * connection object so that the channel does not keep a
+		 * dangling reference to it. The disconnected callback is not
+		 * called since the connection was never established.
+		 */
+		if (chan != NULL) {
+			bt_sco_chan_set_state(chan, BT_SCO_STATE_DISCONNECTED);
+			chan->sco = NULL;
+		}
+
+		bt_sco_cleanup(bt_conn_take(&sco_conn));
 		return BT_HCI_ERR_UNSPECIFIED;
 	}
 
@@ -399,40 +414,69 @@ void bt_sco_cleanup_acl(struct bt_conn *sco)
 {
 	LOG_DBG("%p", sco);
 
-	if (sco->sco.acl) {
-		bt_conn_unref(sco->sco.acl);
-		sco->sco.acl = NULL;
-	}
+	bt_conn_drop(&sco->sco.acl);
 }
 
-static int sco_setup_sync_conn(struct bt_conn *sco_conn)
+/* The ACL connection of an SCO connection being set up, or NULL when it has gone down. As long as
+ * the object points at the connection found by the address, that is the connection it was set up
+ * on.
+ */
+static struct bt_conn *sco_acl_lookup(struct bt_conn *sco_conn, const bt_addr_t *peer)
 {
+	struct bt_conn *acl = bt_conn_lookup_addr_br(peer);
+
+	if (sco_conn->sco.acl != acl) {
+		bt_conn_drop(&acl);
+	}
+
+	return acl;
+}
+
+static int sco_setup_sync_conn(struct bt_conn *sco_conn, const bt_addr_t *peer)
+{
+	struct bt_hci_cp_setup_sync_conn cp;
 	struct net_buf *buf;
-	struct bt_hci_cp_setup_sync_conn *cp;
+	struct bt_conn *acl;
 	int err;
+
+	acl = sco_acl_lookup(sco_conn, peer);
+	if (acl == NULL) {
+		return -ENOTCONN;
+	}
+
+	LOG_DBG("handle : %x", acl->handle);
+
+	cp.handle = sys_cpu_to_le16(acl->handle);
+	cp.pkt_type = sys_cpu_to_le16(sco_conn->sco.pkt_type);
+	cp.tx_bandwidth = sys_cpu_to_le32(0x00001f40);
+	cp.rx_bandwidth = sys_cpu_to_le32(0x00001f40);
+	cp.max_latency = sys_cpu_to_le16(BT_HCI_SCO_MAX_LATENCY_DEFAULT);
+	cp.retrans_effort = BT_HCI_SCO_RETRANS_EFFORT_DEFAULT;
+	cp.content_format = sys_cpu_to_le16(sco_conn->sco.chan->voice_setting);
+
+	/* Callbacks may need command buffers for controller configuration. */
+	notify_setup_sco_cmd(acl, &cp);
+	bt_conn_drop(&acl);
 
 	buf = bt_hci_cmd_alloc(K_FOREVER);
 	if (!buf) {
 		return -ENOBUFS;
 	}
 
-	cp = net_buf_add(buf, sizeof(*cp));
+	/* The ACL connection can have gone down while the callbacks ran or while waiting for the
+	 * buffer.
+	 */
+	acl = sco_acl_lookup(sco_conn, peer);
+	if (acl == NULL) {
+		net_buf_unref(buf);
+		return -ENOTCONN;
+	}
 
-	(void)memset(cp, 0, sizeof(*cp));
+	bt_conn_drop(&acl);
 
-	LOG_DBG("handle : %x", sco_conn->sco.acl->handle);
+	net_buf_add_mem(buf, &cp, sizeof(cp));
 
-	cp->handle = sys_cpu_to_le16(sco_conn->sco.acl->handle);
-	cp->pkt_type = sys_cpu_to_le16(sco_conn->sco.pkt_type);
-	cp->tx_bandwidth = sys_cpu_to_le32(0x00001f40);
-	cp->rx_bandwidth = sys_cpu_to_le32(0x00001f40);
-	cp->max_latency = sys_cpu_to_le16(BT_HCI_SCO_MAX_LATENCY_DEFAULT);
-	cp->retrans_effort = BT_HCI_SCO_RETRANS_EFFORT_DEFAULT;
-	cp->content_format = sys_cpu_to_le16(sco_conn->sco.chan->voice_setting);
-
-	notify_setup_sco_cmd(sco_conn->sco.acl, cp);
-
-	err = bt_hci_cmd_send_sync(BT_HCI_OP_SETUP_SYNC_CONN, buf, NULL);
+	err = bt_hci_cmd_send_sync(BT_HCI_OP_SETUP_SYNC_CONN, net_buf_take_plain(&buf), NULL);
 	if (err < 0) {
 		return err;
 	}
@@ -470,14 +514,23 @@ struct bt_conn *bt_conn_create_sco(const bt_addr_t *peer, struct bt_sco_chan *ch
 	sco_conn->sco.link_type = link_type;
 
 	bt_sco_chan_add(sco_conn, chan);
-	bt_conn_set_state(chan->sco, BT_CONN_INITIATING);
+	/* In this order: the connection can go down with its ACL connection
+	 * from the moment its state is set.
+	 */
 	bt_sco_chan_set_state(chan, BT_SCO_STATE_CONNECTING);
+	bt_conn_set_state(sco_conn, BT_CONN_INITIATING);
 
-	if (sco_setup_sync_conn(sco_conn) < 0) {
-		bt_conn_set_state(chan->sco, BT_CONN_DISCONNECTED);
+	if (sco_setup_sync_conn(sco_conn, peer) < 0 && sco_conn->state != BT_CONN_DISCONNECTED) {
+		sco_conn->err = BT_HCI_ERR_UNSPECIFIED;
+		bt_conn_set_state(sco_conn, BT_CONN_DISCONNECTED);
 		bt_sco_chan_set_state(chan, BT_SCO_STATE_DISCONNECTED);
-		bt_sco_cleanup(sco_conn);
-		return NULL;
+	}
+
+	/* Also when it went down with its ACL connection meanwhile, which
+	 * clears chan->sco.
+	 */
+	if (sco_conn->state == BT_CONN_DISCONNECTED) {
+		bt_sco_cleanup(bt_conn_take(&sco_conn));
 	}
 
 	return sco_conn;
@@ -485,7 +538,7 @@ struct bt_conn *bt_conn_create_sco(const bt_addr_t *peer, struct bt_sco_chan *ch
 
 int bt_sco_conn_cb_register(struct bt_sco_conn_cb *cb)
 {
-	CHECKIF(cb == NULL) {
+	if (cb == NULL) {
 		return -EINVAL;
 	}
 
@@ -500,7 +553,7 @@ int bt_sco_conn_cb_register(struct bt_sco_conn_cb *cb)
 
 int bt_sco_conn_cb_unregister(struct bt_sco_conn_cb *cb)
 {
-	CHECKIF(cb == NULL) {
+	if (cb == NULL) {
 		return -EINVAL;
 	}
 
@@ -513,7 +566,7 @@ int bt_sco_conn_cb_unregister(struct bt_sco_conn_cb *cb)
 
 int bt_sco_hci_cb_register(struct bt_sco_hci_cb *cb)
 {
-	CHECKIF(cb == NULL) {
+	if (cb == NULL) {
 		return -EINVAL;
 	}
 
@@ -528,7 +581,7 @@ int bt_sco_hci_cb_register(struct bt_sco_hci_cb *cb)
 
 int bt_sco_hci_cb_unregister(struct bt_sco_hci_cb *cb)
 {
-	CHECKIF(cb == NULL) {
+	if (cb == NULL) {
 		return -EINVAL;
 	}
 

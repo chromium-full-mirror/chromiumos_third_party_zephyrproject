@@ -3,7 +3,7 @@
  *
  * Based on wdt_mcux_wdog32.c, which is:
  * Copyright (c) 2019 Vestas Wind Systems A/S
- * Copyright 2018, 2025 NXP
+ * Copyright 2018, 2025-2026 NXP
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -11,8 +11,10 @@
 #define DT_DRV_COMPAT nxp_lpc_wwdt
 
 #include <zephyr/drivers/watchdog.h>
+#include <zephyr/drivers/clock_control.h>
+#include <zephyr/dt-bindings/clock/mcux_lpc_syscon_clock.h>
 #include <zephyr/irq.h>
-#include <zephyr/sys_clock.h>
+#include <zephyr/sys/clock.h>
 #include <zephyr/pm/device.h>
 #include <fsl_wwdt.h>
 #include <fsl_clock.h>
@@ -23,11 +25,16 @@ LOG_MODULE_REGISTER(wdt_mcux_wwdt);
 
 #define MIN_TIMEOUT 0xFF
 #define MAX_TIMEOUT WWDT_TC_COUNT_MASK
+#define MCUX_WWDT_HAS_CLOCK_HALT \
+	(IS_ENABLED(CONFIG_SOC_FAMILY_MCXN) || IS_ENABLED(CONFIG_SOC_FAMILY_MCXA))
 
 struct mcux_wwdt_config {
 	WWDT_Type *base;
 	uint8_t clk_divider;
+	const struct device *clock_dev;
+	clock_control_subsys_t clock_subsys;
 	void (*irq_config_func)(const struct device *dev);
+	unsigned int irq;
 };
 
 struct mcux_wwdt_data {
@@ -35,13 +42,127 @@ struct mcux_wwdt_data {
 	wwdt_config_t wwdt_config;
 	bool timeout_valid;
 	bool active_before_sleep;
+	bool started;
+	bool disabled;
 };
+
+#if MCUX_WWDT_HAS_CLOCK_HALT
+static int mcux_wwdt_get_divider(const struct device *dev, clock_div_name_t *divider)
+{
+	const struct mcux_wwdt_config *config = dev->config;
+
+	switch ((uint32_t)config->clock_subsys) {
+	case MCUX_WWDT0_CLK:
+#if defined(CONFIG_SOC_FAMILY_MCXA)
+		*divider = kCLOCK_DivWWDT0;
+#else
+		*divider = kCLOCK_DivWdt0Clk;
+#endif
+		return 0;
+#if DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(wwdt1))
+	case MCUX_WWDT1_CLK:
+#if defined(CONFIG_SOC_FAMILY_MCXA)
+		*divider = kCLOCK_DivWWDT1;
+#else
+		*divider = kCLOCK_DivWdt1Clk;
+#endif
+		return 0;
+#endif
+	default:
+		return -ENOTSUP;
+	}
+}
+#endif
+
+static int mcux_wwdt_halt_clock(const struct device *dev)
+{
+#if MCUX_WWDT_HAS_CLOCK_HALT
+	clock_div_name_t divider;
+	int ret = mcux_wwdt_get_divider(dev, &divider);
+
+	if (ret != 0) {
+		return ret;
+	}
+
+#if defined(CONFIG_SOC_FAMILY_MCXA)
+	CLOCK_HaltClockDiv(divider);
+	return CLOCK_GetClockDiv(divider) == 0U ? 0 : -EIO;
+#else
+	CLOCK_SetClkDiv(divider, 0U);
+	return CLOCK_GetClkDiv(divider) == 0U ? 0 : -EIO;
+#endif
+#else
+	ARG_UNUSED(dev);
+	return -ENOTSUP;
+#endif
+}
+
+static inline int mcux_wwdt_get_clock_frequency(const struct device *dev, uint32_t *freq)
+{
+	const struct mcux_wwdt_config *config = dev->config;
+	int ret;
+
+	if (!device_is_ready(config->clock_dev)) {
+		LOG_ERR("clock control device not ready");
+		return -ENODEV;
+	}
+
+#if MCUX_WWDT_HAS_CLOCK_HALT
+	clock_div_name_t divider;
+
+	ret = mcux_wwdt_get_divider(dev, &divider);
+	if (ret != 0) {
+		LOG_ERR("Unsupported watchdog divider: %d", ret);
+		return ret;
+	}
+#if defined(CONFIG_SOC_FAMILY_MCXA)
+	CLOCK_SetClockDiv(divider, config->clk_divider);
+#else
+	CLOCK_SetClkDiv(divider, config->clk_divider);
+#endif
+#else
+	switch ((uint32_t)config->clock_subsys) {
+#if DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(wwdt0)) || DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(wwdt))
+	case MCUX_WWDT0_CLK:
+#if defined(CONFIG_SOC_SERIES_MCXW2XX) || defined(CONFIG_SOC_SERIES_LPC55XXX) ||                   \
+	defined(CONFIG_SOC_SERIES_LPC51U68) || defined(CONFIG_SOC_SERIES_LPC11U6X)
+		CLOCK_SetClkDiv(kCLOCK_DivWdtClk, config->clk_divider, true);
+#elif defined(CONFIG_SOC_FAMILY_MCXL)
+		CLOCK_SetClockDiv(kCLOCK_DivWWDT0, config->clk_divider);
+#endif
+		break;
+#endif
+	default:
+		break;
+	}
+#endif
+
+	ret = clock_control_get_rate(config->clock_dev, config->clock_subsys, freq);
+	if (ret) {
+		LOG_ERR("Failed to get clock frequency: %d", ret);
+		return ret;
+	}
+
+	return 0;
+}
 
 static int mcux_wwdt_setup(const struct device *dev, uint8_t options)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct mcux_wwdt_config *config = dev->config;
 	struct mcux_wwdt_data *data = dev->data;
 	WWDT_Type *base = config->base;
+
+	if (data->started) {
+		LOG_ERR("Cannot set up watchdog: already started");
+		return -EBUSY;
+	}
+
+	if (MCUX_WWDT_HAS_CLOCK_HALT && data->disabled) {
+		LOG_ERR("Cannot restart a disabled watchdog");
+		return -ENOTSUP;
+	}
 
 	if (!data->timeout_valid) {
 		LOG_ERR("No valid timeouts installed");
@@ -49,20 +170,49 @@ static int mcux_wwdt_setup(const struct device *dev, uint8_t options)
 	}
 
 	WWDT_Init(base, &data->wwdt_config);
+	data->started = true;
 	LOG_DBG("Setup the watchdog");
-
 	return 0;
 }
 
 static int mcux_wwdt_disable(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct mcux_wwdt_config *config = dev->config;
 	struct mcux_wwdt_data *data = dev->data;
 	WWDT_Type *base = config->base;
 
-	WWDT_Deinit(base);
+	if (!data->started) {
+		LOG_ERR("Cannot disable watchdog: not started");
+		return -EFAULT;
+	}
+
+	if (MCUX_WWDT_HAS_CLOCK_HALT) {
+		unsigned int key = irq_lock();
+		bool irq_enabled = irq_is_enabled(config->irq) != 0;
+
+		irq_disable(config->irq);
+		int ret = mcux_wwdt_halt_clock(dev);
+
+		if (ret != 0) {
+			if (irq_enabled) {
+				irq_enable(config->irq);
+			}
+			irq_unlock(key);
+			LOG_ERR("Cannot halt watchdog: %d", ret);
+			return ret;
+		}
+		/* Disabled instances cannot restart; keep their IRQ disabled. */
+		data->disabled = true;
+		irq_unlock(key);
+	} else {
+		WWDT_Deinit(base);
+	}
 	data->timeout_valid = false;
+	data->callback = NULL;
 	data->active_before_sleep = false;
+	data->started = false;
 	LOG_DBG("Disabled the watchdog");
 
 	return 0;
@@ -78,28 +228,36 @@ static int mcux_wwdt_disable(const struct device *dev)
 static int mcux_wwdt_install_timeout(const struct device *dev,
 				     const struct wdt_timeout_cfg *cfg)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct mcux_wwdt_data *data = dev->data;
 	uint32_t clock_freq;
+	int ret;
+
+	if (MCUX_WWDT_HAS_CLOCK_HALT && data->disabled) {
+		LOG_ERR("Cannot restart a disabled watchdog");
+		return -ENOTSUP;
+	}
 
 	if (data->timeout_valid) {
 		LOG_ERR("No more timeouts can be installed");
 		return -ENOMEM;
 	}
 
-#if defined(CONFIG_SOC_MIMXRT685S_CM33) || defined(CONFIG_SOC_MIMXRT595S_CM33) \
-	|| defined(CONFIG_SOC_FAMILY_MCXN) || defined(CONFIG_SOC_MIMXRT798S_CM33_CPU0) \
-	|| defined(CONFIG_SOC_MIMXRT798S_CM33_CPU1)
-	clock_freq = CLOCK_GetWdtClkFreq(0);
-#elif defined(CONFIG_SOC_SERIES_RW6XX)
-	clock_freq = CLOCK_GetWdtClkFreq();
-#elif defined(CONFIG_SOC_FAMILY_MCXA)
-	clock_freq = CLOCK_GetWwdtClkFreq();
-#else
-	const struct mcux_wwdt_config *config = dev->config;
+	/*
+	 * The window value is derived by subtracting the lower window bound from
+	 * the timeout, so reject an inverted window before it underflows.
+	 */
+	if (cfg->window.min > cfg->window.max) {
+		LOG_ERR("Invalid window: min %u is above max %u", cfg->window.min,
+			cfg->window.max);
+		return -EINVAL;
+	}
 
-	CLOCK_SetClkDiv(kCLOCK_DivWdtClk, config->clk_divider, true);
-	clock_freq = CLOCK_GetWdtClkFreq();
-#endif
+	ret = mcux_wwdt_get_clock_frequency(dev, &clock_freq);
+	if (ret) {
+		return ret;
+	}
 
 	WWDT_GetDefaultConfig(&data->wwdt_config);
 
@@ -110,7 +268,8 @@ static int mcux_wwdt_install_timeout(const struct device *dev,
 
 	if (data->wwdt_config.timeoutValue > MAX_TIMEOUT ||
 	    data->wwdt_config.timeoutValue < MIN_TIMEOUT) {
-		LOG_ERR("Timeout value out of range");
+		LOG_ERR("Timeout value %d out of range %d - %d", data->wwdt_config.timeoutValue,
+			MIN_TIMEOUT, MAX_TIMEOUT);
 		return -EINVAL;
 	}
 
@@ -129,22 +288,23 @@ static int mcux_wwdt_install_timeout(const struct device *dev,
 	}
 
 	/*
-	 * The user callback is only invoked from the WWDT warning interrupt.
-	 * If CONFIG_WDT_MCUX_WWDT_WARNING_INTERRUPT_CFG is 0, the warning interrupt
-	 * is disabled (no warningValue programmed), so a callback would never fire.
-	 * Reject this configuration to avoid a silent no-op.
+	 * A non-zero warning configuration triggers the callback before expiry.
+	 * For WDT_FLAG_RESET_NONE, leaving warningValue at 0 preserves the
+	 * callback-at-expiry behavior used by callback-only flows.
+	 * Other reset modes still require an early warning callback.
 	 */
-	if (cfg->callback) {
+	if (cfg->callback != NULL) {
 		if (CONFIG_WDT_MCUX_WWDT_WARNING_INTERRUPT_CFG > 0) {
-			data->callback = cfg->callback;
 			data->wwdt_config.warningValue =
 				CONFIG_WDT_MCUX_WWDT_WARNING_INTERRUPT_CFG;
-		} else {
-			LOG_ERR("Warning interrupt callback requires "
+		} else if ((cfg->flags & WDT_FLAG_RESET_MASK) != WDT_FLAG_RESET_NONE) {
+			LOG_ERR("Callback without warning requires WDT_FLAG_RESET_NONE or "
 				"CONFIG_WDT_MCUX_WWDT_WARNING_INTERRUPT_CFG > 0");
 			return -ENOTSUP;
 		}
 	}
+
+	data->callback = cfg->callback;
 
 	data->timeout_valid = true;
 	LOG_DBG("Installed timeout (timeoutValue = %d)",
@@ -155,6 +315,8 @@ static int mcux_wwdt_install_timeout(const struct device *dev,
 
 static int mcux_wwdt_feed(const struct device *dev, int channel_id)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct mcux_wwdt_config *config = dev->config;
 	WWDT_Type *base = config->base;
 
@@ -171,6 +333,8 @@ static int mcux_wwdt_feed(const struct device *dev, int channel_id)
 
 static void mcux_wwdt_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct mcux_wwdt_config *config = dev->config;
 	struct mcux_wwdt_data *data = dev->data;
 	WWDT_Type *base = config->base;
@@ -178,6 +342,10 @@ static void mcux_wwdt_isr(const struct device *dev)
 
 	flags = WWDT_GetStatusFlags(base);
 	WWDT_ClearStatusFlags(base, flags);
+
+	if (!data->started) {
+		return;
+	}
 
 	if (data->callback) {
 		data->callback(dev, 0);
@@ -209,6 +377,11 @@ static int mcux_wwdt_driver_pm_action(const struct device *dev,
 	case PM_DEVICE_ACTION_SUSPEND:
 		break;
 	case PM_DEVICE_ACTION_TURN_OFF:
+		data->started = false;
+		if (MCUX_WWDT_HAS_CLOCK_HALT && data->disabled) {
+			data->active_before_sleep = false;
+			break;
+		}
 		if (config->base->MOD & WWDT_MOD_WDEN_MASK) {
 			data->active_before_sleep = true;
 		}
@@ -223,6 +396,20 @@ static int mcux_wwdt_driver_pm_action(const struct device *dev,
 static int mcux_wwdt_init(const struct device *dev)
 {
 	const struct mcux_wwdt_config *config = dev->config;
+	int ret;
+
+	ret = clock_control_configure(config->clock_dev, config->clock_subsys, NULL);
+	if (ret && ret != -ENOSYS) {
+		/* Real error occurred */
+		LOG_ERR("Failed to configure clock: %d", ret);
+		return ret;
+	}
+
+	ret = clock_control_on(config->clock_dev, config->clock_subsys);
+	if (ret) {
+		LOG_ERR("Failed to enable clock: %d", ret);
+		return ret;
+	}
 
 	/* The rest of the device init is done from the
 	 * PM_DEVICE_ACTION_TURN_ON in the pm callback
@@ -239,30 +426,35 @@ static DEVICE_API(wdt, mcux_wwdt_api) = {
 	.feed = mcux_wwdt_feed,
 };
 
-static void mcux_wwdt_config_func_0(const struct device *dev);
+#define MCUX_WWDT_INIT_CONFIG(id)                                                                  \
+	static void mcux_wwdt_config_func_##id(const struct device *dev);                          \
+                                                                                                   \
+	static const struct mcux_wwdt_config mcux_wwdt_config_##id = {                             \
+		.base = (WWDT_Type *)DT_INST_REG_ADDR(id),                                         \
+		.clk_divider = DT_INST_PROP(id, clk_divider),                                      \
+		.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(id)),                               \
+		.clock_subsys = (clock_control_subsys_t)DT_INST_CLOCKS_CELL(id, name),             \
+		.irq_config_func = mcux_wwdt_config_func_##id,                                     \
+		.irq = DT_INST_IRQN(id),                                                           \
+	};                                                                                         \
+                                                                                                   \
+	static struct mcux_wwdt_data mcux_wwdt_data_##id;                                          \
+                                                                                                   \
+	PM_DEVICE_DT_INST_DEFINE(id, mcux_wwdt_driver_pm_action);                                  \
+                                                                                                   \
+	DEVICE_DT_INST_DEFINE(id, &mcux_wwdt_init, PM_DEVICE_DT_INST_GET(id),                      \
+			      &mcux_wwdt_data_##id, &mcux_wwdt_config_##id, POST_KERNEL,           \
+			      CONFIG_KERNEL_INIT_PRIORITY_DEVICE, &mcux_wwdt_api);                 \
+                                                                                                   \
+	static void mcux_wwdt_config_func_##id(const struct device *dev)                           \
+	{                                                                                          \
+		IRQ_CONNECT(DT_INST_IRQN(id), DT_INST_IRQ(id, priority), mcux_wwdt_isr,            \
+			    DEVICE_DT_INST_GET(id), 0);                                            \
+		/* Defensive: clear any peripheral status and NVIC pending */                      \
+		WWDT_ClearStatusFlags((WWDT_Type *)DT_INST_REG_ADDR(id),                           \
+			      WWDT_GetStatusFlags((WWDT_Type *)DT_INST_REG_ADDR(id)));             \
+		k_irq_clear_pending(DT_INST_IRQN(id));                                            \
+		irq_enable(DT_INST_IRQN(id));                                                      \
+	}
 
-static const struct mcux_wwdt_config mcux_wwdt_config_0 = {
-	.base = (WWDT_Type *) DT_INST_REG_ADDR(0),
-	.clk_divider =
-		DT_INST_PROP(0, clk_divider),
-	.irq_config_func = mcux_wwdt_config_func_0,
-};
-
-static struct mcux_wwdt_data mcux_wwdt_data_0;
-
-PM_DEVICE_DT_INST_DEFINE(0, mcux_wwdt_driver_pm_action);
-
-DEVICE_DT_INST_DEFINE(0, &mcux_wwdt_init,
-		    PM_DEVICE_DT_INST_GET(0), &mcux_wwdt_data_0,
-		    &mcux_wwdt_config_0, POST_KERNEL,
-		    CONFIG_KERNEL_INIT_PRIORITY_DEVICE,
-		    &mcux_wwdt_api);
-
-static void mcux_wwdt_config_func_0(const struct device *dev)
-{
-	IRQ_CONNECT(DT_INST_IRQN(0),
-		    DT_INST_IRQ(0, priority),
-		    mcux_wwdt_isr, DEVICE_DT_INST_GET(0), 0);
-
-	irq_enable(DT_INST_IRQN(0));
-}
+DT_INST_FOREACH_STATUS_OKAY(MCUX_WWDT_INIT_CONFIG)

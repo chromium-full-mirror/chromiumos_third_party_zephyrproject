@@ -10,8 +10,8 @@
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 
 / {
-	model = "STMicroelectronics STM32F4DISCOVERY board";
 	compatible = "st,stm32f4discovery";
+	model = "STMicroelectronics STM32F4DISCOVERY board";
 
 	chosen {
 		zephyr,console = &usart2;
@@ -125,9 +125,9 @@
 	status = "okay";
 
 	pwm2: pwm {
-		status = "okay";
 		pinctrl-0 = <&tim2_ch1_pa0>;
 		pinctrl-names = "default";
+		status = "okay";
 	};
 };
 
@@ -135,9 +135,9 @@
 	status = "okay";
 
 	pwm4: pwm {
-		status = "okay";
 		pinctrl-0 = <&tim4_ch1_pd12 &tim4_ch2_pd13 &tim4_ch3_pd14 &tim4_ch4_pd15>;
 		pinctrl-names = "default";
+		status = "okay";
 	};
 };
 
@@ -169,10 +169,14 @@ zephyr_udc0: &usbotg_fs {
 	status = "okay";
 };
 
+&adc123_common {
+	st,adc-prescaler = <2>;
+	status = "okay";
+};
+
 &adc1 {
 	pinctrl-0 = <&adc1_in1_pa1 &adc1_in6_pa6>;
 	pinctrl-names = "default";
-	st,adc-prescaler = <2>;
 	status = "okay";
 };
 
@@ -200,8 +204,10 @@ zephyr_udc0: &usbotg_fs {
 	 * Note: because the PLLI2S is dependent on the main PLL, the latter
 	 *       should not be changed without checking impact on PLLI2S
 	 */
+	div-m = <8>;
 	mul-n = <271>;
 	div-r = <2>;
+	clocks = <&clk_hse>;
 	status = "okay";
 };
 
@@ -218,6 +224,8 @@ zephyr_udc0: &usbotg_fs {
 	clock-frequency = <I2C_BITRATE_FAST>;
 	pinctrl-0 = <&i2c1_scl_pb6 &i2c1_sda_pb9>;
 	pinctrl-names = "default";
+	scl-gpios = <&gpiob 6 GPIO_ACTIVE_HIGH>;
+	sda-gpios = <&gpiob 9 GPIO_ACTIVE_HIGH>;
 	status = "okay";
 
 	audio_codec: cs43l22@4a {

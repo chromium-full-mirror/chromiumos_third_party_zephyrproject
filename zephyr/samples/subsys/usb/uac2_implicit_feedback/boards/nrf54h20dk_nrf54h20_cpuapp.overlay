@@ -17,13 +17,13 @@
 	};
 };
 
-i2s_rxtx: &tdm130 {
-	status = "okay";
+i2s_rxtx0: &tdm130 {
 	pinctrl-0 = <&tdm130_default_alt>;
 	pinctrl-names = "default";
 	memory-regions = <&cpuapp_dma_region>;
 	mck-clock-source = "ACLK";
 	sck-clock-source = "ACLK";
+	status = "okay";
 };
 
 &audiopll {
@@ -32,33 +32,6 @@ i2s_rxtx: &tdm130 {
 };
 
 &cpuapp_dma_region {
-	status = "okay";
-};
-
-/* PPI channel 0 for TDM130 MAXCNT */
-&dppic132 {
-	compatible = "nordic,nrf-dppic-global";
-	owned-channels = <0>;
-	source-channels = <0>;
-	nonsecure-channels = <0>;
-	status = "okay";
-};
-
-/* TDM130 PPI needs routing to TIMER131 through main APB */
-&dppic130 {
-	compatible = "nordic,nrf-dppic-global";
-	owned-channels = <0>;
-	sink-channels = <0>;
-	source-channels = <0>;
-	nonsecure-channels = <0>;
-	status = "okay";
-};
-
-/* TIMER131 PPI channel 1 is used for SOF */
-&dppic133 {
-	compatible = "nordic,nrf-dppic-global";
-	owned-channels = <0 1>;
-	sink-channels = <0 1>;
 	status = "okay";
 };
 

@@ -23,8 +23,8 @@ supported:
   - uart
   - i2c
   - thermistor
-  - uart
   - dma
   - timer
   - watchdog
+  - pm
 vendor: infineon

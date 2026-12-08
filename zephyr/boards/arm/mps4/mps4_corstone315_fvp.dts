@@ -13,14 +13,13 @@
 
 / {
 	compatible = "arm,mps4-fvp";
-	#address-cells = <1>;
-	#size-cells = <1>;
 
 	chosen {
 		zephyr,console = &uart0;
 		zephyr,shell-uart = &uart0;
 		zephyr,sram = &sram;
 		zephyr,flash = &isram;
+		zephyr,romstart = &itcm;
 	};
 
 	cpus {
@@ -28,9 +27,9 @@
 		#size-cells = <0>;
 
 		cpu@0 {
-			device_type = "cpu";
 			compatible = "arm,cortex-m85";
 			reg = <0>;
+			device_type = "cpu";
 			#address-cells = <1>;
 			#size-cells = <1>;
 
@@ -53,6 +52,16 @@
 			secure-enable;
 			privilege-enable;
 			status = "okay";
+		};
+	};
+
+	soc {
+		peripheral@50000000 {
+			ranges = <0x0 0x50000000 0x10000000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+#include "mps4_common_soc_peripheral.dtsi"
 		};
 	};
 
@@ -134,16 +143,6 @@
 		compatible = "zephyr,memory-region";
 		reg = <0xd0000000 DT_SIZE_M(256)>;
 		zephyr,memory-region = "DDR4_D_S";
-	};
-
-	soc {
-		peripheral@50000000 {
-			#address-cells = <1>;
-			#size-cells = <1>;
-			ranges = <0x0 0x50000000 0x10000000>;
-
-			#include "mps4_common_soc_peripheral.dtsi"
-		};
 	};
 };
 

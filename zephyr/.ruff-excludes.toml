@@ -14,16 +14,42 @@
 "./boards/microchip/mec172xevb_assy6906/support/mec172x_remote_flasher.py" = [
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
 ]
+"./doc/_extensions/moderncmakedomain/cmake.py" = [
+    "B904",     # https://docs.astral.sh/ruff/rules/raise-without-from-inside-except
+    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
+    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
+    "SIM115",   # https://docs.astral.sh/ruff/rules/open-file-with-context-handler
+    "SIM201",   # https://docs.astral.sh/ruff/rules/negate-equal-op
+    "UP006",    # https://docs.astral.sh/ruff/rules/non-pep585-annotation
+    "UP015",    # https://docs.astral.sh/ruff/rules/redundant-open-modes
+    "UP024",    # https://docs.astral.sh/ruff/rules/os-error-alias
+    "UP035",    # https://docs.astral.sh/ruff/rules/deprecated-import
+]
+"./doc/_extensions/moderncmakedomain/colors.py" = [
+    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
+    "UP009",    # https://docs.astral.sh/ruff/rules/utf8-encoding-declaration
+]
+"./doc/_extensions/zephyr/kconfig/__init__.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./doc/_scripts/gen_boards_catalog.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
 "./doc/_scripts/redirects.py" = [
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
 ]
+"./doc/conf.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
 "./modules/mbedtls/create_psa_files.py" = [
-    "E101",     # https://docs.astral.sh/ruff/rules/mixed-spaces-and-tabs
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
     "UP006",    # https://docs.astral.sh/ruff/rules/non-pep585-annotation
     "UP015",    # https://docs.astral.sh/ruff/rules/redundant-open-modes
     "UP032",    # https://docs.astral.sh/ruff/rules/f-string
     "UP035",    # https://docs.astral.sh/ruff/rules/deprecated-import
+]
+"./samples/drivers/modem/at_client/script/hl78xx_firmware_update_xmodem_1k.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
 ]
 "./samples/modules/tflite-micro/magic_wand/train/data_augmentation.py" = [
     "B007",     # https://docs.astral.sh/ruff/rules/unused-loop-control-variable
@@ -105,10 +131,12 @@
     "UP010",    # https://docs.astral.sh/ruff/rules/unnecessary-future-import
 ]
 "./samples/net/cellular_modem/server/te_udp_echo.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
     "UP039",    # https://docs.astral.sh/ruff/rules/unnecessary-class-parentheses
 ]
 "./samples/net/cellular_modem/server/te_udp_receive.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
     "UP039",    # https://docs.astral.sh/ruff/rules/unnecessary-class-parentheses
 ]
@@ -119,14 +147,39 @@
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
     "SIM112",   # https://docs.astral.sh/ruff/rules/uncapitalized-environment-variables
 ]
+"./scripts/build/fs_raw_instance.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
 "./scripts/build/gen_app_partitions.py" = [
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
+]
+"./scripts/build/gen_kobject_list.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./scripts/build/gen_zms_provision_data.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./scripts/build/uf2conv.py" = [
+    "B011",     # https://docs.astral.sh/ruff/rules/assert-false
+    "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
+    "E711",     # https://docs.astral.sh/ruff/rules/none-comparison
+    "E722",     # https://docs.astral.sh/ruff/rules/bare-except
+    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
+    "SIM102",   # https://docs.astral.sh/ruff/rules/collapsible-if
+    "SIM103",   # https://docs.astral.sh/ruff/rules/needless-bool
+    "SIM118",   # https://docs.astral.sh/ruff/rules/in-dict-keys
+    "UP015",    # https://docs.astral.sh/ruff/rules/redundant-open-modes
+    "UP031",    # https://docs.astral.sh/ruff/rules/printf-string-formatting
+    "UP032",    # https://docs.astral.sh/ruff/rules/f-string
 ]
 "./scripts/ci/upload_test_results_es.py" = [
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
     "E713",     # https://docs.astral.sh/ruff/rules/not-in-test
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
     "UP015",    # https://docs.astral.sh/ruff/rules/redundant-open-modes
+]
+"./scripts/cmake/cmake_style.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
 ]
 "./scripts/coredump/coredump_parser/elf_parser.py" = [
     "SIM115",   # https://docs.astral.sh/ruff/rules/open-file-with-context-handler
@@ -137,21 +190,8 @@
 "./scripts/coredump/coredump_serial_log_parser.py" = [
     "SIM115",   # https://docs.astral.sh/ruff/rules/open-file-with-context-handler
 ]
-"./scripts/dts/gen_defines.py" = [
-    "B007",     # https://docs.astral.sh/ruff/rules/unused-loop-control-variable
-    "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
-    "E741",     # https://docs.astral.sh/ruff/rules/ambiguous-variable-name
-    "F541",     # https://docs.astral.sh/ruff/rules/f-string-missing-placeholders
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-    "SIM102",   # https://docs.astral.sh/ruff/rules/collapsible-if
-    "UP035",    # https://docs.astral.sh/ruff/rules/deprecated-import
-    "UP045",    # https://docs.astral.sh/ruff/rules/non-pep604-annotation-optional
-]
-"./scripts/dts/gen_driver_kconfig_dts.py" = [
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-]
-"./scripts/dts/gen_dts_cmake.py" = [
-    "SIM118",   # https://docs.astral.sh/ruff/rules/in-dict-keys
+"./scripts/dashboard/dashboard.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
 ]
 "./scripts/dts/python-devicetree/src/devicetree/_private.py" = [
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
@@ -162,6 +202,7 @@
     "UP045",    # https://docs.astral.sh/ruff/rules/non-pep604-annotation-optional
 ]
 "./scripts/dts/python-devicetree/src/devicetree/edtlib.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
     "SIM905",   # https://docs.astral.sh/ruff/rules/split-static-string
     "UP007",    # https://docs.astral.sh/ruff/rules/non-pep604-annotation-union
     "UP045",    # https://docs.astral.sh/ruff/rules/non-pep604-annotation-optional
@@ -178,7 +219,6 @@
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
     "SIM115",   # https://docs.astral.sh/ruff/rules/open-file-with-context-handler
-    "UP045",    # https://docs.astral.sh/ruff/rules/non-pep604-annotation-optional
 ]
 "./scripts/dts/python-devicetree/tests/test_edtlib.py" = [
     "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
@@ -188,12 +228,6 @@
     "F541",     # https://docs.astral.sh/ruff/rules/f-string-missing-placeholders
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
     "SIM117",   # https://docs.astral.sh/ruff/rules/multiple-with-statements
-]
-"./scripts/dump_bugs_pickle.py" = [
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-    "SIM110",   # https://docs.astral.sh/ruff/rules/reimplemented-builtin
-    "UP006",    # https://docs.astral.sh/ruff/rules/non-pep585-annotation
-    "UP035",    # https://docs.astral.sh/ruff/rules/deprecated-import
 ]
 "./scripts/footprint/fpdiff.py" = [
     "B023",     # https://docs.astral.sh/ruff/rules/function-uses-loop-variable
@@ -208,6 +242,9 @@
     "SIM401",   # https://docs.astral.sh/ruff/rules/if-else-block-instead-of-dict-get
     "UP015",    # https://docs.astral.sh/ruff/rules/redundant-open-modes
 ]
+"./scripts/footprint/size_report.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
 "./scripts/footprint/track.py" = [
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
@@ -220,6 +257,7 @@
     "UP015",    # https://docs.astral.sh/ruff/rules/redundant-open-modes
 ]
 "./scripts/gen_gcov_files.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
     "SIM105",   # https://docs.astral.sh/ruff/rules/suppressible-exception
     "UP015",    # https://docs.astral.sh/ruff/rules/redundant-open-modes
     "UP031",    # https://docs.astral.sh/ruff/rules/printf-string-formatting
@@ -249,7 +287,6 @@
 ]
 "./scripts/kconfig/guiconfig.py" = [
     "B006",     # https://docs.astral.sh/ruff/rules/mutable-argument-default
-    "E402",     # https://docs.astral.sh/ruff/rules/module-import-not-at-top-of-file
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
     "F403",     # https://docs.astral.sh/ruff/rules/undefined-local-with-import-star
     "F405",     # https://docs.astral.sh/ruff/rules/undefined-local-with-import-star-usage
@@ -257,16 +294,18 @@
     "UP024",    # https://docs.astral.sh/ruff/rules/os-error-alias
     "UP032",    # https://docs.astral.sh/ruff/rules/f-string
 ]
+"./scripts/kconfig/kconfig_style.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
 "./scripts/kconfig/kconfigfunctions.py" = [
     "B011",     # https://docs.astral.sh/ruff/rules/assert-false
-    "SIM114",   # https://docs.astral.sh/ruff/rules/if-with-same-arms
     "SIM118",   # https://docs.astral.sh/ruff/rules/in-dict-keys
     "UP032",    # https://docs.astral.sh/ruff/rules/f-string
 ]
 "./scripts/kconfig/kconfiglib.py" = [
     "B904",     # https://docs.astral.sh/ruff/rules/raise-without-from-inside-except
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
-    "F841",     # https://docs.astral.sh/ruff/rules/unused-variable
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
     "SIM102",   # https://docs.astral.sh/ruff/rules/collapsible-if
     "SIM105",   # https://docs.astral.sh/ruff/rules/suppressible-exception
@@ -289,11 +328,9 @@
     "UP010",    # https://docs.astral.sh/ruff/rules/unnecessary-future-import
     "UP024",    # https://docs.astral.sh/ruff/rules/os-error-alias
     "UP032",    # https://docs.astral.sh/ruff/rules/f-string
-    "UP036",    # https://docs.astral.sh/ruff/rules/outdated-version-block
 ]
-"./scripts/make_bugs_pickle.py" = [
-    "UP006",    # https://docs.astral.sh/ruff/rules/non-pep585-annotation
-    "UP035",    # https://docs.astral.sh/ruff/rules/deprecated-import
+"./scripts/list_undocumented_licenses.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
 ]
 "./scripts/net/enumerate_http_status.py" = [
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
@@ -306,9 +343,19 @@
     "UP033",    # https://docs.astral.sh/ruff/rules/lru-cache-with-maxsize-none
 ]
 "./scripts/pylib/build_helpers/domains.py" = [
-    "F541",     # https://docs.astral.sh/ruff/rules/f-string-missing-placeholders
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
     "UP015",    # https://docs.astral.sh/ruff/rules/redundant-open-modes
+]
+"./scripts/pylib/display-twister-harness/camera_shield/main.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./scripts/pylib/display-twister-harness/camera_shield/plugins/signature_plugin.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./scripts/pylib/display-twister-harness/camera_shield/uvc_core/camera_controller.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./scripts/pylib/power-twister-harness/stm32l562e_dk/PowerShield.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
 ]
 "./scripts/pylib/pytest-twister-harness/src/twister_harness/device/factory.py" = [
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
@@ -325,7 +372,6 @@
     "UP035",    # https://docs.astral.sh/ruff/rules/deprecated-import
 ]
 "./scripts/pylib/pytest-twister-harness/src/twister_harness/helpers/domains_helper.py" = [
-    "E402",     # https://docs.astral.sh/ruff/rules/module-import-not-at-top-of-file
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
     "UP031",    # https://docs.astral.sh/ruff/rules/printf-string-formatting
 ]
@@ -376,19 +422,28 @@
     "SIM905",   # https://docs.astral.sh/ruff/rules/split-static-string
 ]
 "./scripts/pylib/twister/expr_parser.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
     "SIM103",   # https://docs.astral.sh/ruff/rules/needless-bool
     "SIM110",   # https://docs.astral.sh/ruff/rules/reimplemented-builtin
     "SIM115",   # https://docs.astral.sh/ruff/rules/open-file-with-context-handler
     "UP031",    # https://docs.astral.sh/ruff/rules/printf-string-formatting
 ]
 "./scripts/pylib/twister/scl.py" = [
-    "F401",     # https://docs.astral.sh/ruff/rules/unused-import
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
     "UP015",    # https://docs.astral.sh/ruff/rules/redundant-open-modes
     "UP031",    # https://docs.astral.sh/ruff/rules/printf-string-formatting
 ]
+"./scripts/pylib/twister/twisterlib/harness.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./scripts/pylib/twister/twisterlib/runner.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./scripts/pylib/twister/twisterlib/size_calc.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
 "./scripts/pylib/twister/twisterlib/testplan.py" = [
-    "E402",     # https://docs.astral.sh/ruff/rules/module-import-not-at-top-of-file
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
     "F401",     # https://docs.astral.sh/ruff/rules/unused-import
 ]
 "./scripts/pylint/checkers/argparse-checker.py" = [
@@ -409,6 +464,7 @@
     "B009",     # https://docs.astral.sh/ruff/rules/get-attr-with-constant
     "B010",     # https://docs.astral.sh/ruff/rules/set-attr-with-constant
     "B904",     # https://docs.astral.sh/ruff/rules/raise-without-from-inside-except
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
     "UP004",    # https://docs.astral.sh/ruff/rules/useless-object-inheritance
@@ -427,9 +483,6 @@
 ]
 "./scripts/snippets.py" = [
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-    "UP006",    # https://docs.astral.sh/ruff/rules/non-pep585-annotation
-    "UP015",    # https://docs.astral.sh/ruff/rules/redundant-open-modes
-    "UP035",    # https://docs.astral.sh/ruff/rules/deprecated-import
 ]
 "./scripts/tests/twister/test_cmakecache.py" = [
     "F541",     # https://docs.astral.sh/ruff/rules/f-string-missing-placeholders
@@ -440,15 +493,10 @@
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
     "SIM117",   # https://docs.astral.sh/ruff/rules/multiple-with-statements
 ]
-"./scripts/tests/twister/test_data/mixins/test_to_ignore.py" = [
-    "B011",     # https://docs.astral.sh/ruff/rules/assert-false
-]
 "./scripts/tests/twister/test_environment.py" = [
     "SIM117",   # https://docs.astral.sh/ruff/rules/multiple-with-statements
 ]
 "./scripts/tests/twister/test_handlers.py" = [
-    "B011",     # https://docs.astral.sh/ruff/rules/assert-false
-    "F541",     # https://docs.astral.sh/ruff/rules/f-string-missing-placeholders
     "UP012",    # https://docs.astral.sh/ruff/rules/unnecessary-encode-utf8
 ]
 "./scripts/tests/twister/test_hardwaremap.py" = [
@@ -474,7 +522,6 @@
 ]
 "./scripts/tests/twister/test_scl.py" = [
     "SIM117",   # https://docs.astral.sh/ruff/rules/multiple-with-statements
-    "UP025",    # https://docs.astral.sh/ruff/rules/unicode-kind-prefix
 ]
 "./scripts/tests/twister/test_testinstance.py" = [
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
@@ -492,112 +539,9 @@
 "./scripts/tests/twister/test_twister.py" = [
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
 ]
-"./scripts/tests/twister_blackbox/conftest.py" = [
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-]
-"./scripts/tests/twister_blackbox/test_addon.py" = [
-    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-]
-"./scripts/tests/twister_blackbox/test_config.py" = [
-    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-]
-"./scripts/tests/twister_blackbox/test_coverage.py" = [
-    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
-    "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-    "UP015",    # https://docs.astral.sh/ruff/rules/redundant-open-modes
-]
 "./scripts/tests/twister_blackbox/test_data/tests/pytest/pytest/test_sample.py" = [
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
     "SIM112",   # https://docs.astral.sh/ruff/rules/uncapitalized-environment-variables
-]
-"./scripts/tests/twister_blackbox/test_device.py" = [
-    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
-    "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-    "UP032",    # https://docs.astral.sh/ruff/rules/f-string
-]
-"./scripts/tests/twister_blackbox/test_disable.py" = [
-    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
-    "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-]
-"./scripts/tests/twister_blackbox/test_error.py" = [
-    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
-    "E721",     # https://docs.astral.sh/ruff/rules/type-comparison
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-]
-"./scripts/tests/twister_blackbox/test_filter.py" = [
-    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-]
-"./scripts/tests/twister_blackbox/test_footprint.py" = [
-    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-]
-"./scripts/tests/twister_blackbox/test_hardwaremap.py" = [
-    "B007",     # https://docs.astral.sh/ruff/rules/unused-loop-control-variable
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-    "SIM115",   # https://docs.astral.sh/ruff/rules/open-file-with-context-handler
-]
-"./scripts/tests/twister_blackbox/test_outfile.py" = [
-    "B011",     # https://docs.astral.sh/ruff/rules/assert-false
-    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
-    "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-]
-"./scripts/tests/twister_blackbox/test_output.py" = [
-    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
-    "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-]
-"./scripts/tests/twister_blackbox/test_platform.py" = [
-    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
-    "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-]
-"./scripts/tests/twister_blackbox/test_printouts.py" = [
-    "B011",     # https://docs.astral.sh/ruff/rules/assert-false
-    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-]
-"./scripts/tests/twister_blackbox/test_quarantine.py" = [
-    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
-    "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-]
-"./scripts/tests/twister_blackbox/test_report.py" = [
-    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
-    "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
-    "E701",     # https://docs.astral.sh/ruff/rules/multiple-statements-on-one-line-colon
-    "E713",     # https://docs.astral.sh/ruff/rules/not-in-test
-    "F541",     # https://docs.astral.sh/ruff/rules/f-string-missing-placeholders
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-    "UP015",    # https://docs.astral.sh/ruff/rules/redundant-open-modes
-]
-"./scripts/tests/twister_blackbox/test_runner.py" = [
-    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
-    "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
-    "F541",     # https://docs.astral.sh/ruff/rules/f-string-missing-placeholders
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-]
-"./scripts/tests/twister_blackbox/test_shuffle.py" = [
-    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-]
-"./scripts/tests/twister_blackbox/test_testlist.py" = [
-    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-]
-"./scripts/tests/twister_blackbox/test_testplan.py" = [
-    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-]
-"./scripts/tests/twister_blackbox/test_tooling.py" = [
-    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
 ]
 "./scripts/tracing/parse_ctf.py" = [
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
@@ -605,17 +549,18 @@
 ]
 "./scripts/tracing/trace_capture_uart.py" = [
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-    "UP012",    # https://docs.astral.sh/ruff/rules/unnecessary-encode-utf8
     "UP032",    # https://docs.astral.sh/ruff/rules/f-string
 ]
 "./scripts/tracing/trace_capture_usb.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
     "UP032",    # https://docs.astral.sh/ruff/rules/f-string
 ]
-"./scripts/utils/board_v1_to_v2.py" = [
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
+"./scripts/tracing/trace_viewer.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
 ]
 "./scripts/utils/convert_guidelines.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
     "SIM115",   # https://docs.astral.sh/ruff/rules/open-file-with-context-handler
@@ -627,7 +572,11 @@
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
 ]
 "./scripts/utils/migrate_mcumgr_kconfigs.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
+]
+"./scripts/utils/migrate_posix_kconfigs.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
 ]
 "./scripts/utils/ntc_thermistor_table.py" = [
     "F541",     # https://docs.astral.sh/ruff/rules/f-string-missing-placeholders
@@ -639,7 +588,12 @@
     "UP004",    # https://docs.astral.sh/ruff/rules/useless-object-inheritance
     "UP006",    # https://docs.astral.sh/ruff/rules/non-pep585-annotation
     "UP035",    # https://docs.astral.sh/ruff/rules/deprecated-import
-    "UP045",    # https://docs.astral.sh/ruff/rules/non-pep604-annotation-optional
+]
+"./scripts/utils/tls_creds_installer.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./scripts/west_commands/build.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
 ]
 "./scripts/west_commands/fetchers/__init__.py" = [
     "UP032",    # https://docs.astral.sh/ruff/rules/f-string
@@ -652,19 +606,28 @@
 "./scripts/west_commands/fetchers/http.py" = [
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
 ]
+"./scripts/west_commands/patch.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
 "./scripts/west_commands/run_common.py" = [
-    "B904",     # https://docs.astral.sh/ruff/rules/raise-without-from-inside-except
-    "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
-    "E741",     # https://docs.astral.sh/ruff/rules/ambiguous-variable-name
-    "F541",     # https://docs.astral.sh/ruff/rules/f-string-missing-placeholders
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
     "SIM102",   # https://docs.astral.sh/ruff/rules/collapsible-if
     "SIM114",   # https://docs.astral.sh/ruff/rules/if-with-same-arms
     "UP015",    # https://docs.astral.sh/ruff/rules/redundant-open-modes
-    "UP032",    # https://docs.astral.sh/ruff/rules/f-string
+]
+"./scripts/west_commands/runners/core.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./scripts/west_commands/runners/jlink.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./scripts/west_commands/runners/rfp.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
 ]
 "./scripts/west_commands/sdk.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
     "E713",     # https://docs.astral.sh/ruff/rules/not-in-test
     "E741",     # https://docs.astral.sh/ruff/rules/ambiguous-variable-name
@@ -716,7 +679,6 @@
 ]
 "./scripts/west_commands/tests/test_nrf.py" = [
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-    "UP045",    # https://docs.astral.sh/ruff/rules/non-pep604-annotation-optional
 ]
 "./scripts/west_commands/tests/test_nxp_s32dbg.py" = [
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
@@ -738,7 +700,6 @@
 ]
 "./scripts/west_commands/twister_cmd.py" = [
     "E402",     # https://docs.astral.sh/ruff/rules/module-import-not-at-top-of-file
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
     "UP008",    # https://docs.astral.sh/ruff/rules/super-call-with-parameters
     "UP032",    # https://docs.astral.sh/ruff/rules/f-string
 ]
@@ -755,6 +716,7 @@
     "UP032",    # https://docs.astral.sh/ruff/rules/f-string
 ]
 "./soc/intel/intel_adsp/tools/cavstool.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
     "E701",     # https://docs.astral.sh/ruff/rules/multiple-statements-on-one-line-colon
     "F541",     # https://docs.astral.sh/ruff/rules/f-string-missing-placeholders
@@ -770,6 +732,7 @@
     "UP039",    # https://docs.astral.sh/ruff/rules/unnecessary-class-parentheses
 ]
 "./soc/intel/intel_adsp/tools/remote-fw-service.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
     "F541",     # https://docs.astral.sh/ruff/rules/f-string-missing-placeholders
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
     "UP012",    # https://docs.astral.sh/ruff/rules/unnecessary-encode-utf8
@@ -804,12 +767,62 @@
     "SIM110",   # https://docs.astral.sh/ruff/rules/reimplemented-builtin
     "UP015",    # https://docs.astral.sh/ruff/rules/redundant-open-modes
 ]
+"./soc/renesas/ra/tools/gen_rpd.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
 "./soc/silabs/silabs_sim3/sim3u/gen_crossbar_config.py" = [
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
 ]
-"./tests/boot/with_mcumgr/pytest/west_sign_wrapper.py" = [
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-    "UP031",    # https://docs.astral.sh/ruff/rules/printf-string-formatting
+"./tests/bluetooth/classic/a2dp_sink/pytest/test_a2dp.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./tests/bluetooth/classic/a2dp_source/pytest/test_a2dp.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./tests/bluetooth/classic/bumble/common/controllers.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./tests/bluetooth/classic/gap_c/pytest/test_gap_c.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./tests/bluetooth/classic/gap_s/pytest/test_gap_s.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./tests/bluetooth/classic/hid_host/pytest/test_hid_host.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./tests/bluetooth/classic/l2cap_c/pytest/test_l2cap_common.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./tests/bluetooth/classic/l2cap_s/pytest/test_l2cap_common.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./tests/bluetooth/classic/rfcomm_c/pytest/test_rfcomm_c.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./tests/bluetooth/classic/rfcomm_s/pytest/test_rfcomm_s.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./tests/bluetooth/classic/sdp_c/pytest/test_sdp.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./tests/bluetooth/classic/sdp_s/pytest/test_sdp.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./tests/bluetooth/classic/smp_bonding/pytest/test_smp.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./tests/bluetooth/classic/smp_general/pytest/test_smp.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./tests/bluetooth/classic/smp_io_cap/pytest/test_smp.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./tests/bluetooth/classic/smp_key_persist/pytest/test_smp.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
+]
+"./tests/bluetooth/classic/smp_sc_only/pytest/test_smp.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
 ]
 "./tests/kernel/timer/timer_behavior/pytest/saleae_logic2.py" = [
     "B905",     # https://docs.astral.sh/ruff/rules/zip-without-explicit-strict
@@ -824,10 +837,6 @@
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
 ]
-"./tests/misc/check_init_priorities/validate_check_init_priorities_output.py" = [
-    "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
-    "UP015",    # https://docs.astral.sh/ruff/rules/redundant-open-modes
-]
 "./tests/net/lib/lwm2m/interop/pytest/conftest.py" = [
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
@@ -836,6 +845,9 @@
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
     "F541",     # https://docs.astral.sh/ruff/rules/f-string-missing-placeholders
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
+]
+"./tests/net/lib/lwm2m/interop/pytest/test_blockwise.py" = [
+    "BLE001",   # https://docs.astral.sh/ruff/rules/blind-except
 ]
 "./tests/net/lib/lwm2m/interop/pytest/test_bootstrap.py" = [
     "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
@@ -866,19 +878,17 @@
     "F541",     # https://docs.astral.sh/ruff/rules/f-string-missing-placeholders
     "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
 ]
-"./tests/ztest/ztest_param/pytest/test_parameters.py" = [
-    "E501",     # https://docs.astral.sh/ruff/rules/line-too-long
-    "I001",     # https://docs.astral.sh/ruff/rules/unsorted-imports
-]
 
 [format]
 exclude = [
     "./arch/x86/zefi/zefi.py",
     "./boards/microchip/mec172xevb_assy6906/support/mec172x_remote_flasher.py",
+    "./doc/_extensions/moderncmakedomain/cmake.py",
+    "./doc/_extensions/moderncmakedomain/colors.py",
     "./doc/_scripts/gen_devicetree_rest.py",
     "./doc/_scripts/redirects.py",
     "./doc/conf.py",
-    "./doc/develop/test/twister/sample_blackbox_test.py",
+    "./doc/develop/twister/sample_blackbox_test.py",
     "./modules/mbedtls/create_psa_files.py",
     "./samples/boards/nordic/coresight_stm/pytest/test_stm.py",
     "./samples/modules/tflite-micro/magic_wand/train/data_augmentation.py",
@@ -893,7 +903,6 @@ exclude = [
     "./samples/modules/tflite-micro/magic_wand/train/data_split_test.py",
     "./samples/modules/tflite-micro/magic_wand/train/train.py",
     "./samples/modules/tflite-micro/magic_wand/train/train_test.py",
-    "./samples/modules/thrift/hello/client/hello_client.py",
     "./samples/net/cellular_modem/server/te_udp_echo.py",
     "./samples/net/cellular_modem/server/te_udp_receive.py",
     "./samples/net/cloud/aws_iot_mqtt/src/creds/convert_keys.py",
@@ -902,19 +911,15 @@ exclude = [
     "./samples/subsys/testsuite/pytest/basic/pytest/conftest.py",
     "./samples/subsys/testsuite/pytest/basic/pytest/test_sample.py",
     "./samples/subsys/zbus/remote_mock/remote_mock.py",
+    "./scripts/build/uf2conv.py",
     "./scripts/check_maintainers.py",
     "./scripts/ci/upload_test_results_es.py",
-    "./scripts/dts/gen_defines.py",
-    "./scripts/dts/gen_driver_kconfig_dts.py",
-    "./scripts/dts/gen_dts_cmake.py",
-    "./scripts/dts/gen_edt.py",
     "./scripts/dts/python-devicetree/src/devicetree/_private.py",
     "./scripts/dts/python-devicetree/src/devicetree/dtlib.py",
     "./scripts/dts/python-devicetree/src/devicetree/edtlib.py",
     "./scripts/dts/python-devicetree/src/devicetree/grutils.py",
     "./scripts/dts/python-devicetree/tests/test_dtlib.py",
     "./scripts/dts/python-devicetree/tests/test_edtlib.py",
-    "./scripts/dump_bugs_pickle.py",
     "./scripts/footprint/fpdiff.py",
     "./scripts/footprint/pack_as_twister.py",
     "./scripts/footprint/track.py",
@@ -926,7 +931,6 @@ exclude = [
     "./scripts/github_helpers.py",
     "./scripts/gitlint/zephyr_commit_rules.py",
     "./scripts/kconfig/guiconfig.py",
-    "./scripts/kconfig/kconfig.py",
     "./scripts/kconfig/kconfigfunctions.py",
     "./scripts/kconfig/kconfiglib.py",
     "./scripts/kconfig/lint.py",
@@ -934,7 +938,6 @@ exclude = [
     "./scripts/list_boards.py",
     "./scripts/list_hardware.py",
     "./scripts/list_shields.py",
-    "./scripts/make_bugs_pickle.py",
     "./scripts/net/enumerate_http_status.py",
     "./scripts/profiling/stackcollapse.py",
     "./scripts/pylib/build_helpers/domains.py",
@@ -954,13 +957,11 @@ exclude = [
     "./scripts/pylib/twister/twisterlib/config_parser.py",
     "./scripts/pylib/twister/twisterlib/coverage.py",
     "./scripts/pylib/twister/twisterlib/environment.py",
-    "./scripts/pylib/twister/twisterlib/error.py",
     "./scripts/pylib/twister/twisterlib/handlers.py",
     "./scripts/pylib/twister/twisterlib/hardwaremap.py",
     "./scripts/pylib/twister/twisterlib/harness.py",
     "./scripts/pylib/twister/twisterlib/jobserver.py",
     "./scripts/pylib/twister/twisterlib/log_helper.py",
-    "./scripts/pylib/twister/twisterlib/package.py",
     "./scripts/pylib/twister/twisterlib/platform.py",
     "./scripts/pylib/twister/twisterlib/quarantine.py",
     "./scripts/pylib/twister/twisterlib/reports.py",
@@ -970,10 +971,8 @@ exclude = [
     "./scripts/pylib/twister/twisterlib/testinstance.py",
     "./scripts/pylib/twister/twisterlib/testplan.py",
     "./scripts/pylib/twister/twisterlib/testsuite.py",
-    "./scripts/pylib/twister/twisterlib/twister_main.py",
     "./scripts/pylint/checkers/argparse-checker.py",
     "./scripts/release/bug_bash.py",
-    "./scripts/release/list_backports.py",
     "./scripts/release/list_devicetree_bindings_changes.py",
     "./scripts/snippets.py",
     "./scripts/tests/twister/conftest.py",
@@ -995,33 +994,11 @@ exclude = [
     "./scripts/tests/twister/test_testplan.py",
     "./scripts/tests/twister/test_testsuite.py",
     "./scripts/tests/twister/test_twister.py",
-    "./scripts/tests/twister_blackbox/conftest.py",
-    "./scripts/tests/twister_blackbox/test_addon.py",
-    "./scripts/tests/twister_blackbox/test_config.py",
-    "./scripts/tests/twister_blackbox/test_coverage.py",
     "./scripts/tests/twister_blackbox/test_data/tests/pytest/pytest/conftest.py",
     "./scripts/tests/twister_blackbox/test_data/tests/pytest/pytest/test_sample.py",
-    "./scripts/tests/twister_blackbox/test_device.py",
-    "./scripts/tests/twister_blackbox/test_disable.py",
-    "./scripts/tests/twister_blackbox/test_error.py",
-    "./scripts/tests/twister_blackbox/test_filter.py",
-    "./scripts/tests/twister_blackbox/test_footprint.py",
-    "./scripts/tests/twister_blackbox/test_hardwaremap.py",
-    "./scripts/tests/twister_blackbox/test_outfile.py",
-    "./scripts/tests/twister_blackbox/test_output.py",
-    "./scripts/tests/twister_blackbox/test_platform.py",
-    "./scripts/tests/twister_blackbox/test_printouts.py",
-    "./scripts/tests/twister_blackbox/test_quarantine.py",
-    "./scripts/tests/twister_blackbox/test_report.py",
-    "./scripts/tests/twister_blackbox/test_runner.py",
-    "./scripts/tests/twister_blackbox/test_shuffle.py",
-    "./scripts/tests/twister_blackbox/test_testlist.py",
-    "./scripts/tests/twister_blackbox/test_testplan.py",
-    "./scripts/tests/twister_blackbox/test_tooling.py",
     "./scripts/tracing/parse_ctf.py",
     "./scripts/tracing/trace_capture_uart.py",
     "./scripts/tracing/trace_capture_usb.py",
-    "./scripts/utils/board_v1_to_v2.py",
     "./scripts/utils/convert_guidelines.py",
     "./scripts/utils/gen_util_macros.py",
     "./scripts/utils/migrate_includes.py",
@@ -1051,7 +1028,6 @@ exclude = [
     "./scripts/west_commands/runners/canopen_program.py",
     "./scripts/west_commands/runners/core.py",
     "./scripts/west_commands/runners/dediprog.py",
-    "./scripts/west_commands/runners/dfu.py",
     "./scripts/west_commands/runners/esp32.py",
     "./scripts/west_commands/runners/ezflashcli.py",
     "./scripts/west_commands/runners/gd32isp.py",
@@ -1071,7 +1047,6 @@ exclude = [
     "./scripts/west_commands/runners/openocd.py",
     "./scripts/west_commands/runners/probe_rs.py",
     "./scripts/west_commands/runners/pyocd.py",
-    "./scripts/west_commands/runners/qemu.py",
     "./scripts/west_commands/runners/renode-robot.py",
     "./scripts/west_commands/runners/renode.py",
     "./scripts/west_commands/runners/silabs_commander.py",
@@ -1081,20 +1056,17 @@ exclude = [
     "./scripts/west_commands/runners/teensy.py",
     "./scripts/west_commands/runners/trace32.py",
     "./scripts/west_commands/runners/uf2.py",
-    "./scripts/west_commands/runners/xsdb.py",
     "./scripts/west_commands/runners/xtensa.py",
     "./scripts/west_commands/sdk.py",
     "./scripts/west_commands/shields.py",
     "./scripts/west_commands/sign.py",
     "./scripts/west_commands/simulate.py",
-    "./scripts/west_commands/spdx.py",
     "./scripts/west_commands/tests/conftest.py",
     "./scripts/west_commands/tests/test_blackmagicprobe.py",
     "./scripts/west_commands/tests/test_bossac.py",
     "./scripts/west_commands/tests/test_build.py",
     "./scripts/west_commands/tests/test_canopen_program.py",
     "./scripts/west_commands/tests/test_dediprog.py",
-    "./scripts/west_commands/tests/test_dfu_util.py",
     "./scripts/west_commands/tests/test_gd32isp.py",
     "./scripts/west_commands/tests/test_imports.py",
     "./scripts/west_commands/tests/test_mdb.py",
@@ -1107,11 +1079,6 @@ exclude = [
     "./scripts/west_commands/twister_cmd.py",
     "./scripts/west_commands/zcmake.py",
     "./scripts/west_commands/zephyr_ext_common.py",
-    "./scripts/west_commands/zspdx/cmakefileapi.py",
-    "./scripts/west_commands/zspdx/cmakefileapijson.py",
-    "./scripts/west_commands/zspdx/licenses.py",
-    "./scripts/west_commands/zspdx/walker.py",
-    "./scripts/west_commands/zspdx/writer.py",
     "./scripts/zephyr_module.py",
     "./soc/aspeed/ast10x0/tools/gen_uart_booting_image.py",
     "./soc/intel/intel_adsp/tools/cavstool.py",
@@ -1126,13 +1093,10 @@ exclude = [
     "./soc/silabs/silabs_sim3/sim3u/gen_crossbar_config.py",
     "./tests/bluetooth/classic/gap_s/pytest/test_gap_s.py",
     "./tests/bluetooth/classic/sdp_s/pytest/test_sdp.py",
-    "./tests/boot/with_mcumgr/pytest/test_downgrade_prevention.py",
     "./tests/boot/with_mcumgr/pytest/test_upgrade.py",
-    "./tests/boot/with_mcumgr/pytest/west_sign_wrapper.py",
     "./tests/kernel/timer/timer_behavior/pytest/saleae_logic2.py",
     "./tests/kernel/timer/timer_behavior/pytest/test_timer.py",
     "./tests/lib/devicetree/memory_region_flags/pytest/test_memory_region_flags.py",
-    "./tests/misc/check_init_priorities/validate_check_init_priorities_output.py",
     "./tests/net/lib/lwm2m/interop/pytest/conftest.py",
     "./tests/net/lib/lwm2m/interop/pytest/leshan.py",
     "./tests/net/lib/lwm2m/interop/pytest/test_blockwise.py",
@@ -1143,5 +1107,4 @@ exclude = [
     "./tests/net/socket/tls_configurations/pytest/test_app_vs_openssl.py",
     "./tests/net/socket/udp/generate-c-string.py",
     "./tests/subsys/debug/gdbstub/pytest/test_gdbstub.py",
-    "./tests/ztest/ztest_param/pytest/test_parameters.py",
 ]

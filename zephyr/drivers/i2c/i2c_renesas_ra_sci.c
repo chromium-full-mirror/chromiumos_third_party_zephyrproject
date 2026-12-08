@@ -88,11 +88,13 @@ extern void sci_i2c_rxi_isr(void);
 
 static int renesas_ra_sci_i2c_configure(const struct device *dev, uint32_t dev_config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct sci_i2c_data *data = (struct sci_i2c_data *const)dev->data;
 	fsp_err_t err;
 
 	if (!(dev_config & I2C_MODE_CONTROLLER)) {
-		LOG_ERR("Only I2C Master mode supported.");
+		LOG_ERR("Only I2C controller mode supported.");
 		return -EINVAL;
 	}
 
@@ -130,6 +132,8 @@ static int renesas_ra_sci_i2c_configure(const struct device *dev, uint32_t dev_c
 
 static int renesas_ra_sci_i2c_get_config(const struct device *dev, uint32_t *dev_config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct sci_i2c_data *data = (struct sci_i2c_data *const)dev->data;
 
 	*dev_config = data->dev_config;
@@ -141,6 +145,8 @@ static int renesas_ra_sci_i2c_get_config(const struct device *dev, uint32_t *dev
 static int renesas_ra_sci_i2c_transfer(const struct device *dev, struct i2c_msg *msgs,
 					 uint8_t num_msgs, uint16_t addr)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct sci_i2c_data *data = (struct sci_i2c_data *const)dev->data;
 	struct i2c_msg *current, *next;
 	i2c_master_addr_mode_t addr_mode = 0;
@@ -149,10 +155,6 @@ static int renesas_ra_sci_i2c_transfer(const struct device *dev, struct i2c_msg 
 	uint8_t *merge_buf = data->merge_buf;
 	struct i2c_msg tmp_msg;
 	uint16_t tmp_len;
-
-	if (!num_msgs) {
-		return 0;
-	}
 
 	/* Handle i2c burst write, restructure message to be compatible with HAL*/
 	if (num_msgs == 2) {
@@ -393,6 +395,8 @@ static int renesas_ra_sci_i2c_transfer_cb(const struct device *dev, struct i2c_m
 					    uint8_t num_msgs, uint16_t addr, i2c_callback_t cb,
 					    void *p_context)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct sci_i2c_data *data = dev->data;
 	int res = k_sem_take(&data->bus_lock, K_NO_WAIT);
 
@@ -442,6 +446,8 @@ static void renesas_ra_sci_i2c_callback(i2c_master_callback_args_t *p_args)
 
 static int renesas_ra_sci_i2c_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct sci_i2c_config *config = dev->config;
 	struct sci_i2c_data *data = (struct sci_i2c_data *)dev->data;
 	fsp_err_t fsp_err;
@@ -602,7 +608,7 @@ static void calc_sci_iic_clock_setting(const struct device *dev, const uint32_t 
 	clk_cfg->cycles_value = (uint8_t)sda_delay_counts;
 }
 
-static const struct i2c_driver_api renesas_ra_sci_i2c_driver_api = {
+static DEVICE_API(i2c, renesas_ra_sci_i2c_driver_api) = {
 	.configure = renesas_ra_sci_i2c_configure,
 	.get_config = renesas_ra_sci_i2c_get_config,
 	.transfer = renesas_ra_sci_i2c_transfer,

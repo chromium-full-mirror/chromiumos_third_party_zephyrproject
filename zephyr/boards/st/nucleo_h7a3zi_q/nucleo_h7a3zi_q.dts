@@ -11,8 +11,8 @@
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 
 / {
-	model = "STMicroelectronics STM32H7A3ZI-Q-NUCLEO board";
 	compatible = "st,stm32h7a3zi-q-nucleo";
+	model = "STMicroelectronics STM32H7A3ZI-Q-NUCLEO board";
 
 	chosen {
 		zephyr,console = &usart3;
@@ -98,6 +98,12 @@
 	power-supply = "smps-direct";
 };
 
+&spi1 {
+	pinctrl-0 = <&spi1_sck_pa5 &spi1_miso_pa6 &spi1_mosi_pa7>;
+	pinctrl-names = "default";
+	cs-gpios = <&gpiod 14 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+};
+
 &lpuart1 {
 	pinctrl-0 = <&lpuart1_tx_pb6 &lpuart1_rx_pb7>;
 	pinctrl-names = "default";
@@ -121,17 +127,21 @@
 	status = "okay";
 
 	pwm12: pwm {
-		status = "okay";
 		pinctrl-names = "default";
 		pinctrl-0 = <&tim12_ch1_pb14>;
+		status = "okay";
 	};
+};
+
+&adc12_common {
+	st,adc-clock-source = "SYNC";
+	st,adc-prescaler = <4>;
+	status = "okay";
 };
 
 &adc1 {
 	pinctrl-0 = <&adc1_inp15_pa3>;
 	pinctrl-names = "default";
-	st,adc-clock-source = "SYNC";
-	st,adc-prescaler = <4>;
 	status = "okay";
 };
 
@@ -142,5 +152,13 @@ zephyr_udc0: &usbotg_hs {
 };
 
 &rng {
+	status = "okay";
+};
+
+&dma1 {
+	status = "okay";
+};
+
+&dmamux1 {
 	status = "okay";
 };

@@ -4,8 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/**
+ * @file
+ * @brief ESP32-C3 GPIO signal map definitions
+ * @ingroup pinctrl_esp32c3
+ */
+
 #ifndef ZEPHYR_INCLUDE_DT_BINDINGS_PINCTRL_ESP32C3_GPIO_SIGMAP_H_
 #define ZEPHYR_INCLUDE_DT_BINDINGS_PINCTRL_ESP32C3_GPIO_SIGMAP_H_
+
+/** @cond INTERNAL_HIDDEN */
 
 #define ESP_NOSIG                       ESP_SIG_INVAL
 
@@ -95,6 +103,7 @@
 #define ESP_GPIO_SD1_OUT                56
 #define ESP_GPIO_SD2_OUT                57
 #define ESP_GPIO_SD3_OUT                58
+#define ESP_I2SO_SD1_OUT                59
 #define ESP_FSPICLK_IN                  63
 #define ESP_FSPICLK_OUT                 63
 #define ESP_FSPIQ_IN                    64
@@ -176,5 +185,7 @@
 #define ESP_SPICS1_OUT                  126
 #define ESP_SIG_GPIO_OUT                128
 #define ESP_GPIO_MAP_DATE               0x2006130
+
+/** @endcond */
 
 #endif  /* ZEPHYR_INCLUDE_DT_BINDINGS_PINCTRL_ESP32C3_GPIO_SIGMAP_H_ */

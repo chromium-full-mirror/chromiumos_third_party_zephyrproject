@@ -72,6 +72,7 @@ set_property(TARGET compiler-cpp PROPERTY dialect_cpp2a)
 set_property(TARGET compiler-cpp PROPERTY dialect_cpp20)
 set_property(TARGET compiler-cpp PROPERTY dialect_cpp2b)
 set_property(TARGET compiler-cpp PROPERTY dialect_cpp23)
+set_property(TARGET compiler-cpp PROPERTY dialect_cpp26)
 
 # Flag for disabling strict aliasing rule in C and C++
 set_compiler_property(PROPERTY no_strict_aliasing)
@@ -99,11 +100,18 @@ set_compiler_property(PROPERTY no_printf_return_value)
 # Flags for coverage generation
 set_compiler_property(PROPERTY coverage)
 
+# Compiler-specific flags for heap KASAN (-fsanitize=kernel-address + tuning params).
+set_compiler_property(PROPERTY heap_kasan)
+
+# Flag to disable heap KASAN instrumentation on a specific source file.
+set_compiler_property(PROPERTY no_heap_kasan)
+
 # Security canaries flags.
 set_compiler_property(PROPERTY security_canaries)
 set_compiler_property(PROPERTY security_canaries_strong)
 set_compiler_property(PROPERTY security_canaries_all)
 set_compiler_property(PROPERTY security_canaries_explicit)
+set_compiler_property(PROPERTY security_canaries_none)
 
 set_compiler_property(PROPERTY security_fortify_compile_time)
 set_compiler_property(PROPERTY security_fortify_run_time)
@@ -139,6 +147,9 @@ set_property(TARGET asm PROPERTY imacros)
 
 # Compiler flag for disabling pointer arithmetic warnings
 set_compiler_property(PROPERTY warning_no_pointer_arithmetic)
+
+# Compiler flag for disabling misleading indentation warnings
+set_compiler_property(PROPERTY warning_no_misleading_indentation)
 
 # Compiler flags for disabling position independent code / executable
 set_compiler_property(PROPERTY no_position_independent)
@@ -177,3 +188,8 @@ set_compiler_property(PROPERTY no_data_sections)
 
 # Compiler flag to enable function instrumentation
 set_compiler_property(PROPERTY func_instrumentation)
+
+# Compiler flags to enable or disable code generation of VLIW
+# (Very Long Instruction Word) instructions.
+set_compiler_property(PROPERTY generate_vliw)
+set_compiler_property(PROPERTY no_generate_vliw)

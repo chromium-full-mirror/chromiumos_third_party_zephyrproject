@@ -290,7 +290,7 @@ static void store_turbo_log0(uint16_t m_id, uint16_t id, uint64_t *ts, uint16_t 
 		.data = 0};
 	static const size_t wlen = sizeof(packet) / sizeof(uint32_t);
 
-	mpsc_pbuf_put_data(&demux.pbuf, (const uint32_t *)&packet, wlen);
+	(void)mpsc_pbuf_write_data(&demux.pbuf, (const uint32_t *)&packet, wlen, K_NO_WAIT);
 }
 
 static void store_turbo_log1(uint16_t m_id, uint16_t id, uint64_t *ts, uint32_t data)
@@ -307,7 +307,7 @@ static void store_turbo_log1(uint16_t m_id, uint16_t id, uint64_t *ts, uint32_t 
 		.data = data};
 	static const size_t wlen = sizeof(packet) / sizeof(uint32_t);
 
-	mpsc_pbuf_put_data(&demux.pbuf, (const uint32_t *)&packet, wlen);
+	(void)mpsc_pbuf_write_data(&demux.pbuf, (const uint32_t *)&packet, wlen, K_NO_WAIT);
 }
 
 static void store_tracepoint(uint16_t m_id, uint16_t id, uint64_t *ts, uint32_t *data)
@@ -322,7 +322,7 @@ static void store_tracepoint(uint16_t m_id, uint16_t id, uint64_t *ts, uint32_t 
 					       .data = data ? *data : 0};
 	static const size_t wlen = sizeof(packet) / sizeof(uint32_t);
 
-	mpsc_pbuf_put_data(&demux.pbuf, (const uint32_t *)&packet, wlen);
+	(void)mpsc_pbuf_write_data(&demux.pbuf, (const uint32_t *)&packet, wlen, K_NO_WAIT);
 }
 
 static void log_frontend_stmesp_demux_hw_event(uint64_t *ts, uint8_t data)
@@ -334,7 +334,7 @@ static void log_frontend_stmesp_demux_hw_event(uint64_t *ts, uint8_t data)
 					    .evt = data};
 	static const size_t wlen = sizeof(packet) / sizeof(uint32_t);
 
-	mpsc_pbuf_put_data(&demux.pbuf, (const uint32_t *)&packet, wlen);
+	(void)mpsc_pbuf_write_data(&demux.pbuf, (const uint32_t *)&packet, wlen, K_NO_WAIT);
 }
 
 /* Check if there are any active messages which are not completed for a significant
@@ -374,7 +374,7 @@ int log_frontend_stmesp_demux_log0(uint16_t source_id, uint64_t *ts)
 	}
 
 	if (demux.curr_m_ch == M_CH_INVALID) {
-		return -EINVAL;
+		return -EBADMSG;
 	}
 
 	if (demux.curr != NULL) {
@@ -382,14 +382,14 @@ int log_frontend_stmesp_demux_log0(uint16_t source_id, uint64_t *ts)
 		 * mark as incompleted if not all data is received.
 		 */
 		log_frontend_stmesp_demux_packet_end();
-		return -EINVAL;
+		return -EBADMSG;
 	}
 
 	uint16_t ch = demux.curr_m_ch & C_ID_MASK;
 	uint16_t m = get_major_id(demux.curr_m_ch >> M_ID_OFF);
 
 	if (ch < CONFIG_LOG_FRONTEND_STMESP_TURBO_LOG_BASE) {
-		return -EINVAL;
+		return -EBADMSG;
 	}
 
 	store_turbo_log0(m, ch, ts, source_id);
@@ -439,7 +439,7 @@ const char *log_frontend_stmesp_demux_str_get(uint32_t m_id, uint16_t s_id)
 	uintptr_t *log_str_start = NULL;
 
 	if (demux.m_ids[m_id] == APP_M_ID) {
-		log_str_start = (uintptr_t *)TYPE_SECTION_START(log_stmesp_ptr);
+		log_str_start = (uintptr_t *)TYPE_SECTION_START(log_str_ptr);
 	} else if (m_id == demux.coproc_sources[0].m_id) {
 		log_str_start = demux.coproc_sources[0].data.log_str_section;
 	} else if (m_id == demux.coproc_sources[1].m_id) {
@@ -464,14 +464,17 @@ int log_frontend_stmesp_demux_packet_start(uint32_t *data, uint64_t *ts)
 	int err;
 
 	if (demux.curr_m_ch == M_CH_INVALID) {
-		return -EINVAL;
+		return -EBADMSG;
 	}
 
 	if (demux.curr_m_ch == M_CH_HW_EVENT) {
-		/* HW event */
-		log_frontend_stmesp_demux_hw_event(ts, (uint8_t)*data);
-
-		return 1;
+		if (data) {
+			/* HW event */
+			log_frontend_stmesp_demux_hw_event(ts, (uint8_t)*data);
+			return 1;
+		} else {
+			return -EBADMSG;
+		}
 	}
 
 	uint16_t ch = demux.curr_m_ch & C_ID_MASK;
@@ -484,7 +487,7 @@ int log_frontend_stmesp_demux_packet_start(uint32_t *data, uint64_t *ts)
 
 		if (src->data_cnt >= 2) {
 			/* Unexpected packet. */
-			return -EINVAL;
+			return -EBADMSG;
 		}
 
 		src->m_id = m;
@@ -497,7 +500,7 @@ int log_frontend_stmesp_demux_packet_start(uint32_t *data, uint64_t *ts)
 		 * mark as incompleted if not all data is received.
 		 */
 		log_frontend_stmesp_demux_packet_end();
-		return -EINVAL;
+		return -EBADMSG;
 	}
 
 	if (ch >= CONFIG_LOG_FRONTEND_STMESP_TP_CHAN_BASE) {
@@ -509,6 +512,12 @@ int log_frontend_stmesp_demux_packet_start(uint32_t *data, uint64_t *ts)
 		}
 
 		return 1;
+	} else if (data == NULL) {
+		/* It may happen that FLAGTS is received but only because of postponing
+		 * of timestamp injection. In that case we can interpret is as a packet end.
+		 */
+		log_frontend_stmesp_demux_packet_end();
+		return 0;
 	}
 
 	union log_frontend_stmesp_demux_header hdr = {.raw = *data};
@@ -633,10 +642,12 @@ void log_frontend_stmesp_demux_reset(void)
 		entry->packet->content_invalid = 1;
 		mpsc_pbuf_commit(&demux.pbuf, p.generic);
 		demux.dropped++;
-		demux.curr_m_ch = M_CH_INVALID;
 
 		k_mem_slab_free(&demux.mslab, entry);
 	}
+	demux.curr_m_ch = M_CH_INVALID;
+	demux.curr = NULL;
+	skip = true;
 }
 
 bool log_frontend_stmesp_demux_is_idle(void)

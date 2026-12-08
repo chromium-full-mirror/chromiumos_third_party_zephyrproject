@@ -6,6 +6,7 @@
 
 #define DT_DRV_COMPAT microchip_xec_qmspi
 
+#include <zephyr/irq.h>
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(spi_xec, CONFIG_SPI_LOG_LEVEL);
 
@@ -13,7 +14,7 @@ LOG_MODULE_REGISTER(spi_xec, CONFIG_SPI_LOG_LEVEL);
 #include <errno.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/spi.h>
-#include <zephyr/drivers/spi/rtio.h>
+#include "spi_rtio.h"
 #include <zephyr/drivers/pinctrl.h>
 #include <soc.h>
 
@@ -189,7 +190,7 @@ static int qmspi_configure(const struct device *dev,
 		return -ENOTSUP;
 	}
 
-	if (config->operation & (SPI_TRANSFER_LSB | SPI_OP_MODE_SLAVE
+	if (config->operation & (SPI_TRANSFER_LSB | SPI_OP_MODE_PERIPHERAL
 				 | SPI_MODE_LOOP)) {
 		return -ENOTSUP;
 	}
@@ -645,7 +646,7 @@ static int qmspi_init(const struct device *dev)
 	MCHP_GIRQ_SRC_CLR(cfg->girq, cfg->girq_pos);
 
 	MCHP_GIRQ_BLK_CLREN(cfg->girq);
-	NVIC_ClearPendingIRQ(cfg->girq_nvic_direct);
+	k_irq_clear_pending(cfg->girq_nvic_direct);
 
 	err = spi_context_cs_configure_all(&data->ctx);
 	if (err < 0) {

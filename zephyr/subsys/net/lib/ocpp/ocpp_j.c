@@ -9,44 +9,6 @@
 #include <zephyr/data/json.h>
 #include <zephyr/random/random.h>
 
-static int extract_string_field(char *out_buf, int outlen, char *token)
-{
-	char *end;
-
-	if (out_buf == NULL || token == NULL) {
-		return -EINVAL;
-	}
-
-	strncpy(out_buf, token + 1, outlen - 1);
-	end = strchr(out_buf, '"');
-	if (end != NULL) {
-		*end = '\0';
-	}
-
-	return 0;
-}
-
-static int extract_payload(char *msg, int msglen)
-{
-	size_t len;
-	char *start = strchr(msg, '{');
-	char *end = strrchr(msg, '}');
-
-	if (start == NULL || end == NULL || end < start) {
-		return -EINVAL;
-	}
-
-	len = end - start + 1;
-	if (len >= msglen) {
-		return -ENOMEM;
-	}
-
-	memmove(msg, start, len);
-	msg[len] = '\0';
-
-	return 0;
-}
-
 static int frame_rpc_call_req(char *rpcbuf, int len, int pdu,
 			      uint32_t ses, char *pdumsg)
 {
@@ -64,8 +26,8 @@ static int frame_rpc_call_req(char *rpcbuf, int len, int pdu,
 
 	/* Encode OCPP Call Request msg: [2,"<UID>","<Action>",<Payload>] */
 	ret = snprintk(rpcbuf, len,
-		       "[2,\"%s\",\"%s\",%s]",
-		       uid, action, pdumsg);
+		       "[%c,\"%s\",\"%s\",%s]",
+		       OCPP_WAMP_RPC_REQ, uid, action, pdumsg);
 
 	if (ret < 0 || ret >= len) {
 		return -ENOMEM;
@@ -80,7 +42,9 @@ static int frame_rpc_call_res(char *rpcbuf, int len,
 	int ret;
 
 	/* Encode OCPP Call Result msg: [3,"<UID>",<Payload>] */
-	ret = snprintk(rpcbuf, len, "[3,\"%s\",%s]", uid, pdumsg);
+	ret = snprintk(rpcbuf, len,
+		       "[%c,\"%s\",%s]",
+		       OCPP_WAMP_RPC_RESP, uid, pdumsg);
 
 	if (ret < 0 || ret >= len) {
 		return -ENOMEM;
@@ -221,7 +185,7 @@ static int frame_bootnotif_msg(char *buf, int len,
 }
 
 static int frame_meter_val_msg(char *buf, int len, struct ocpp_session *ses, char *timestamp,
-			       char *val, char *measurand, char *unit)
+			       char *val, const char *measurand, const char *unit)
 {
 	int ret;
 	char tmp_buf[JSON_MSG_BUF_512];
@@ -389,6 +353,45 @@ static int frame_start_txn_msg(char *buf, int len, struct ocpp_session *ses,
 	return 0;
 }
 
+static int frame_status_notification_msg(char *buf, int len, struct ocpp_session *ses, int conn_id,
+					 const char *status, const char *error, char *timestamp)
+{
+	int ret;
+	char tmp_buf[JSON_MSG_BUF_256];
+
+	struct json_ocpp_status_notif_msg msg = {
+		.connector_id = conn_id,
+		.error_code = error,
+		.status = status,
+		.timestamp = timestamp,
+	};
+
+	struct json_obj_descr descr[] = {
+		JSON_OBJ_DESCR_PRIM_NAMED(struct json_ocpp_status_notif_msg, "connectorId",
+					  connector_id, JSON_TOK_NUMBER),
+		JSON_OBJ_DESCR_PRIM_NAMED(struct json_ocpp_status_notif_msg, "errorCode",
+					  error_code, JSON_TOK_STRING),
+		JSON_OBJ_DESCR_PRIM_NAMED(struct json_ocpp_status_notif_msg, "status",
+					  status, JSON_TOK_STRING),
+		JSON_OBJ_DESCR_PRIM_NAMED(struct json_ocpp_status_notif_msg, "timestamp",
+					  timestamp, JSON_TOK_STRING),
+	};
+
+	ret = json_obj_encode_buf(descr, ARRAY_SIZE(descr), &msg,
+				  tmp_buf, sizeof(tmp_buf));
+	if (ret < 0) {
+		return ret;
+	}
+
+	ret = frame_rpc_call_req(buf, len, PDU_STATUS_NOTIFICATION,
+				 (uintptr_t)ses, tmp_buf);
+	if (ret < 0) {
+		return ret;
+	}
+
+	return 0;
+}
+
 static int frame_getconfig_msg(char *buf, int len, char *key, char *val,
 			       bool is_rw, char *uid)
 {
@@ -441,7 +444,7 @@ static int frame_getconfig_msg(char *buf, int len, char *key, char *val,
 	return 0;
 }
 
-static int frame_status_resp_msg(char *buf, int len, char *res, char *uid)
+static int frame_status_resp_msg(char *buf, int len, const char *res, char *uid)
 {
 	int ret;
 	char tmp_buf[JSON_MSG_BUF_128];
@@ -473,64 +476,78 @@ static int frame_status_resp_msg(char *buf, int len, char *res, char *uid)
 int parse_rpc_msg(char *msg, int msglen, char *uid, int uidlen,
 		  int *pdu, bool *is_rsp)
 {
-	int ret;
-	char local_buf[JSON_MSG_BUF_512];
-	char action[JSON_MSG_BUF_128];
-	char *token;
-	char *saveptr = NULL;
-	int rpc_id = -1;
+	struct json_ocpp_call_res_msg call_res_msg = { 0 };
+	struct json_ocpp_call_req_msg call_req_msg = { 0 };
+	int ret = 0;
 
-	if (msg == NULL || uid == NULL || pdu == NULL || is_rsp == NULL) {
+	if (msg == NULL || uid == NULL || pdu == NULL || is_rsp == NULL || msglen < 2) {
 		return -EINVAL;
 	}
 
-	memcpy(local_buf, msg + 1, sizeof(local_buf) - 1);
-	local_buf[sizeof(local_buf) - 1] = '\0';
+	switch (msg[1]) {
+	case OCPP_WAMP_RPC_REQ: {
+		call_req_msg.count = 4;
+		struct json_mixed_arr_descr call_req_descr[] = {
+			JSON_MIXED_ARR_DESCR_PRIM(struct json_ocpp_call_req_msg,
+						  call_req, JSON_TOK_INT, count),
+			JSON_MIXED_ARR_DESCR_PRIM(struct json_ocpp_call_req_msg,
+						  uid, JSON_TOK_STRING, count),
+			JSON_MIXED_ARR_DESCR_PRIM(struct json_ocpp_call_req_msg,
+						  action, JSON_TOK_STRING, count),
+			JSON_MIXED_ARR_DESCR_PRIM(struct json_ocpp_call_req_msg,
+						  payload, JSON_TOK_ENCODED_OBJ, count),
+		};
 
-	token = strtok_r(local_buf, ",", &saveptr);
-	if (token == NULL) {
-		return -EINVAL;
-	}
-
-	rpc_id = *token - '0';
-
-	token = strtok_r(NULL, ",", &saveptr);
-	if (token == NULL) {
-		return -EINVAL;
-	}
-
-	ret = extract_string_field(uid, uidlen, token);
-	if (ret < 0) {
-		return ret;
-	}
-
-	switch (rpc_id + '0') {
-	case OCPP_WAMP_RPC_REQ:
-		token = strtok_r(NULL, ",", &saveptr);
-		if (token == NULL) {
-			return -EINVAL;
-		}
-
-		ret = extract_string_field(action, sizeof(action), token);
-		if (ret < 0) {
+		ret = json_mixed_arr_parse(msg, msglen, call_req_descr,
+					   ARRAY_SIZE(call_req_descr), &call_req_msg);
+		if (ret != ARRAY_SIZE(call_req_descr)) {
 			return ret;
 		}
-		*pdu = ocpp_find_pdu_from_literal(action);
-		__fallthrough;
 
-	case OCPP_WAMP_RPC_RESP:
-		*is_rsp = rpc_id - 2;
-		ret = extract_payload(msg, msglen);
-		if (ret < 0) {
-			return ret;
-		}
+		*is_rsp = false;
+		*pdu = ocpp_find_pdu_from_literal(call_req_msg.action);
+		strncpy(uid, call_req_msg.uid, uidlen - 1);
+		uid[uidlen - 1] = '\0';
+
+		memmove(msg, call_req_msg.payload, strlen(call_req_msg.payload) + 1);
+		memset(msg + strlen(msg) + 1, 0, msglen - strlen(msg) - 1);
 		break;
+	}
 
-	case OCPP_WAMP_RPC_ERR:
+	case OCPP_WAMP_RPC_RESP: {
+		call_res_msg.count = 3;
+		struct json_mixed_arr_descr call_res_descr[] = {
+			JSON_MIXED_ARR_DESCR_PRIM(struct json_ocpp_call_res_msg,
+						  call_res, JSON_TOK_INT, count),
+			JSON_MIXED_ARR_DESCR_PRIM(struct json_ocpp_call_res_msg,
+						  uid, JSON_TOK_STRING, count),
+			JSON_MIXED_ARR_DESCR_PRIM(struct json_ocpp_call_res_msg,
+						  payload, JSON_TOK_ENCODED_OBJ, count),
+		};
+
+		ret = json_mixed_arr_parse(msg, msglen, call_res_descr,
+					   ARRAY_SIZE(call_res_descr), &call_res_msg);
+		if (ret != ARRAY_SIZE(call_res_descr)) {
+			return ret;
+		}
+
+		*is_rsp = true;
+		*pdu = -1;
+		strncpy(uid, call_res_msg.uid, uidlen - 1);
+		uid[uidlen - 1] = '\0';
+
+		memmove(msg, call_res_msg.payload, strlen(call_res_msg.payload) + 1);
+		memset(msg + strlen(msg) + 1, 0, msglen - strlen(msg) - 1);
+		break;
+	}
+
+	case OCPP_WAMP_RPC_ERR: {
 		__fallthrough;
+	}
 
-	default:
+	default: {
 		return -EINVAL;
+	}
 	}
 
 	return 0;
@@ -590,12 +607,14 @@ static int parse_idtag_info(char *json, struct ocpp_idtag_info *idtag_info)
 
 	if (parsed.json_id_tag_info.parent_id_tag != NULL) {
 		strncpy(idtag_info->p_idtag, parsed.json_id_tag_info.parent_id_tag,
-			sizeof(idtag_info->p_idtag));
+			sizeof(idtag_info->p_idtag) - 1);
+		idtag_info->p_idtag[sizeof(idtag_info->p_idtag) - 1] = '\0';
 	}
 
 	if (parsed.json_id_tag_info.expiry_date != NULL) {
 		strncpy(idtag_info->exptime, parsed.json_id_tag_info.expiry_date,
-			sizeof(idtag_info->exptime));
+			sizeof(idtag_info->exptime) - 1);
+		idtag_info->exptime[sizeof(idtag_info->exptime) - 1] = '\0';
 	}
 
 	return 0;
@@ -737,7 +756,8 @@ static int parse_getconfig_msg(char *json, char *key)
 
 	/* key is optional so return success*/
 	if (payload.key[0] != NULL) {
-		strcpy(key, payload.key[0]);
+		strncpy(key, payload.key[0], CISTR50 - 1);
+		key[CISTR50 - 1] = '\0';
 	}
 
 	return 0;
@@ -766,7 +786,9 @@ static int parse_changeconfig_msg(char *json, char *key, char *val)
 	}
 
 	strncpy(key, payload.val1, CISTR50);
+	key[CISTR50] = '\0';
 	strncpy(val, payload.val2, CISTR500);
+	val[CISTR500] = '\0';
 
 	return 0;
 }
@@ -795,7 +817,8 @@ static int parse_remote_start_txn_msg(char *json,
 		return -EINVAL;
 	}
 
-	strncpy(idtag, payload.val2, CISTR50);
+	strncpy(idtag, payload.val2, CISTR50 - 1);
+	idtag[CISTR50 - 1] = '\0';
 	*idcon = payload.val1;
 
 	return 0;
@@ -847,36 +870,136 @@ static int parse_unlock_connectormsg(char *json, int *idcon)
 	return 0;
 }
 
-static ocpp_msg_fp_t ocpp_json_parser[PDU_MSG_END] = {
-	[PDU_BOOTNOTIFICATION]	= (ocpp_msg_fp_t)parse_bootnotification_msg,
-	[PDU_AUTHORIZE]		= (ocpp_msg_fp_t)parse_authorize_msg,
-	[PDU_START_TRANSACTION]	= (ocpp_msg_fp_t)parse_start_txn_msg,
-	[PDU_STOP_TRANSACTION]	= (ocpp_msg_fp_t)parse_authorize_msg,
-	[PDU_METER_VALUES]	= NULL,
-	[PDU_HEARTBEAT]		= (ocpp_msg_fp_t)parse_heartbeat_msg,
-	[PDU_GET_CONFIGURATION]	= (ocpp_msg_fp_t)parse_getconfig_msg,
-	[PDU_CHANGE_CONFIGURATION]	= (ocpp_msg_fp_t)parse_changeconfig_msg,
-	[PDU_REMOTE_START_TRANSACTION]	= (ocpp_msg_fp_t)parse_remote_start_txn_msg,
-	[PDU_REMOTE_STOP_TRANSACTION]	= (ocpp_msg_fp_t)parse_remote_stop_txn_msg,
-	[PDU_UNLOCK_CONNECTOR]	= (ocpp_msg_fp_t)parse_unlock_connectormsg,
-};
-
-static ocpp_msg_fp_t ocpp_json_frame[PDU_MSG_END] = {
-	[PDU_BOOTNOTIFICATION]	=  (ocpp_msg_fp_t)frame_bootnotif_msg,
-	[PDU_AUTHORIZE]		=  (ocpp_msg_fp_t)frame_authorize_msg,
-	[PDU_START_TRANSACTION]	=  (ocpp_msg_fp_t)frame_start_txn_msg,
-	[PDU_STOP_TRANSACTION]	=  (ocpp_msg_fp_t)frame_stop_txn_msg,
-	[PDU_METER_VALUES]	=  (ocpp_msg_fp_t)frame_meter_val_msg,
-	[PDU_HEARTBEAT]		=  (ocpp_msg_fp_t)frame_heartbeat_msg,
-	[PDU_GET_CONFIGURATION]	=  (ocpp_msg_fp_t)frame_getconfig_msg,
-	[PDU_CHANGE_CONFIGURATION] (ocpp_msg_fp_t)frame_status_resp_msg,
-	[PDU_REMOTE_START_TRANSACTION]	= (ocpp_msg_fp_t)frame_status_resp_msg,
-	[PDU_REMOTE_STOP_TRANSACTION]	= (ocpp_msg_fp_t)frame_status_resp_msg,
-	[PDU_UNLOCK_CONNECTOR]	= (ocpp_msg_fp_t)frame_status_resp_msg,
-};
-
-void ocpp_parser_init(ocpp_msg_fp_t **cfn, ocpp_msg_fp_t **pfn)
+static int parse_reset_msg(char *json, enum ocpp_reset_type *type)
 {
-	*pfn = ocpp_json_parser;
-	*cfn = ocpp_json_frame;
+	int ret;
+
+	struct json_obj_descr descr[] = {
+		JSON_OBJ_DESCR_PRIM_NAMED(struct json_common_payload_field_str, "type",
+					  val1, JSON_TOK_STRING),
+	};
+
+	struct json_common_payload_field_str payload = { 0 };
+
+	ret = json_obj_parse(json, strlen(json), descr, ARRAY_SIZE(descr), &payload);
+	if (ret < 0) {
+		return ret;
+	}
+
+	if (payload.val1 == NULL) {
+		return -EINVAL;
+	}
+
+	if (strcmp(payload.val1, "Hard") == 0) {
+		*type = OCPP_RESET_HARD;
+	} else if (strcmp(payload.val1, "Soft") == 0) {
+		*type = OCPP_RESET_SOFT;
+	} else {
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+static int parse_change_availability_msg(char *json, int *idcon,
+					 enum ocpp_availability_type *type)
+{
+	int ret;
+
+	struct json_obj_descr descr[] = {
+		JSON_OBJ_DESCR_PRIM_NAMED(struct json_common_payload_field, "connectorId",
+					  val1, JSON_TOK_NUMBER),
+		JSON_OBJ_DESCR_PRIM_NAMED(struct json_common_payload_field, "type",
+					  val2, JSON_TOK_STRING),
+	};
+
+	struct json_common_payload_field payload = { 0 };
+
+	ret = json_obj_parse(json, strlen(json), descr, ARRAY_SIZE(descr), &payload);
+	if (ret < 0) {
+		return ret;
+	}
+
+	if ((ret & (BIT(0) | BIT(1))) != (BIT(0) | BIT(1)) ||
+	    payload.val2 == NULL) {
+		return -EINVAL;
+	}
+
+	if (strcmp(payload.val2, "Operative") == 0) {
+		*type = OCPP_AVAILABILITY_OPERATIVE;
+	} else if (strcmp(payload.val2, "Inoperative") == 0) {
+		*type = OCPP_AVAILABILITY_INOPERATIVE;
+	} else {
+		return -EINVAL;
+	}
+
+	*idcon = payload.val1;
+
+	return 0;
+}
+
+static int parse_data_transfer_msg(char *json, const char **vendor,
+				   const char **msgid, const char **data)
+{
+	int ret;
+
+	struct json_obj_descr descr[] = {
+		JSON_OBJ_DESCR_PRIM_NAMED(struct json_ocpp_datatransfer_msg, "vendorId",
+					  vendor_id, JSON_TOK_STRING),
+		JSON_OBJ_DESCR_PRIM_NAMED(struct json_ocpp_datatransfer_msg, "messageId",
+					  message_id, JSON_TOK_STRING),
+		JSON_OBJ_DESCR_PRIM_NAMED(struct json_ocpp_datatransfer_msg, "data",
+					  data, JSON_TOK_STRING),
+	};
+
+	struct json_ocpp_datatransfer_msg payload = { 0 };
+
+	ret = json_obj_parse(json, strlen(json), descr, ARRAY_SIZE(descr), &payload);
+	if (ret < 0) {
+		return ret;
+	}
+
+	/* vendorId is mandatory, messageId and data are optional */
+	if (payload.vendor_id == NULL) {
+		return -EINVAL;
+	}
+
+	*vendor = payload.vendor_id;
+	*msgid = payload.message_id;
+	*data = payload.data;
+
+	return 0;
+}
+
+static const struct ocpp_parse_ops ocpp_json_parser = {
+	.bootnotif = parse_bootnotification_msg,
+	.authorize = parse_authorize_msg,
+	.start_txn = parse_start_txn_msg,
+	.heartbeat = parse_heartbeat_msg,
+	.getconfig = parse_getconfig_msg,
+	.changeconfig = parse_changeconfig_msg,
+	.remote_start_txn = parse_remote_start_txn_msg,
+	.remote_stop_txn = parse_remote_stop_txn_msg,
+	.unlock_connector = parse_unlock_connectormsg,
+	.reset = parse_reset_msg,
+	.change_availability = parse_change_availability_msg,
+	.data_transfer = parse_data_transfer_msg,
+};
+
+static const struct ocpp_frame_ops ocpp_json_frame = {
+	.bootnotif = frame_bootnotif_msg,
+	.authorize = frame_authorize_msg,
+	.start_txn = frame_start_txn_msg,
+	.stop_txn = frame_stop_txn_msg,
+	.meter_val = frame_meter_val_msg,
+	.heartbeat = frame_heartbeat_msg,
+	.status_notif = frame_status_notification_msg,
+	.getconfig = frame_getconfig_msg,
+	.status_resp = frame_status_resp_msg,
+};
+
+void ocpp_parser_init(const struct ocpp_frame_ops **cfn, const struct ocpp_parse_ops **pfn)
+{
+	*pfn = &ocpp_json_parser;
+	*cfn = &ocpp_json_frame;
 }

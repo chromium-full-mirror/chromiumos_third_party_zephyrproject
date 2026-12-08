@@ -11,12 +11,18 @@
 #include <zephyr/irq_multilevel.h>
 #include <zephyr/sw_isr_table.h>
 #include <zephyr/pm/pm.h>
-
-#ifdef CONFIG_RISCV_HAS_PLIC
-#include <zephyr/drivers/interrupt_controller/riscv_plic.h>
-#endif
+#include <zephyr/platform/hooks.h>
 
 LOG_MODULE_DECLARE(os, CONFIG_KERNEL_LOG_LEVEL);
+
+/*
+ * Default no-op. Interrupt controllers and SoCs override this to log the
+ * interrupt line that caused the spurious interrupt.
+ */
+void __weak z_riscv_log_saved_info(unsigned long cause)
+{
+	ARG_UNUSED(cause);
+}
 
 FUNC_NORETURN void z_irq_spurious(const void *unused)
 {
@@ -26,24 +32,25 @@ FUNC_NORETURN void z_irq_spurious(const void *unused)
 
 	CODE_UNREACHABLE;
 #else
-	unsigned long mcause;
+	unsigned long cause;
 
 	ARG_UNUSED(unused);
 
-	mcause = csr_read(mcause);
-
-	mcause &= CONFIG_RISCV_MCAUSE_EXCEPTION_MASK;
-
-	LOG_ERR("Spurious interrupt detected! IRQ: %ld", mcause);
-#if defined(CONFIG_RISCV_HAS_PLIC)
-	if (mcause == RISCV_IRQ_MEXT) {
-		unsigned int save_irq = riscv_plic_get_irq();
-		const struct device *save_dev = riscv_plic_get_dev();
-
-		LOG_ERR("PLIC interrupt line causing the IRQ: %d (%p)", save_irq, save_dev);
-	}
+#ifdef CONFIG_RISCV_S_MODE
+	cause = csr_read(scause);
+#else
+	cause = csr_read(mcause);
 #endif
+
+	cause &= CONFIG_RISCV_MCAUSE_EXCEPTION_MASK;
+
+	LOG_ERR("Spurious interrupt detected! cause: %ld", cause);
+	z_riscv_log_saved_info(cause);
+
+	soc_spurious_irq_hook();
+
 	z_riscv_fatal_error(K_ERR_SPURIOUS_IRQ, NULL);
+	CODE_UNREACHABLE;
 #endif /* CONFIG_EMPTY_IRQ_SPURIOUS */
 }
 
@@ -54,7 +61,8 @@ int arch_irq_connect_dynamic(unsigned int irq, unsigned int priority,
 {
 	z_isr_install(irq + CONFIG_RISCV_RESERVED_IRQ_ISR_TABLES_OFFSET, routine, parameter);
 
-#if defined(CONFIG_RISCV_HAS_PLIC) || defined(CONFIG_RISCV_HAS_CLIC)
+#if defined(CONFIG_RISCV_HAS_PLIC) || defined(CONFIG_RISCV_HAS_CLIC) ||                            \
+	defined(CONFIG_RISCV_HAS_AIA)
 	z_riscv_irq_priority_set(irq, priority, flags);
 #else
 	ARG_UNUSED(flags);

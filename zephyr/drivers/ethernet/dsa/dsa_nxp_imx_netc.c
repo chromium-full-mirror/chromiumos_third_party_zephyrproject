@@ -1,6 +1,5 @@
 /*
- * Copyright 2025 NXP
- *
+ * SPDX-FileCopyrightText: Copyright 2025-2026 NXP
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -8,12 +7,12 @@
 LOG_MODULE_REGISTER(dsa_netc, CONFIG_ETHERNET_LOG_LEVEL);
 
 #include <zephyr/net/dsa_core.h>
-#include <zephyr/net/dsa_tag_netc.h>
 #include <zephyr/drivers/pinctrl.h>
-#include <zephyr/drivers/ethernet/nxp_imx_netc.h>
+#include "../nxp_imx_netc/nxp_imx_netc.h"
 #include <zephyr/dt-bindings/ethernet/dsa_tag_proto.h>
 #include <zephyr/sys/util_macro.h>
 
+#include "dsa_tag_netc.h"
 #include "../eth.h"
 #include "fsl_netc_switch.h"
 
@@ -22,6 +21,14 @@ LOG_MODULE_REGISTER(dsa_netc, CONFIG_ETHERNET_LOG_LEVEL);
 
 #define DEV_CFG(_dev)  ((const struct dsa_netc_config *)(_dev)->config)
 #define DEV_DATA(_dev) ((struct dsa_netc_data *)(_dev)->data)
+
+/* Ingress port filtering traps gPTP frames and BPDUs to the CPU port */
+#if defined(CONFIG_PTP_CLOCK_NXP_NETC) || defined(CONFIG_NET_ETHERNET_BRIDGE_STP)
+#define DSA_NETC_IPF 1
+#endif
+
+/* NULL Entry ID of the NETC tables, starts a search */
+#define DSA_NETC_NULL_ENTRY_ID 0xFFFFFFFFU
 
 struct dsa_netc_port_config {
 	const struct pinctrl_dev_config *pincfg;
@@ -36,7 +43,7 @@ struct dsa_netc_config {
 #ifdef CONFIG_NET_QBV
 struct netc_qbv_config {
 	netc_tb_tgs_gcl_t tgs_config;
-	netc_tgs_gate_entry_t gcList[CONFIG_DSA_NXP_NETC_GCL_LEN];
+	netc_tgs_gate_entry_t gcList[CONFIG_DSA_NXP_IMX_NETC_GCL_LEN];
 };
 #endif
 
@@ -46,8 +53,10 @@ struct dsa_netc_data {
 	swt_config_t swt_config;
 	swt_handle_t swt_handle;
 	netc_cmd_bd_t *cmd_bd;
-#ifdef NETC_PTP_TIMESTAMPING_SUPPORT
+#ifdef DSA_NETC_IPF
 	uint8_t cpu_port_idx;
+#endif
+#ifdef CONFIG_PTP_CLOCK_NXP_NETC
 	struct k_fifo tx_ts_queue;
 #ifndef NETC_SWITCH_TAG_SUPPORT
 	struct k_sem tx_ts_sem;
@@ -62,7 +71,7 @@ struct dsa_netc_data {
 
 static int dsa_netc_port_init(const struct device *dev)
 {
-#ifdef NETC_PTP_TIMESTAMPING_SUPPORT
+#ifdef DSA_NETC_IPF
 	struct net_if *iface = net_if_lookup_by_dev(dev);
 	struct ethernet_context *eth_ctx = net_if_l2_data(iface);
 #endif
@@ -92,7 +101,7 @@ static int dsa_netc_port_init(const struct device *dev)
 	swt_config->bridgeCfg.dVFCfg.portMembership |= (1 << cfg->port_idx);
 	swt_config->ports[cfg->port_idx].bridgeCfg.enMacStationMove = true;
 
-#ifdef NETC_PTP_TIMESTAMPING_SUPPORT
+#ifdef DSA_NETC_IPF
 	/* Enable ingress port filter on user ports */
 	if (eth_ctx->dsa_port == DSA_CPU_PORT) {
 		prv->cpu_port_idx = cfg->port_idx;
@@ -102,10 +111,17 @@ static int dsa_netc_port_init(const struct device *dev)
 	}
 #endif
 
+	/* QOS configuration */
+	swt_config->ports[cfg->port_idx].commonCfg.qosMode.vlanQosMap = 0;
+	swt_config->ports[cfg->port_idx].commonCfg.qosMode.defaultIpv = 0;
+	swt_config->ports[cfg->port_idx].commonCfg.qosMode.defaultDr = 0;
+	swt_config->ports[cfg->port_idx].commonCfg.qosMode.enVlanInfo = 1;
+	swt_config->ports[cfg->port_idx].commonCfg.qosMode.vlanTagSelect = 1;
+
 #ifdef CONFIG_NET_QBV
 	memset(&(prv->qbv_config[cfg->port_idx].tgs_config), 0, sizeof(netc_tb_tgs_gcl_t));
 	memset(prv->qbv_config[cfg->port_idx].gcList, 0,
-	       sizeof(netc_tgs_gate_entry_t) * CONFIG_DSA_NXP_NETC_GCL_LEN);
+	       sizeof(netc_tgs_gate_entry_t) * CONFIG_DSA_NXP_IMX_NETC_GCL_LEN);
 	prv->qbv_config[cfg->port_idx].tgs_config.entryID = cfg->port_idx;
 	prv->qbv_config[cfg->port_idx].tgs_config.gcList = prv->qbv_config[cfg->port_idx].gcList;
 #endif
@@ -113,16 +129,101 @@ static int dsa_netc_port_init(const struct device *dev)
 	return 0;
 }
 
-static void dsa_netc_port_generate_random_mac(uint8_t *mac_addr)
+#ifdef CONFIG_NET_ETHERNET_BRIDGE_STP
+/* The spanning tree protocol runs on the host: trap the BPDUs, which are
+ * sent to the Bridge Group Address, to the CPU port instead of forwarding
+ * them, also on a discarding port.
+ */
+static int dsa_netc_trap_bpdus(struct dsa_netc_data *prv)
 {
-	gen_random_mac(mac_addr, FREESCALE_OUI_B0, FREESCALE_OUI_B1, FREESCALE_OUI_B2);
+	netc_tb_ipf_config_t ipf_entry_cfg = {
+		.keye.dmac = {0x01, 0x80, 0xc2, 0x00, 0x00, 0x00},
+		.keye.dmacMask = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+		.keye.srcPort = 0,
+		.keye.srcPortMask = 0x0,
+		.cfge.fltfa = kNETC_IPFRedirectToMgmtPort,
+		.cfge.hr = kNETC_SoftwareDefHR0,
+	};
+	uint32_t entry_id = 0;
+	status_t result;
+
+	result = SWT_RxIPFAddTableEntry(&prv->swt_handle, &ipf_entry_cfg, &entry_id);
+	if ((result != kStatus_Success) || (entry_id == DSA_NETC_NULL_ENTRY_ID)) {
+		return -EIO;
+	}
+
+	return 0;
 }
+
+static int dsa_netc_set_stp_port_state(const struct device *dev,
+				       enum ethernet_stp_port_state state)
+{
+	const struct dsa_port_config *cfg = dev->config;
+	struct dsa_switch_context *dsa_switch_ctx = dev->data;
+	struct dsa_netc_data *prv = PRV_DATA(dsa_switch_ctx);
+	netc_swt_port_stg_mode_t mode;
+
+	switch (state) {
+	case ETHERNET_STP_PORT_STATE_DISCARDING:
+		mode = kNETC_DiscardFrame;
+		break;
+	case ETHERNET_STP_PORT_STATE_LEARNING:
+		mode = kNETC_LearnWithoutFowrad;
+		break;
+	case ETHERNET_STP_PORT_STATE_FORWARDING:
+		mode = kNETC_ForwardFrame;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	/* Untagged frames use the spanning tree group of the default VLAN filter */
+	if (SWT_SetPortSTGState(&prv->swt_handle, cfg->port_idx,
+				prv->swt_config.bridgeCfg.dVFCfg.stgID, mode) != kStatus_Success) {
+		return -EIO;
+	}
+
+	return 0;
+}
+
+/* Remove the dynamic FDB entries that forward to the port */
+static int dsa_netc_fdb_flush(const struct device *dev)
+{
+	const struct dsa_port_config *cfg = dev->config;
+	struct dsa_switch_context *dsa_switch_ctx = dev->data;
+	struct dsa_netc_data *prv = PRV_DATA(dsa_switch_ctx);
+	netc_tb_fdb_search_criteria_t criteria = {
+		.resumeEntryId = DSA_NETC_NULL_ENTRY_ID,
+		.cfge.portBitmap = BIT(cfg->port_idx),
+		.cfge.dynamic = 1,
+		.cfgeMc = kNETC_FDBCfgeMacthBoth,
+	};
+	netc_tb_fdb_rsp_data_t rsp;
+	status_t result;
+
+	/* Each search starts over, as a deleted entry cannot be resumed from */
+	while (true) {
+		result = SWT_BridgeSearchFDBTableEntry(&prv->swt_handle, &criteria, &rsp);
+		if (result == kStatus_NETC_NotFound) {
+			return 0;
+		}
+
+		if (result != kStatus_Success) {
+			return -EIO;
+		}
+
+		if (SWT_BridgeDelFDBTableEntry(&prv->swt_handle, rsp.entryID) != kStatus_Success) {
+			return -EIO;
+		}
+	}
+}
+#endif /* CONFIG_NET_ETHERNET_BRIDGE_STP */
 
 static int dsa_netc_switch_setup(const struct dsa_switch_context *dsa_switch_ctx)
 {
 	struct dsa_netc_data *prv = PRV_DATA(dsa_switch_ctx);
 	swt_config_t *swt_config = &prv->swt_config;
-#ifdef NETC_PTP_TIMESTAMPING_SUPPORT
+#ifdef CONFIG_PTP_CLOCK_NXP_NETC
 	uint32_t entry_id = 0;
 #endif
 	status_t result;
@@ -131,12 +232,32 @@ static int dsa_netc_switch_setup(const struct dsa_switch_context *dsa_switch_ctx
 	swt_config->cmdBdrCfg[0].bdBase = prv->cmd_bd;
 	swt_config->cmdBdrCfg[0].bdLength = 8U;
 
+	/*
+	 * rxqosCfg has already been initialized with default values.
+	 * - PCP0-7 mapped to IPV0-7. (IPV: Internal Priority Value)
+	 * - DEI0/1 mapped to DR0/2. (DR: Drop Resilience)
+	 *
+	 * txqosCfg is initialized here.
+	 * - IPV0-7 mapped to PCP0-7.
+	 * - PCP0-7 mapped to PCP0-7.
+	 */
+	for (uint32_t i = 0; i < 2; i++) {
+		for (uint32_t j = 0; j < 8; j++) {
+			swt_config->txqosCfg.profiles[i].qos[j * 4]	  = j;
+			swt_config->txqosCfg.profiles[i].qos[j * 4 + 1]	  = j;
+			swt_config->txqosCfg.profiles[i].qos[j * 4 + 2]	  = j;
+			swt_config->txqosCfg.profiles[i].qos[j * 4 + 3]	  = j;
+
+			swt_config->txqosCfg.profiles[i].pcp[j] = j;
+		}
+	}
+
 	result = SWT_Init(&prv->swt_handle, &prv->swt_config);
 	if (result != kStatus_Success) {
 		return -EIO;
 	}
 
-#ifdef NETC_PTP_TIMESTAMPING_SUPPORT
+#ifdef CONFIG_PTP_CLOCK_NXP_NETC
 	/*
 	 * For gPTP, switch should work as time-aware bridge.
 	 * Trap gPTP frames to cpu port to perform gPTP protocol.
@@ -164,35 +285,32 @@ static int dsa_netc_switch_setup(const struct dsa_switch_context *dsa_switch_ctx
 	k_sem_init(&prv->tx_ts_sem, 1, 1);
 #endif
 #endif
+#ifdef CONFIG_NET_ETHERNET_BRIDGE_STP
+	return dsa_netc_trap_bpdus(prv);
+#else
 	return 0;
+#endif
 }
 
-static void dsa_netc_port_phylink_change(const struct device *phydev, struct phy_link_state *state,
-					 void *user_data)
+static void dsa_netc_port_phylink_change(const struct device *phy_dev __unused,
+					 struct phy_link_state *state, const struct device *dev)
 {
-	const struct device *dev = (struct device *)user_data;
-	struct net_if *iface = net_if_lookup_by_dev(dev);
 	const struct dsa_port_config *cfg = dev->config;
 	struct dsa_switch_context *dsa_switch_ctx = dev->data;
 	struct dsa_netc_data *prv = PRV_DATA(dsa_switch_ctx);
 	status_t result;
 
 	if (state->is_up) {
-		LOG_INF("DSA user port %d Link up", cfg->port_idx);
 		result = SWT_SetEthPortMII(&prv->swt_handle, cfg->port_idx,
 					   PHY_TO_NETC_SPEED(state->speed),
 					   PHY_TO_NETC_DUPLEX_MODE(state->speed));
 		if (result != kStatus_Success) {
 			LOG_ERR("DSA user port %d failed to set MAC up", cfg->port_idx);
 		}
-		net_eth_carrier_on(iface);
-	} else {
-		LOG_INF("DSA user port %d Link down", cfg->port_idx);
-		net_eth_carrier_off(iface);
 	}
 }
 
-#ifdef NETC_PTP_TIMESTAMPING_SUPPORT
+#ifdef CONFIG_PTP_CLOCK_NXP_NETC
 #ifdef NETC_SWITCH_TAG_SUPPORT
 static int dsa_netc_port_txtstamp(const struct device *dev, struct net_pkt *pkt)
 {
@@ -325,13 +443,13 @@ void dsa_netc_port_twostep_timestamp(struct dsa_switch_context *dsa_switch_ctx, 
 	}
 }
 #endif /* NETC_SWITCH_TAG_SUPPORT */
-#endif /* NETC_PTP_TIMESTAMPING_SUPPORT */
+#endif /* CONFIG_PTP_CLOCK_NXP_NETC */
 
 #ifdef NETC_SWITCH_TAG_SUPPORT
 static struct dsa_tag_netc_data dsa_netc_tag_data = {
-#ifdef NETC_PTP_TIMESTAMPING_SUPPORT
+#ifdef CONFIG_PTP_CLOCK_NXP_NETC
 	.twostep_timestamp_handler = dsa_netc_twostep_timestamp_handler,
-#endif /* NETC_PTP_TIMESTAMPING_SUPPORT */
+#endif /* CONFIG_PTP_CLOCK_NXP_NETC */
 };
 
 static int dsa_netc_connect_tag_protocol(struct dsa_switch_context *dsa_switch_ctx,
@@ -348,6 +466,8 @@ static int dsa_netc_connect_tag_protocol(struct dsa_switch_context *dsa_switch_c
 
 static int dsa_netc_switch_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	DEVICE_MMIO_NAMED_MAP(dev, base, K_MEM_CACHE_NONE | K_MEM_DIRECT_MAP);
 	DEVICE_MMIO_NAMED_MAP(dev, pfconfig, K_MEM_CACHE_NONE | K_MEM_DIRECT_MAP);
 
@@ -388,7 +508,7 @@ static int dsa_netc_set_qbv(const struct device *dev, const struct ethernet_conf
 	case ETHERNET_QBV_PARAM_TYPE_GATE_CONTROL_LIST:
 		row = config->qbv_param.gate_control.row;
 		gate_num = ((CONFIG_NET_TC_TX_COUNT) < 8 ? (CONFIG_NET_TC_TX_COUNT) : 8);
-		if (row > CONFIG_DSA_NXP_NETC_GCL_LEN) {
+		if (row > CONFIG_DSA_NXP_IMX_NETC_GCL_LEN) {
 			LOG_ERR("The gate control list length exceeds the limit");
 			return -ENOTSUP;
 		}
@@ -451,7 +571,7 @@ static int dsa_netc_get_qbv(const struct device *dev, struct ethernet_config *co
 	case ETHERNET_QBV_PARAM_TYPE_GATE_CONTROL_LIST:
 		row = config->qbv_param.gate_control.row;
 		gate_num = ((CONFIG_NET_TC_TX_COUNT) < 8 ? (CONFIG_NET_TC_TX_COUNT) : 8);
-		if (row > CONFIG_DSA_NXP_NETC_GCL_LEN) {
+		if (row > CONFIG_DSA_NXP_IMX_NETC_GCL_LEN) {
 			LOG_ERR("The gate control list length exceeds the limit");
 			return -ENOTSUP;
 		}
@@ -485,6 +605,14 @@ static int dsa_netc_set_config(const struct device *dev, enum ethernet_config_ty
 #ifdef CONFIG_NET_QBV
 	case ETHERNET_CONFIG_TYPE_QBV_PARAM:
 		ret = dsa_netc_set_qbv(dev, config);
+		break;
+#endif
+#ifdef CONFIG_NET_ETHERNET_BRIDGE_STP
+	case ETHERNET_CONFIG_TYPE_STP_PORT_STATE:
+		ret = dsa_netc_set_stp_port_state(dev, config->stp_port_state);
+		break;
+	case ETHERNET_CONFIG_TYPE_FDB_FLUSH:
+		ret = dsa_netc_fdb_flush(dev);
 		break;
 #endif
 	default:
@@ -523,16 +651,18 @@ static enum ethernet_hw_caps dsa_port_get_capabilities(const struct device *dev)
 #ifdef CONFIG_NET_QBV
 	caps |= ETHERNET_QBV;
 #endif
+#ifdef CONFIG_NET_ETHERNET_BRIDGE_STP
+	caps |= ETHERNET_HW_STP_PORT_STATE;
+#endif
 
 	return caps;
 }
 
 static struct dsa_api dsa_netc_api = {
 	.port_init = dsa_netc_port_init,
-	.port_generate_random_mac = dsa_netc_port_generate_random_mac,
 	.switch_setup = dsa_netc_switch_setup,
 	.port_phylink_change = dsa_netc_port_phylink_change,
-#ifdef NETC_PTP_TIMESTAMPING_SUPPORT
+#ifdef CONFIG_PTP_CLOCK_NXP_NETC
 	.port_txtstamp = dsa_netc_port_txtstamp,
 #endif
 #ifdef NETC_SWITCH_TAG_SUPPORT
@@ -552,14 +682,13 @@ static struct dsa_api dsa_netc_api = {
 		.phy_mode = NETC_PHY_MODE(port),                                            \
 	};                                                                                  \
 	struct dsa_port_config dsa_##n##_##port##_config = {                                \
-		.use_random_mac_addr = DT_PROP(port, zephyr_random_mac_address),            \
-		.mac_addr = DT_PROP_OR(port, local_mac_address, {0}),                       \
+		.mcfg = NET_ETH_MAC_DT_CONFIG_INIT(port),                                   \
 		.port_idx = DT_REG_ADDR(port),                                              \
 		.phy_dev = DEVICE_DT_GET_OR_NULL(DT_PHANDLE(port, phy_handle)),             \
 		.phy_mode = DT_PROP_OR(port, phy_connection_type, ""),                      \
 		.tag_proto = DT_PROP_OR(port, dsa_tag_protocol, DSA_TAG_PROTO_NOTAG),       \
 		.ethernet_connection = DEVICE_DT_GET_OR_NULL(DT_PHANDLE(port, ethernet)),   \
-		IF_ENABLED(CONFIG_PTP_CLOCK_NXP_NETC,				            \
+		IF_ENABLED(CONFIG_PTP_CLOCK_NXP_NETC,				    \
 			(.ptp_clock = DEVICE_DT_GET_OR_NULL(DT_PHANDLE(port, ptp_clock)),)) \
 		.prv_config = &dsa_netc_##n##_##port##_config,                              \
 	};                                                                                  \

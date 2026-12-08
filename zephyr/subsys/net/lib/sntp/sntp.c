@@ -1,8 +1,9 @@
 /*
- * Copyright (c) 2017 Linaro Limited
- * Copyright (c) 2019 Intel Corporation
- * Copyright (c) 2024 Embeint Inc
- *
+ * SPDX-FileCopyrightText: Copyright (c) 2017 Linaro Limited
+ * SPDX-FileCopyrightText: Copyright (c) 2019 Intel Corporation
+ * SPDX-FileCopyrightText: Copyright (c) 2024 Embeint Inc
+ * SPDX-FileCopyrightText: Copyright (c) 2025 Lothar Felten
+ * SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -10,18 +11,13 @@
 LOG_MODULE_REGISTER(net_sntp, CONFIG_SNTP_LOG_LEVEL);
 
 #include <zephyr/net/sntp.h>
+#include <zephyr/net/net_log.h>
 #include <zephyr/sys/clock.h>
+#include <zephyr/sys/util.h>
 #include "sntp_pkt.h"
 #include <limits.h>
 
-#define SNTP_LI_MAX 3
-#define SNTP_VERSION_NUMBER 3
-#define SNTP_MODE_CLIENT 3
-#define SNTP_MODE_SERVER 4
-#define SNTP_STRATUM_KOD 0 /* kiss-o'-death */
-#define OFFSET_1970_JAN_1 2208988800
-
-static void sntp_pkt_dump(struct sntp_pkt *pkt)
+void sntp_pkt_dump(struct sntp_pkt *pkt)
 {
 	if (!pkt) {
 		return;
@@ -46,16 +42,27 @@ static void sntp_pkt_dump(struct sntp_pkt *pkt)
 	NET_DBG("tx_tm_f:         %x", net_ntohl(pkt->tx_tm_f));
 }
 
+static int64_t q32_32_s_to_ll_us(uint32_t t_s, uint32_t t_f)
+{
+	return (uint64_t)t_s * USEC_PER_SEC + (((uint64_t)t_f * (uint64_t)USEC_PER_SEC) >> 32);
+}
+
+/* The delay and the uncertainty are computed from timestamps the server
+ * chose, so the result can land outside the range of the unsigned field it
+ * is reported in. A negative one means the server's timestamps disagree
+ * with what the client measured, which a coarse system clock produces for
+ * an honest server too, so clamp rather than reject the response.
+ */
+static uint32_t clamp_us_to_u32(int64_t us)
+{
+	return (uint32_t)CLAMP(us, 0, UINT32_MAX);
+}
+
 #if defined(CONFIG_SNTP_UNCERTAINTY)
 static int64_t q16_16_s_to_ll_us(uint32_t t)
 {
 	return (int64_t)(t >> 16) * (int64_t)USEC_PER_SEC +
 	       (((int64_t)(t & 0xFFFF) * (int64_t)USEC_PER_SEC) >> 16);
-}
-
-static int64_t q32_32_s_to_ll_us(uint32_t t_s, uint32_t t_f)
-{
-	return (uint64_t)t_s * USEC_PER_SEC + (((uint64_t)t_f * (uint64_t)USEC_PER_SEC) >> 32);
 }
 #endif
 
@@ -63,7 +70,14 @@ static int32_t parse_response(uint8_t *data, uint16_t len, struct sntp_time *exp
 			      struct sntp_time *res)
 {
 	struct sntp_pkt *pkt = (struct sntp_pkt *)data;
+	struct timespec client_rx_ts;
+	int64_t client_tx_us;
+	int64_t client_rx_us;
+	int64_t server_rx_us;
+	int64_t server_tx_us;
+	int64_t rtt_us;
 	uint32_t ts;
+	int ret;
 
 	sntp_pkt_dump(pkt);
 
@@ -95,39 +109,54 @@ static int32_t parse_response(uint8_t *data, uint16_t len, struct sntp_time *exp
 		return -EINVAL;
 	}
 
+	/* Compute total round trip time */
+	ret = sys_clock_gettime(SYS_CLOCK_REALTIME, &client_rx_ts);
+	if (ret < 0) {
+		return ret;
+	}
+	client_rx_us = (USEC_PER_SEC * (int64_t)(client_rx_ts.tv_sec + OFFSET_1970_JAN_1)) +
+		       (client_rx_ts.tv_nsec / NSEC_PER_USEC);
+	client_tx_us = q32_32_s_to_ll_us(expected_orig_ts->seconds, expected_orig_ts->fraction);
+	rtt_us = client_rx_us - client_tx_us;
+
+	server_rx_us = q32_32_s_to_ll_us(net_ntohl(pkt->rx_tm_s), net_ntohl(pkt->rx_tm_f));
+	server_tx_us = q32_32_s_to_ll_us(net_ntohl(pkt->tx_tm_s), net_ntohl(pkt->tx_tm_f));
+
+	/* Compute single sided path delay (assumes symmetrical packet delay) */
+	res->rsp_delay_us = clamp_us_to_u32((rtt_us - (server_tx_us - server_rx_us)) / 2);
+
 #if defined(CONFIG_SNTP_UNCERTAINTY)
 
-	int64_t dest_ts_us = k_ticks_to_us_near64(k_uptime_ticks());
-	int64_t orig_ts_us =
-		q32_32_s_to_ll_us(expected_orig_ts->seconds, expected_orig_ts->fraction);
-
-	int64_t rx_ts_us = q32_32_s_to_ll_us(net_ntohl(pkt->rx_tm_s), net_ntohl(pkt->rx_tm_f));
-	int64_t tx_ts_us = q32_32_s_to_ll_us(net_ntohl(pkt->tx_tm_s), net_ntohl(pkt->tx_tm_f));
-
-	if (rx_ts_us > tx_ts_us || orig_ts_us > dest_ts_us) {
+	if (server_rx_us > server_tx_us || client_tx_us > client_rx_us) {
 		NET_DBG("Invalid timestamps from SNTP server");
 		return -EINVAL;
 	}
 
-	int64_t d_us = (dest_ts_us - orig_ts_us) - (tx_ts_us - rx_ts_us);
-	int64_t clk_offset_us = ((rx_ts_us - orig_ts_us) + (tx_ts_us - dest_ts_us)) / 2;
+	int64_t d_us = (client_rx_us - client_tx_us) - (server_tx_us - server_rx_us);
+	int64_t clk_offset_us = ((server_rx_us - client_tx_us) + (server_tx_us - client_rx_us)) / 2;
 	int64_t root_dispersion_us = q16_16_s_to_ll_us(net_ntohl(pkt->root_dispersion));
 	int64_t root_delay_us = q16_16_s_to_ll_us(net_ntohl(pkt->root_delay));
 	uint32_t precision_us;
 
-	if (pkt->precision <= 0) {
-		precision_us = (uint32_t)(USEC_PER_SEC + USEC_PER_SEC / 2) >> -pkt->precision;
-	} else if (pkt->precision <= 10) {
-		precision_us = (uint32_t)(USEC_PER_SEC + USEC_PER_SEC / 2) << pkt->precision;
-	} else {
+	/* precision is a shift count on a 32-bit value; below -31 the
+	 * shift is undefined, and the expression already saturates to 0 us.
+	 */
+	if (pkt->precision < -31 || pkt->precision > 10) {
 		NET_DBG("SNTP packet precision out of range: %d", pkt->precision);
 		return -EINVAL;
 	}
 
-	res->uptime_us = dest_ts_us;
+	if (pkt->precision <= 0) {
+		precision_us = (uint32_t)(USEC_PER_SEC + USEC_PER_SEC / 2) >> -pkt->precision;
+	} else {
+		precision_us = (uint32_t)(USEC_PER_SEC + USEC_PER_SEC / 2) << pkt->precision;
+	}
+
+	res->uptime_us = client_rx_us;
 	res->seconds = (res->uptime_us + clk_offset_us) / USEC_PER_SEC;
 	res->fraction = (res->uptime_us + clk_offset_us) % USEC_PER_SEC;
-	res->uncertainty_us = (d_us + root_delay_us + precision_us) / 2 + root_dispersion_us;
+	res->uncertainty_us =
+		clamp_us_to_u32((d_us + root_delay_us + precision_us) / 2 + root_dispersion_us);
 #else
 	res->fraction = net_ntohl(pkt->tx_tm_f);
 	res->seconds = net_ntohl(pkt->tx_tm_s);
@@ -154,7 +183,7 @@ static int32_t parse_response(uint8_t *data, uint16_t len, struct sntp_time *exp
 	return 0;
 }
 
-int sntp_init(struct sntp_ctx *ctx, struct net_sockaddr *addr, net_socklen_t addr_len)
+int sntp_init(struct sntp_ctx *ctx, const struct net_sockaddr *addr, net_socklen_t addr_len)
 {
 	int ret;
 
@@ -266,7 +295,7 @@ void sntp_close(struct sntp_ctx *ctx)
 
 #ifdef CONFIG_NET_SOCKETS_SERVICE
 
-int sntp_init_async(struct sntp_ctx *ctx, struct net_sockaddr *addr, net_socklen_t addr_len,
+int sntp_init_async(struct sntp_ctx *ctx, const struct net_sockaddr *addr, net_socklen_t addr_len,
 		    const struct net_socket_service_desc *service)
 {
 	int ret;
@@ -326,13 +355,8 @@ int sntp_read_async(struct net_socket_service_event *event, struct sntp_time *ts
 
 void sntp_close_async(const struct net_socket_service_desc *service)
 {
-	struct sntp_ctx *ctx = service->pev->user_data;
-	/* Detach socket from socket service */
-	net_socket_service_unregister(service);
-	/* CLose the socket */
-	if (ctx) {
-		(void)zsock_close(ctx->sock.fd);
-	}
+	/* Detach socket from socket service with automatic close */
+	net_socket_service_close(service);
 }
 
 #endif /* CONFIG_NET_SOCKETS_SERVICE */

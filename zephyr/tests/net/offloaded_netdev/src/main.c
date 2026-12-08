@@ -52,7 +52,7 @@ static void net_offload_l2_iface_init(struct net_if *iface)
 	/* Reviewers: Is there a better way to do this?
 	 * I couldn't find any actual examples in the source
 	 */
-	iface->if_dev->offload = &net_offload_api;
+	net_if_offload_set(iface, &net_offload_api);
 	net_if_flag_set(iface, NET_IF_NO_AUTO_START);
 	net_if_flag_set(iface, NET_IF_IPV4);
 	net_if_flag_set(iface, NET_IF_IPV6);
@@ -80,22 +80,22 @@ static int offload_impl_enable(const struct net_if *iface, bool enabled)
 }
 
 /* Net-dev APIs for L2s with offloaded sockets, with and without .enable */
-static struct offloaded_if_api sock_offloaded_impl_api = {
+static DEVICE_API(offloaded_if, sock_offloaded_impl_api) = {
 	.iface_api.init = sock_offload_l2_iface_init,
 	.enable = offload_impl_enable
 };
 
-static struct offloaded_if_api sock_offloaded_no_impl_api = {
+static DEVICE_API(offloaded_if, sock_offloaded_no_impl_api) = {
 	.iface_api.init = sock_offload_l2_iface_init
 };
 
 /* Net-dev APIs for L2s that are net-offloaded, with and without .enable */
-static struct offloaded_if_api net_offloaded_impl_api = {
+static DEVICE_API(offloaded_if, net_offloaded_impl_api) = {
 	.iface_api.init = net_offload_l2_iface_init,
 	.enable = offload_impl_enable
 };
 
-static struct offloaded_if_api net_offloaded_no_impl_api = {
+static DEVICE_API(offloaded_if, net_offloaded_no_impl_api) = {
 	.iface_api.init = net_offload_l2_iface_init
 };
 

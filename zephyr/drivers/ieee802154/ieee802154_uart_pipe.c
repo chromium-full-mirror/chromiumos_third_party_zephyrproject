@@ -271,7 +271,7 @@ static int upipe_tx(const struct device *dev,
 	uint8_t i, data;
 
 	if (mode != IEEE802154_TX_MODE_DIRECT) {
-		NET_ERR("TX mode %d not supported", mode);
+		LOG_ERR("TX mode %d not supported", mode);
 		return -ENOTSUP;
 	}
 
@@ -384,7 +384,7 @@ static void upipe_iface_init(struct net_if *iface)
 
 static struct upipe_context upipe_context_data;
 
-static const struct ieee802154_radio_api upipe_radio_api = {
+static DEVICE_API(ieee802154_radio, upipe_radio_api) = {
 	.iface_api.init		= upipe_iface_init,
 
 	.get_capabilities	= upipe_get_capabilities,

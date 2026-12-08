@@ -9,7 +9,7 @@
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/drivers/watchdog.h>
 #include <zephyr/drivers/clock_control.h>
-#include <zephyr/sys_clock.h>
+#include <zephyr/sys/clock.h>
 #include <fsl_rtwdog.h>
 
 #define LOG_LEVEL CONFIG_WDT_LOG_LEVEL
@@ -39,6 +39,8 @@ struct mcux_rtwdog_data {
 
 static int mcux_rtwdog_setup(const struct device *dev, uint8_t options)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct mcux_rtwdog_config *config = dev->config;
 	struct mcux_rtwdog_data *data = dev->data;
 	RTWDOG_Type *base = config->base;
@@ -53,10 +55,8 @@ static int mcux_rtwdog_setup(const struct device *dev, uint8_t options)
 		return -EBUSY;
 	}
 
-	if ((options & WDT_OPT_PAUSE_IN_SLEEP) != 0U) {
-		LOG_ERR("Not support WDT_OPT_PAUSE_IN_SLEEP");
-		return -ENOTSUP;
-	}
+	data->wdog_config.workMode.enableWait = ((options & WDT_OPT_PAUSE_IN_SLEEP) == 0U);
+	data->wdog_config.workMode.enableStop = ((options & WDT_OPT_PAUSE_IN_SLEEP) == 0U);
 
 	data->wdog_config.workMode.enableDebug = ((options & WDT_OPT_PAUSE_HALTED_BY_DBG) == 0U);
 
@@ -69,6 +69,8 @@ static int mcux_rtwdog_setup(const struct device *dev, uint8_t options)
 
 static int mcux_rtwdog_disable(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct mcux_rtwdog_config *config = dev->config;
 	struct mcux_rtwdog_data *data = dev->data;
 	RTWDOG_Type *base = config->base;
@@ -89,6 +91,8 @@ static int mcux_rtwdog_disable(const struct device *dev)
 
 static int mcux_rtwdog_install_timeout(const struct device *dev, const struct wdt_timeout_cfg *cfg)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct mcux_rtwdog_config *config = dev->config;
 	struct mcux_rtwdog_data *data = dev->data;
 	uint32_t clock_freq;
@@ -148,6 +152,8 @@ static int mcux_rtwdog_install_timeout(const struct device *dev, const struct wd
 
 static int mcux_rtwdog_feed(const struct device *dev, int channel_id)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct mcux_rtwdog_config *config = dev->config;
 	struct mcux_rtwdog_data *data = dev->data;
 	RTWDOG_Type *base = config->base;
@@ -170,6 +176,8 @@ static int mcux_rtwdog_feed(const struct device *dev, int channel_id)
 
 static void mcux_rtwdog_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct mcux_rtwdog_config *config = dev->config;
 	struct mcux_rtwdog_data *data = dev->data;
 	RTWDOG_Type *base = config->base;

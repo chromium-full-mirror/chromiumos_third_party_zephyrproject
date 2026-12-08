@@ -4,12 +4,14 @@
  */
 
 #include <zephyr/kernel.h>
-#include <zephyr/kernel_structs.h>
 #include <kernel_internal.h>
 #include <zephyr/arch/common/exc_handle.h>
 #include <zephyr/logging/log.h>
 #include <x86_mmu.h>
 #include <mmu.h>
+#if defined(CONFIG_DEMAND_PAGING) && defined(CONFIG_EVICTION_LRU)
+#include <zephyr/kernel/mm/demand_paging.h>
+#endif
 LOG_MODULE_DECLARE(os, CONFIG_KERNEL_LOG_LEVEL);
 
 #if defined(CONFIG_BOARD_QEMU_X86) || defined(CONFIG_BOARD_QEMU_X86_64)
@@ -26,9 +28,17 @@ FUNC_NORETURN void arch_system_halt(unsigned int reason)
 	 * It has been observed that if the emulator exits for a triple-fault
 	 * (often due to bad page tables or other CPU structures) it will
 	 * terminate with 0 error code.
+	 *
+	 * The port write only requests the shutdown: QEMU acts on it later
+	 * from its main loop, and this CPU keeps executing meanwhile. Stop it
+	 * here. Running past this function faults, and the fatal error path
+	 * then writes its own reason, which replaces the exit code.
 	 */
+	(void)arch_irq_lock();
 	sys_out32(reason, 0xf4);
-	CODE_UNREACHABLE;
+	for (;;) {
+		__asm__ volatile("hlt");
+	}
 }
 #endif
 
@@ -43,7 +53,6 @@ static inline uintptr_t esf_get_sp(const struct arch_esf *esf)
 #endif
 }
 
-__pinned_func
 bool z_x86_check_stack_bounds(uintptr_t addr, size_t size, uint16_t cs)
 {
 	uintptr_t start, end;
@@ -62,8 +71,7 @@ bool z_x86_check_stack_bounds(uintptr_t addr, size_t size, uint16_t cs)
 		    z_interrupt_stacks[cpu_id]);
 		end = start + CONFIG_ISR_STACK_SIZE;
 #ifdef CONFIG_USERSPACE
-	} else if ((cs & 0x3U) == 0U &&
-		   (_current->base.user_options & K_USER) != 0) {
+	} else if ((cs & 0x3U) == 0U && k_thread_is_user_thread(_current)) {
 		/* The low two bits of the CS register is the privilege
 		 * level. It will be 0 in supervisor mode and 3 in user mode
 		 * corresponding to ring 0 / ring 3.
@@ -93,7 +101,6 @@ bool z_x86_check_stack_bounds(uintptr_t addr, size_t size, uint16_t cs)
  *
  * @return True Address is in guard pages, false otherwise.
  */
-__pinned_func
 bool z_x86_check_guard_page(uintptr_t addr)
 {
 	struct k_thread *thread = _current;
@@ -125,7 +132,7 @@ struct stack_frame {
 	uintptr_t ret_addr;
 };
 
-__pinned_func static void walk_stackframe(stack_trace_callback_fn cb, void *cookie,
+static void walk_stackframe(stack_trace_callback_fn cb, void *cookie,
 					  const struct arch_esf *esf, int max_frames)
 {
 	uintptr_t base_ptr;
@@ -249,7 +256,6 @@ static inline pentry_t *get_ptables(const struct arch_esf *esf)
 }
 
 #ifdef CONFIG_X86_64
-__pinned_func
 static void dump_regs(const struct arch_esf *esf)
 {
 	EXCEPTION_DUMP("RAX: 0x%016lx RBX: 0x%016lx RCX: 0x%016lx RDX: 0x%016lx",
@@ -274,7 +280,6 @@ static void dump_regs(const struct arch_esf *esf)
 #endif /* CONFIG_HW_SHADOW_STACK */
 }
 #else /* 32-bit */
-__pinned_func
 static void dump_regs(const struct arch_esf *esf)
 {
 	EXCEPTION_DUMP("EAX: 0x%08x, EBX: 0x%08x, ECX: 0x%08x, EDX: 0x%08x",
@@ -296,7 +301,6 @@ static void dump_regs(const struct arch_esf *esf)
 }
 #endif /* CONFIG_X86_64 */
 
-__pinned_func
 static void log_exception(uintptr_t vector, uintptr_t code)
 {
 	switch (vector) {
@@ -370,7 +374,6 @@ static void log_exception(uintptr_t vector, uintptr_t code)
 	}
 }
 
-__pinned_func
 static void dump_page_fault(struct arch_esf *esf)
 {
 	uintptr_t err;
@@ -404,9 +407,7 @@ static void dump_page_fault(struct arch_esf *esf)
 }
 #endif /* CONFIG_EXCEPTION_DEBUG */
 
-__pinned_func
-FUNC_NORETURN void z_x86_fatal_error(unsigned int reason,
-				     const struct arch_esf *esf)
+void z_x86_fatal_error(unsigned int reason, const struct arch_esf *esf)
 {
 	if (esf != NULL) {
 #ifdef CONFIG_EXCEPTION_DEBUG
@@ -428,10 +429,8 @@ FUNC_NORETURN void z_x86_fatal_error(unsigned int reason,
 #endif
 	}
 	z_fatal_error(reason, esf);
-	CODE_UNREACHABLE;
 }
 
-__pinned_func
 FUNC_NORETURN void z_x86_unhandled_cpu_exception(uintptr_t vector,
 						 const struct arch_esf *esf)
 {
@@ -441,6 +440,7 @@ FUNC_NORETURN void z_x86_unhandled_cpu_exception(uintptr_t vector,
 	ARG_UNUSED(vector);
 #endif
 	z_x86_fatal_error(K_ERR_CPU_EXCEPTION, esf);
+	k_fatal_halt(K_ERR_CPU_EXCEPTION);
 }
 
 #ifdef CONFIG_USERSPACE
@@ -451,7 +451,6 @@ static const struct z_exc_handle exceptions[] = {
 };
 #endif
 
-__pinned_func
 void z_x86_page_fault_handler(struct arch_esf *esf)
 {
 #ifdef CONFIG_DEMAND_PAGING
@@ -461,6 +460,24 @@ void z_x86_page_fault_handler(struct arch_esf *esf)
 		 */
 		void *virt = z_x86_cr2_get();
 		bool was_valid_access;
+
+#ifdef CONFIG_EVICTION_LRU
+		/*
+		 * Check for an LRU-tracking fault first: a loaded page that
+		 * the eviction algorithm made non-present to trap its next
+		 * access. If so, fix it up and notify the LRU queue in-line.
+		 * This path must not call k_mem_page_fault() — the page is
+		 * not actually paged out.
+		 */
+		{
+			uintptr_t phys;
+
+			if (z_x86_lru_fault_try_handle(virt, &phys)) {
+				k_mem_paging_eviction_accessed(phys);
+				return;
+			}
+		}
+#endif /* CONFIG_EVICTION_LRU */
 
 #ifdef CONFIG_X86_KPTI
 		/* Protection ring is lowest 2 bits in interrupted CS */
@@ -481,11 +498,11 @@ void z_x86_page_fault_handler(struct arch_esf *esf)
 		    !z_x86_kpti_is_access_ok(virt, get_ptables(esf))) {
 			was_valid_access = false;
 		} else
-#else
+#endif /* CONFIG_X86_KPTI */
 		{
 			was_valid_access = k_mem_page_fault(virt);
 		}
-#endif /* CONFIG_X86_KPTI */
+
 		if (was_valid_access) {
 			/* Page fault handled, re-try */
 			return;
@@ -522,6 +539,7 @@ void z_x86_page_fault_handler(struct arch_esf *esf)
 #ifdef CONFIG_THREAD_STACK_INFO
 	if (z_x86_check_stack_bounds(esf_get_sp(esf), 0, esf->cs)) {
 		z_x86_fatal_error(K_ERR_STACK_CHK_FAIL, esf);
+		k_fatal_halt(K_ERR_STACK_CHK_FAIL);
 	}
 #endif
 #ifdef CONFIG_THREAD_STACK_MEM_MAPPED
@@ -529,14 +547,14 @@ void z_x86_page_fault_handler(struct arch_esf *esf)
 
 	if (z_x86_check_guard_page((uintptr_t)fault_addr)) {
 		z_x86_fatal_error(K_ERR_STACK_CHK_FAIL, esf);
+		k_fatal_halt(K_ERR_STACK_CHK_FAIL);
 	}
 #endif
 
 	z_x86_fatal_error(K_ERR_CPU_EXCEPTION, esf);
-	CODE_UNREACHABLE;
+	k_fatal_halt(K_ERR_CPU_EXCEPTION);
 }
 
-__pinned_func
 void z_x86_do_kernel_oops(const struct arch_esf *esf)
 {
 	uintptr_t reason;
@@ -559,5 +577,10 @@ void z_x86_do_kernel_oops(const struct arch_esf *esf)
 	}
 #endif
 
+	/* Returns if the faulting context survives (an ISR, or a thread that
+	 * was already dead, as for the panic raised when an essential thread
+	 * ends); the exception stub then resumes it after the software
+	 * interrupt
+	 */
 	z_x86_fatal_error(reason, esf);
 }

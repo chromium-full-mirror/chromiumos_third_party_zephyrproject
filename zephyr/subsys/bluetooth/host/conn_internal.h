@@ -22,7 +22,7 @@
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/slist.h>
 #include <zephyr/sys/util_macro.h>
-#include <zephyr/sys_clock.h>
+#include <zephyr/sys/clock.h>
 #include <zephyr/toolchain.h>
 
 typedef enum __packed {
@@ -75,10 +75,12 @@ enum {
 	BT_CONN_USER,                         /* user I/O when pairing */
 	BT_CONN_BR_PAIRING,                   /* BR connection in pairing context */
 	BT_CONN_BR_PAIRED,                    /* BR connection pairing is done */
+	BT_CONN_BR_IO_CAPA_INVALID,           /* BR peer sent invalid IO capabilities */
 	BT_CONN_BR_NOBOND,                    /* SSP no bond pairing tracker */
 	BT_CONN_BR_GENERAL_BONDING,           /* BR general bonding */
 	BT_CONN_BR_PAIRING_INITIATOR,         /* local host starts authentication */
 	BT_CONN_CLEANUP,                      /* Disconnected, pending cleanup */
+	BT_CONN_TX_FAILED,                    /* Sending failed, pending disconnect */
 	BT_CONN_AUTO_INIT_PROCEDURES_DONE,    /* Auto-initiated procedures have run */
 	BT_CONN_PERIPHERAL_PARAM_UPDATE,      /* If periph param update timer fired */
 	BT_CONN_PERIPHERAL_PARAM_AUTO_UPDATE, /* If periph param auto update on timer fired */
@@ -108,6 +110,13 @@ struct bt_conn_le {
 	bt_addr_le_t init_addr;
 	bt_addr_le_t resp_addr;
 
+#if defined(CONFIG_BT_GAP_AUTO_UPDATE_CONN_PARAMS)
+	/* In the gap that the alignment of interval_us leaves after the
+	 * addresses, where it takes no room of its own.
+	 */
+	uint8_t  conn_param_retry_countdown;
+#endif
+
 	uint32_t interval_us;
 	uint16_t interval_min;
 	uint16_t interval_max;
@@ -116,10 +125,6 @@ struct bt_conn_le {
 	uint16_t timeout;
 	uint16_t pending_latency;
 	uint16_t pending_timeout;
-
-#if defined(CONFIG_BT_GAP_AUTO_UPDATE_CONN_PARAMS)
-	uint8_t  conn_param_retry_countdown;
-#endif
 
 	/** @brief Remote LE features
 	 *
@@ -157,6 +162,17 @@ struct bt_conn_br {
 
 	struct bt_keys_link_key	*link_key;
 
+	/* Flush timeout in milliseconds that the Automatic Flush Timeout of the
+	 * link was set to, 0 if it was not. Set once, by the first flushable
+	 * channel, and kept until the link is disconnected.
+	 */
+	uint16_t		auto_flush_to;
+
+	/* Whether the L2CAP PDU being sent is automatically flushable. This is
+	 * an attribute of that PDU only, taken from its channel.
+	 */
+	bool			tx_pdu_flushable;
+
 #if defined(CONFIG_BT_POWER_MODE_CONTROL)
 	/* For power mode */
 	uint8_t mode;
@@ -166,6 +182,9 @@ struct bt_conn_br {
 struct bt_conn_sco {
 	/* Reference to ACL Connection */
 	struct bt_conn          *acl;
+
+	/* Address of the peer at setup, as the reference can go away at any time */
+	bt_addr_t               dst;
 
 	/* Reference to the struct bt_sco_chan */
 	struct bt_sco_chan      *chan;
@@ -178,17 +197,29 @@ struct bt_conn_sco {
 };
 
 struct bt_conn_iso {
+#if defined(CONFIG_BT_ISO_UNICAST)
 	/* Reference to ACL Connection */
 	struct bt_conn          *acl;
+
+	/* Address of the peer at setup, as the reference can go away at any time */
+	bt_addr_le_t            dst;
+#endif /* CONFIG_BT_ISO_UNICAST */
 
 	/* Reference to the struct bt_iso_chan */
 	struct bt_iso_chan      *chan;
 
+#if defined(CONFIG_BT_ISO_RX)
+	/* Expected SDU size of current parsing data `conn->rx` */
+	uint16_t sdu_len;
+#endif /* CONFIG_BT_ISO_RX */
+
 	/** Stored information about the ISO stream */
 	struct bt_iso_info info;
 
+#if defined(CONFIG_BT_ISO_TX)
 	/** Queue from which conn will pull data */
 	struct k_fifo                   txq;
+#endif /* CONFIG_BT_ISO_TX */
 };
 
 typedef void (*bt_conn_tx_cb_t)(struct bt_conn *conn, void *user_data, int err);
@@ -236,12 +267,28 @@ struct bt_conn {
 	/* Connection error or reason for disconnect */
 	uint8_t			err;
 
-	bt_conn_state_t		state;
-	uint16_t rx_len;
+	bt_conn_state_t state;
+
+	/* Next buffer should be an ACL/ISO HCI fragment. Kept with the other
+	 * single-byte members, where it takes no room of its own.
+	 */
+	bool			next_is_frag;
+
 	struct net_buf		*rx;
 
 	/* Pending TX that are awaiting the NCP event. len(tx_pending) == in_ll */
 	sys_slist_t		tx_pending;
+
+	/* Holds the number of packets that have been sent to the controller but
+	 * not yet ACKd (by receiving an Number of Completed Packets). This
+	 * variable can be used for deriving a QoS or waterlevel scheme in order
+	 * to maximize throughput/latency.
+	 * It's an optimization so we don't chase `tx_pending` all the time.
+	 *
+	 * Placed here so that deferred_work, which is aligned to eight bytes,
+	 * follows without a gap in the common configurations.
+	 */
+	atomic_t		in_ll;
 
 	/* Completed TX for which we need to call the callback */
 	sys_slist_t		tx_complete;
@@ -323,17 +370,6 @@ struct bt_conn {
 	 */
 	sys_snode_t		_conn_ready;
 
-	/* Holds the number of packets that have been sent to the controller but
-	 * not yet ACKd (by receiving an Number of Completed Packets). This
-	 * variable can be used for deriving a QoS or waterlevel scheme in order
-	 * to maximize throughput/latency.
-	 * It's an optimization so we don't chase `tx_pending` all the time.
-	 */
-	atomic_t		in_ll;
-
-	/* Next buffer should be an ACL/ISO HCI fragment */
-	bool			next_is_frag;
-
 	/* Must be at the end so that everything else in the structure can be
 	 * memset to zero without affecting the ref.
 	 */
@@ -413,38 +449,11 @@ void bt_conn_reset_rx_state(struct bt_conn *conn);
 /* Process incoming data for a connection */
 void bt_conn_recv(struct bt_conn *conn, struct net_buf *buf, uint8_t flags);
 
-/* Send data over a connection
- *
- * Buffer ownership is transferred to stack in case of success.
- *
- * Calling this from RX thread is assumed to never fail so the return can be
- * ignored.
- */
-int bt_conn_send_cb(struct bt_conn *conn, struct net_buf *buf,
-		    bt_conn_tx_cb_t cb, void *user_data);
-
-/* Thin wrapper over `bt_conn_send_cb`
- *
- * Used to set the TS_Flag bit in `buf`'s metadata.
- *
- * Return values & buf ownership same as parent.
- */
-int bt_conn_send_iso_cb(struct bt_conn *conn, struct net_buf *buf,
-			bt_conn_tx_cb_t cb, bool has_ts);
-
 /* Check if a connection object with the peer already exists */
 bool bt_conn_exists_le(uint8_t id, const bt_addr_le_t *peer);
 
 /* Add a new LE connection */
 struct bt_conn *bt_conn_add_le(uint8_t id, const bt_addr_le_t *peer);
-
-/** Connection parameters for ISO connections */
-struct bt_iso_create_param {
-	uint8_t			id;
-	uint8_t			num_conns;
-	struct bt_conn		**conns;
-	struct bt_iso_chan	**chans;
-};
 
 int bt_conn_iso_init(void);
 
@@ -467,8 +476,6 @@ void bt_sco_cleanup(struct bt_conn *sco_conn);
 
 /* Look up an existing sco connection by BT address */
 struct bt_conn *bt_conn_lookup_addr_sco(const bt_addr_t *peer);
-
-void bt_conn_disconnect_all(uint8_t id);
 
 /* Allocate new connection object */
 struct bt_conn *bt_conn_new(struct bt_conn *conns, size_t size);
@@ -516,7 +523,9 @@ void bt_conn_set_state(struct bt_conn *conn, bt_conn_state_t state);
 
 void bt_conn_connected(struct bt_conn *conn);
 
-void bt_conn_role_changed(struct bt_conn *conn, uint8_t status);
+void bt_conn_br_role_changed(struct bt_conn *conn, uint8_t status);
+
+void bt_conn_br_packet_type_changed(struct bt_conn *conn, uint8_t status, uint16_t packet_type);
 
 int bt_conn_le_conn_update(struct bt_conn *conn,
 			   const struct bt_le_conn_param *param);
@@ -524,6 +533,8 @@ int bt_conn_le_conn_update(struct bt_conn *conn,
 void bt_conn_notify_remote_info(struct bt_conn *conn);
 
 void bt_conn_notify_le_param_updated(struct bt_conn *conn);
+
+void bt_conn_notify_le_param_rejected(struct bt_conn *conn, uint8_t hci_err);
 
 void bt_conn_notify_le_data_len_updated(struct bt_conn *conn);
 
@@ -604,27 +615,6 @@ struct net_buf *bt_conn_create_pdu_timeout(struct net_buf_pool *pool,
 
 #define bt_conn_create_pdu(_pool, _reserve) \
 	bt_conn_create_pdu_timeout(_pool, _reserve, K_FOREVER)
-#endif
-
-/* Prepare a PDU to be sent over a connection */
-#if defined(CONFIG_NET_BUF_LOG)
-struct net_buf *bt_conn_create_frag_timeout_debug(size_t reserve,
-						  k_timeout_t timeout,
-						  const char *func, int line);
-
-#define bt_conn_create_frag_timeout(_reserve, _timeout) \
-	bt_conn_create_frag_timeout_debug(_reserve, _timeout, \
-					  __func__, __LINE__)
-
-#define bt_conn_create_frag(_reserve) \
-	bt_conn_create_frag_timeout_debug(_reserve, K_FOREVER, \
-					  __func__, __LINE__)
-#else
-struct net_buf *bt_conn_create_frag_timeout(size_t reserve,
-					    k_timeout_t timeout);
-
-#define bt_conn_create_frag(_reserve) \
-	bt_conn_create_frag_timeout(_reserve, K_FOREVER)
 #endif
 
 /* Initialize connection management */

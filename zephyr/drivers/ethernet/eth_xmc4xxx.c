@@ -36,6 +36,9 @@ LOG_MODULE_REGISTER(eth_xmc4xxx);
 #define NUM_TX_DMA_DESCRIPTORS CONFIG_ETH_XMC4XXX_NUM_TX_DMA_DESCRIPTORS
 #define NUM_RX_DMA_DESCRIPTORS CONFIG_ETH_XMC4XXX_NUM_RX_DMA_DESCRIPTORS
 
+/* Checksum insertion control value for the IPv4 header checksum only */
+#define ETH_MAC_DMA_TDES0_CIC_IP_HDR 0x00400000U
+
 #define ETH_NODE DT_NODELABEL(eth)
 #define PHY_NODE DT_PHANDLE_BY_IDX(ETH_NODE, phy, 0)
 
@@ -61,7 +64,7 @@ LOG_MODULE_REGISTER(eth_xmc4xxx);
 #define IS_TIMESTAMP_AVAILABLE_RX(desc) (((desc)->status & ETH_MAC_DMA_RDES0_TSA) != 0)
 #define IS_TIMESTAMP_AVAILABLE_TX(desc) (((desc)->status & ETH_MAC_DMA_TDES0_TTSS) != 0)
 
-#define TOTAL_FRAME_LENGTH(desc) (FIELD_GET(ETH_MAC_DMA_RDES0_FL, (desc)->status) - 4)
+#define TOTAL_FRAME_LENGTH(desc) (FIELD_GET(ETH_MAC_DMA_RDES0_FL, (desc)->status))
 
 #define ETH_STATUS_ERROR_TRANSMIT_EVENTS                                                           \
 	(XMC_ETH_MAC_EVENT_BUS_ERROR | XMC_ETH_MAC_EVENT_TRANSMIT_JABBER_TIMEOUT |                 \
@@ -92,8 +95,8 @@ LOG_MODULE_REGISTER(eth_xmc4xxx);
 #define ETH_LINK_DUPLEX_FULL 1
 
 #define ETH_PTP_CLOCK_FREQUENCY       50000000
-#define ETH_PTP_RATE_ADJUST_RATIO_MIN 0.9
-#define ETH_PTP_RATE_ADJUST_RATIO_MAX 1.1
+/* The rate can be adjusted by +-10 % */
+#define ETH_PTP_RATE_ADJUST_SCALED_PPM_MAX (100000 * PTP_CLOCK_SCALED_PPM_ONE)
 
 struct eth_xmc4xxx_data {
 	struct net_if *iface;
@@ -109,7 +112,6 @@ struct eth_xmc4xxx_data {
 	sys_slist_t tx_frame_list;
 	struct net_buf *rx_frag_list[NUM_RX_DMA_DESCRIPTORS];
 #if defined(CONFIG_PTP_CLOCK_XMC4XXX)
-	const struct device *ptp_clock;
 	uint32_t timestamp_addend;
 #endif
 };
@@ -117,6 +119,9 @@ struct eth_xmc4xxx_data {
 struct eth_xmc4xxx_config {
 	ETH_GLOBAL_TypeDef *regs;
 	const struct device *phy_dev;
+#if defined(CONFIG_PTP_CLOCK_XMC4XXX)
+	const struct device *ptp_clock;
+#endif
 	void (*irq_config_func)(void);
 	const struct pinctrl_dev_config *pcfg;
 	const uint8_t phy_connection_type;
@@ -130,8 +135,8 @@ struct eth_xmc4xxx_tx_frame {
 	uint16_t head_index;
 };
 
-K_MEM_SLAB_DEFINE_STATIC(tx_frame_slab, sizeof(struct eth_xmc4xxx_tx_frame),
-			 CONFIG_ETH_XMC4XXX_TX_FRAME_POOL_SIZE, 4);
+K_MEM_SLAB_DEFINE_STATIC_TYPE(tx_frame_slab, struct eth_xmc4xxx_tx_frame,
+			      CONFIG_ETH_XMC4XXX_TX_FRAME_POOL_SIZE);
 
 static XMC_ETH_MAC_DMA_DESC_t __aligned(4) tx_dma_desc[NUM_TX_DMA_DESCRIPTORS];
 static XMC_ETH_MAC_DMA_DESC_t __aligned(4) rx_dma_desc[NUM_RX_DMA_DESCRIPTORS];
@@ -230,6 +235,8 @@ static inline void eth_xmc4xxx_trigger_dma_rx(ETH_GLOBAL_TypeDef *regs)
 
 static int eth_xmc4xxx_send(const struct device *dev, struct net_pkt *pkt)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_xmc4xxx_data *dev_data = dev->data;
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 	struct net_buf *frag;
@@ -237,6 +244,12 @@ static int eth_xmc4xxx_send(const struct device *dev, struct net_pkt *pkt)
 	uint16_t frag_len;
 	int ret = 0;
 	XMC_ETH_MAC_DMA_DESC_t *dma_desc = NULL;
+	/* The MAC computes the ICMPv4 checksum over the field as it is, so a
+	 * packet that carries its transport layer checksum already, a forwarded
+	 * one for example, gets the IPv4 header checksum only.
+	 */
+	uint32_t cic = net_pkt_is_chksum_done(pkt) ? ETH_MAC_DMA_TDES0_CIC_IP_HDR
+						   : ETH_MAC_DMA_TDES0_CIC;
 	struct eth_xmc4xxx_tx_frame *tx_frame;
 	int num_frags = 0;
 	bool first_descriptor = false;
@@ -300,7 +313,7 @@ static int eth_xmc4xxx_send(const struct device *dev, struct net_pkt *pkt)
 
 		/* give ownership of descriptor back to dma and set checksum offload */
 		/* TCH we are using a circular list */
-		dma_desc->status = ETH_MAC_DMA_TDES0_CIC | ETH_MAC_DMA_TDES0_TCH;
+		dma_desc->status = cic | ETH_MAC_DMA_TDES0_TCH;
 
 		if (!first_descriptor) {
 			/* Delay giving ownership of first frag to DMA. Prevents race condition */
@@ -310,9 +323,7 @@ static int eth_xmc4xxx_send(const struct device *dev, struct net_pkt *pkt)
 			dma_desc->status |= ETH_MAC_DMA_TDES0_FS;
 
 #if defined(CONFIG_NET_GPTP)
-			struct net_eth_hdr *hdr = NET_ETH_HDR(pkt);
-
-			if (net_ntohs(hdr->type) == NET_ETH_PTYPE_PTP) {
+			if (net_pkt_is_tx_timestamping(pkt)) {
 				dma_desc->status |= ETH_MAC_DMA_TDES0_TTSE;
 			}
 #endif
@@ -366,10 +377,11 @@ static struct net_pkt *eth_xmc4xxx_rx_pkt(const struct device *dev)
 	bool eof_found = false;
 	uint16_t tail;
 	XMC_ETH_MAC_DMA_DESC_t *dma_desc;
-	int num_frags = 0;
 	uint16_t frame_end_index;
-	struct net_buf *frag, *last_frag = NULL;
+	struct net_buf *frag, *prev_frag = NULL;
+	uint16_t remaining_length = 0;
 
+	/* tail is the index in the circular buffer of DMA descriptors */
 	tail = dev_data->dma_desc_rx_tail;
 	dma_desc = &rx_dma_desc[tail];
 
@@ -383,99 +395,167 @@ static struct net_pkt *eth_xmc4xxx_rx_pkt(const struct device *dev)
 		return NULL;
 	}
 
+	/* Search for the end of frame descriptor and get the total
+	 * frame length.
+	 */
 	while (!IS_OWNED_BY_DMA_RX(dma_desc)) {
 		eof_found = IS_END_OF_FRAME_RX(dma_desc);
-		num_frags++;
 		if (eof_found) {
+			remaining_length = TOTAL_FRAME_LENGTH(dma_desc);
 			break;
 		}
-
 		MODULO_INC_RX(tail);
-
 		if (tail == dev_data->dma_desc_rx_tail) {
-			/* wrapped */
+			/* We wrapped around the circular buffer, came back to
+			 * the starting point, and still did not find the EOF.
+			 * We could return here, but it is safer to do so after
+			 * the loop.
+			 */
 			break;
 		}
-
 		dma_desc = &rx_dma_desc[tail];
 	}
-
 	if (!eof_found) {
 		return NULL;
 	}
 
+	/* Save the index of the last frame */
 	frame_end_index = tail;
 
+	/* The DMA engine performs an extra 4 bytes transfer
+	 * corresponding to the Receive Status Word, which is sent
+	 * along the data after the end of the frame (Ref: XMC4500
+	 * Reference Manual, 15.2.2.2 Receive Path, page 15-25). For
+	 * this reason, it is necessary to subtract four from the
+	 * total frame length. The incorrect handling of this
+	 * difference was the cause of a subtle bug, in which packets
+	 * with length 125, 126 and 127 were silently dropped upon
+	 * reception.
+	 */
+	remaining_length -= 4;
+
+	/* Allocate the new fresh packet to receive the data. */
 	pkt = net_pkt_rx_alloc(K_NO_WAIT);
-	if (pkt == NULL) {
+	if (!pkt) {
 #ifdef CONFIG_NET_STATISTICS_ETHERNET
 		dev_data->stats.errors.rx++;
 		dev_data->stats.error_details.rx_no_buffer_count++;
 #endif
 		LOG_DBG("Net packet allocation error");
-		/* continue because we still need to read out the packet */
+		/* continue because we still need to read out the packet. */
 	}
 
+	/* In this loop, the following actions are taken:
+	 *
+	 * 1 - If a packet has been successfully allocated, retrieve the fresh
+	 *     fragment from the DMA descriptor and substitute it with a new one
+	 *     allocated from the pool.
+	 *
+	 * 2 - Link each retrieved fragment in a list in the newly allocated
+	 *     packet.
+	 *
+	 * 3 - Prepare the DMA descriptor for a new DMA round.
+	 *
+	 * It is imperative that this loop is not interrupted until all DMA
+	 * descriptors have been sent back to DMA ownership.
+	 */
+	/* Restart the DMA descriptor pointer */
 	tail = dev_data->dma_desc_rx_tail;
 	dma_desc = &rx_dma_desc[tail];
 	for (;;) {
-		if (pkt != NULL) {
-			uint16_t frag_len = CONFIG_NET_BUF_DATA_SIZE;
+		if (pkt) {
+			uint16_t fragment_length;
 
-			frag = dev_data->rx_frag_list[tail];
+			/* Calculate this fragment's length and update the
+			 * remaining length.
+			 */
+			if (remaining_length > CONFIG_NET_BUF_DATA_SIZE) {
+				fragment_length = CONFIG_NET_BUF_DATA_SIZE;
+				remaining_length -= CONFIG_NET_BUF_DATA_SIZE;
+			} else {
+				fragment_length = remaining_length;
+				remaining_length = 0;
+			}
 			if (tail == frame_end_index) {
-				frag_len = TOTAL_FRAME_LENGTH(dma_desc) -
-					   CONFIG_NET_BUF_DATA_SIZE * (num_frags - 1);
-
 				if (IS_TIMESTAMP_AVAILABLE_RX(dma_desc)) {
 					struct net_ptp_time timestamp = {
 						.second = dma_desc->time_stamp_seconds,
 						.nanosecond = dma_desc->time_stamp_nanoseconds};
 
 					net_pkt_set_timestamp(pkt, &timestamp);
+					net_pkt_set_rx_timestamping(pkt, true);
 					net_pkt_set_priority(pkt, NET_PRIORITY_CA);
 				}
 			}
-
+			/* This fragment has the fresh DMA data */
+			frag = dev_data->rx_frag_list[tail];
+			/* Due to the minus four above, the fragment length can
+			 * become zero before the last fragment is processed.
+			 */
+			if (!fragment_length) {
+				/* No need to worry about fragment substitution
+				 * for this fragment, just reset it and prepare
+				 * the DMA descriptor.
+				 */
+				net_buf_reset(frag);
+				goto prepare_dma_descriptor;
+			}
+			/* Allocate a new net fragment to substitute the current
+			 * one on the current DMA descriptor.
+			 */
 			new_frag = net_pkt_get_frag(pkt, CONFIG_NET_BUF_DATA_SIZE, K_NO_WAIT);
-			if (new_frag == NULL) {
+			if (!new_frag) {
 #ifdef CONFIG_NET_STATISTICS_ETHERNET
 				dev_data->stats.errors.rx++;
 				dev_data->stats.error_details.rx_buf_alloc_failed++;
 #endif
-				LOG_DBG("Frag allocation error. Increase CONFIG_NET_BUF_RX_COUNT.");
 				net_pkt_unref(pkt);
 				pkt = NULL;
+				LOG_DBG("Frag allocation error. Increase CONFIG_NET_BUF_RX_COUNT.");
 			} else {
-				net_buf_add(frag, frag_len);
-				if (!last_frag) {
+				/* Sets the received fragment length */
+				net_buf_add(frag, fragment_length);
+				if (!prev_frag) {
+					/* The first fragment goes to the
+					 * packet.
+					 */
 					net_pkt_frag_insert(pkt, frag);
 				} else {
-					net_buf_frag_insert(last_frag, frag);
+					/* Other fragments get added to the
+					 * previous fragment.
+					 */
+					net_buf_frag_insert(prev_frag, frag);
 				}
-
-				last_frag = frag;
-				frag = new_frag;
-				dev_data->rx_frag_list[tail] = frag;
+				prev_frag = frag;
+				dev_data->rx_frag_list[tail] = new_frag;
 			}
 		}
 
-		dma_desc->buffer1 = (uint32_t)dev_data->rx_frag_list[tail]->data;
-		dma_desc->length = dev_data->rx_frag_list[tail]->size |
+prepare_dma_descriptor: {
+		struct net_buf *rx_buf = dev_data->rx_frag_list[tail];
+
+		/* Prepare the current DMA descriptor for the next reception. */
+		dma_desc->buffer1 = (uint32_t)rx_buf->data;
+		dma_desc->length = rx_buf->size |
 				   ETH_RX_DMA_DESC_SECOND_ADDR_CHAINED_MASK;
 		dma_desc->status = ETH_MAC_DMA_RDES0_OWN;
+	}
 
 		if (tail == frame_end_index) {
+			/* Time to leave the loop. */
 			break;
 		}
-
 		MODULO_INC_RX(tail);
 		dma_desc = &rx_dma_desc[tail];
 	}
-
 	MODULO_INC_RX(tail);
+
+	/* Leave the device tail index pointing to the next DMA descriptor the
+	 * DMA engine will use.
+	 */
 	dev_data->dma_desc_rx_tail = tail;
 
+	/* Finally, enable a new DMA reception. */
 	eth_xmc4xxx_trigger_dma_rx(dev_cfg->regs);
 
 	return pkt;
@@ -561,6 +641,8 @@ static void eth_xmc4xxx_handle_tx(const struct device *dev)
 
 static void eth_xmc4xxx_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	uint32_t lock;
 	uint32_t status;
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
@@ -623,24 +705,28 @@ static void phy_link_state_changed(const struct device *phy_dev, struct phy_link
 				   void *user_data)
 {
 	struct device *dev = user_data;
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_xmc4xxx_data *dev_data = dev->data;
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 	bool is_up = state->is_up;
 
 	if (is_up && !dev_data->link_up) {
-		LOG_INF("Link up");
 		dev_data->link_up = true;
 		net_eth_carrier_on(dev_data->iface);
 		eth_xmc4xxx_set_link(dev_cfg->regs, state);
 	} else if (!is_up && dev_data->link_up) {
-		LOG_INF("Link down");
 		dev_data->link_up = false;
 		net_eth_carrier_off(dev_data->iface);
 	}
 }
 
-static const struct device *eth_xmc4xxx_get_phy(const struct device *dev)
+static const struct device *eth_xmc4xxx_get_phy(const struct device *dev,
+						struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 
 	return dev_cfg->phy_dev;
@@ -649,6 +735,9 @@ static const struct device *eth_xmc4xxx_get_phy(const struct device *dev)
 static void eth_xmc4xxx_iface_init(struct net_if *iface)
 {
 	const struct device *dev = net_if_get_device(iface);
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_xmc4xxx_data *dev_data = dev->data;
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 
@@ -673,8 +762,11 @@ static void eth_xmc4xxx_iface_init(struct net_if *iface)
 }
 
 #if defined(CONFIG_NET_STATISTICS_ETHERNET)
-static struct net_stats_eth *eth_xmc4xxx_stats(const struct device *dev)
+static struct net_stats_eth *eth_xmc4xxx_stats(const struct device *dev,
+					       struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_xmc4xxx_data *dev_data = dev->data;
 
 	return &dev_data->stats;
@@ -687,8 +779,7 @@ static inline void eth_xmc4xxx_free_rx_bufs(const struct device *dev)
 
 	for (int i = 0; i < NUM_RX_DMA_DESCRIPTORS; i++) {
 		if (dev_data->rx_frag_list[i]) {
-			net_buf_unref(dev_data->rx_frag_list[i]);
-			dev_data->rx_frag_list[i] = NULL;
+			net_buf_drop(&dev_data->rx_frag_list[i]);
 		}
 	}
 }
@@ -805,22 +896,14 @@ static inline int eth_xmc4xxx_init_timestamp_control_reg(ETH_GLOBAL_TypeDef *reg
 
 static int eth_xmc4xxx_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_xmc4xxx_data *dev_data = dev->data;
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
-	XMC_ETH_MAC_PORT_CTRL_t port_ctrl;
 	int ret;
 
 	sys_slist_init(&dev_data->tx_frame_list);
 	k_sem_init(&dev_data->tx_desc_sem, NUM_TX_DMA_DESCRIPTORS, NUM_TX_DMA_DESCRIPTORS);
-
-	if (!device_is_ready(dev_cfg->phy_dev)) {
-		LOG_ERR("Phy device not ready");
-		return -ENODEV;
-	}
-
-	/* get the port control initialized by MDIO driver */
-	port_ctrl.raw = ETH0_CON->CON;
-	port_ctrl.raw |= dev_cfg->port_ctrl.raw;
 
 	XMC_ETH_MAC_Disable(NULL);
 	ret = pinctrl_apply_state(dev_cfg->pcfg, PINCTRL_STATE_DEFAULT);
@@ -828,7 +911,7 @@ static int eth_xmc4xxx_init(const struct device *dev)
 		return ret;
 	}
 
-	XMC_ETH_MAC_SetPortControl(NULL, port_ctrl);
+	XMC_ETH_MAC_SetPortControl(NULL, dev_cfg->port_ctrl);
 	XMC_ETH_MAC_Enable(NULL);
 
 	ret = eth_xmc4xxx_reset(dev);
@@ -891,15 +974,12 @@ static int eth_xmc4xxx_init(const struct device *dev)
 	return 0;
 }
 
-static enum ethernet_hw_caps eth_xmc4xxx_capabilities(const struct device *dev)
+static enum ethernet_hw_caps eth_xmc4xxx_capabilities(const struct device *dev __unused,
+						     struct net_if *iface __unused)
 {
 	ARG_UNUSED(dev);
 	enum ethernet_hw_caps caps = ETHERNET_LINK_10BASE | ETHERNET_LINK_100BASE |
 				     ETHERNET_HW_TX_CHKSUM_OFFLOAD | ETHERNET_HW_RX_CHKSUM_OFFLOAD;
-
-#if defined(CONFIG_PTP_CLOCK_XMC4XXX)
-	caps |= ETHERNET_PTP;
-#endif
 
 #if defined(CONFIG_NET_VLAN)
 	caps |= ETHERNET_HW_VLAN;
@@ -912,9 +992,13 @@ static enum ethernet_hw_caps eth_xmc4xxx_capabilities(const struct device *dev)
 	return caps;
 }
 
-static int eth_xmc4xxx_set_config(const struct device *dev, enum ethernet_config_type type,
+static int eth_xmc4xxx_set_config(const struct device *dev,
+				  struct net_if *iface __unused,
+				  enum ethernet_config_type type,
 				  const struct ethernet_config *config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_xmc4xxx_data *dev_data = dev->data;
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 
@@ -926,8 +1010,6 @@ static int eth_xmc4xxx_set_config(const struct device *dev, enum ethernet_config
 			dev_data->mac_addr[3], dev_data->mac_addr[4], dev_data->mac_addr[5]);
 
 		eth_xmc4xxx_set_mac_address(dev_cfg->regs, dev_data->mac_addr);
-		net_if_set_link_addr(dev_data->iface, dev_data->mac_addr,
-				     sizeof(dev_data->mac_addr), NET_LINK_ETHERNET);
 		return 0;
 #if defined(CONFIG_NET_PROMISCUOUS_MODE)
 	case ETHERNET_CONFIG_TYPE_PROMISC_MODE: {
@@ -958,11 +1040,14 @@ static void eth_xmc4xxx_irq_config(void)
 }
 
 #if defined(CONFIG_PTP_CLOCK_XMC4XXX)
-static const struct device *eth_xmc4xxx_get_ptp_clock(const struct device *dev)
+static const struct device *eth_xmc4xxx_get_ptp_clock(const struct device *dev,
+						      struct net_if *iface __unused)
 {
-	struct eth_xmc4xxx_data *dev_data = dev->data;
+	DEVICE_DT_INST_ASSUME_ANY(dev);
 
-	return dev_data->ptp_clock;
+	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
+
+	return dev_cfg->ptp_clock;
 }
 #endif
 
@@ -970,6 +1055,8 @@ static const struct device *eth_xmc4xxx_get_ptp_clock(const struct device *dev)
 int eth_xmc4xxx_vlan_setup(const struct device *dev, struct net_if *iface, uint16_t tag,
 			   bool enable)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	ARG_UNUSED(iface);
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 
@@ -988,7 +1075,7 @@ int eth_xmc4xxx_vlan_setup(const struct device *dev, struct net_if *iface, uint1
 }
 #endif
 
-static const struct ethernet_api eth_xmc4xxx_api = {
+static DEVICE_API(ethernet, eth_xmc4xxx_api) = {
 	.iface_api.init = eth_xmc4xxx_iface_init,
 	.send = eth_xmc4xxx_send,
 	.set_config = eth_xmc4xxx_set_config,
@@ -1007,10 +1094,17 @@ static const struct ethernet_api eth_xmc4xxx_api = {
 
 PINCTRL_DT_INST_DEFINE(0);
 
+BUILD_ASSERT(DT_INST_ENUM_HAS_VALUE(0, phy_connection_type, mii) ||
+		     DT_INST_ENUM_HAS_VALUE(0, phy_connection_type, rmii),
+	     "Only mii and rmii are supported");
+
 static struct eth_xmc4xxx_config eth_xmc4xxx_config = {
-	.regs = (ETH_GLOBAL_TypeDef *)DT_REG_ADDR(DT_INST_PARENT(0)),
+	.regs = (ETH_GLOBAL_TypeDef *)DT_INST_REG_ADDR(0),
 	.irq_config_func = eth_xmc4xxx_irq_config,
 	.phy_dev = DEVICE_DT_GET(DT_INST_PHANDLE(0, phy_handle)),
+#if defined(CONFIG_PTP_CLOCK_XMC4XXX)
+	.ptp_clock = DEVICE_DT_GET_ONE(snps_dwmac_ptp_clock),
+#endif
 	.pcfg = PINCTRL_DT_INST_DEV_CONFIG_GET(0),
 	.port_ctrl = {
 		.rxd0 = DT_INST_ENUM_IDX(0, rxd0_port_ctrl),
@@ -1023,7 +1117,10 @@ static struct eth_xmc4xxx_config eth_xmc4xxx_config = {
 		.rxer = DT_INST_ENUM_IDX(0, rxer_port_ctrl),
 		.col = DT_INST_ENUM_IDX_OR(0, col_port_ctrl, 0),
 		.clk_tx = DT_INST_ENUM_IDX_OR(0, tx_clk_port_ctrl, 0),
-		.mode = DT_INST_ENUM_IDX_OR(0, phy_connection_type, 0),
+		.mode = DT_INST_ENUM_HAS_VALUE(0, phy_connection_type, rmii)
+				? XMC_ETH_MAC_PORT_CTRL_MODE_RMII
+				: XMC_ETH_MAC_PORT_CTRL_MODE_MII,
+		.mdio = DT_INST_ENUM_IDX_OR(0, mdi_port_ctrl, 0),
 	}};
 
 static struct eth_xmc4xxx_data eth_xmc4xxx_data = {
@@ -1034,17 +1131,14 @@ ETH_NET_DEVICE_DT_INST_DEFINE(0, eth_xmc4xxx_init, NULL, &eth_xmc4xxx_data, &eth
 			      CONFIG_ETH_INIT_PRIORITY, &eth_xmc4xxx_api, NET_ETH_MTU);
 
 #if defined(CONFIG_PTP_CLOCK_XMC4XXX)
-
-struct ptp_context {
-	const struct device *eth_dev;
-};
-
-static struct ptp_context ptp_xmc4xxx_context_0;
+#undef DT_DRV_COMPAT
+#define DT_DRV_COMPAT snps_dwmac_ptp_clock
 
 static int eth_xmc4xxx_ptp_clock_set(const struct device *dev, struct net_ptp_time *tm)
 {
-	struct ptp_context *ptp_context = dev->data;
-	const struct eth_xmc4xxx_config *dev_cfg = ptp_context->eth_dev->config;
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
+	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 
 	dev_cfg->regs->SYSTEM_TIME_NANOSECONDS_UPDATE = tm->nanosecond;
 	dev_cfg->regs->SYSTEM_TIME_SECONDS_UPDATE = tm->second;
@@ -1060,8 +1154,9 @@ static int eth_xmc4xxx_ptp_clock_set(const struct device *dev, struct net_ptp_ti
 
 static int eth_xmc4xxx_ptp_clock_get(const struct device *dev, struct net_ptp_time *tm)
 {
-	struct ptp_context *ptp_context = dev->data;
-	const struct eth_xmc4xxx_config *dev_cfg = ptp_context->eth_dev->config;
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
+	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 
 	uint32_t nanosecond_0 = dev_cfg->regs->SYSTEM_TIME_NANOSECONDS;
 	uint32_t second_0 = dev_cfg->regs->SYSTEM_TIME_SECONDS;
@@ -1084,8 +1179,9 @@ static int eth_xmc4xxx_ptp_clock_get(const struct device *dev, struct net_ptp_ti
 
 static int eth_xmc4xxx_ptp_clock_adjust(const struct device *dev, int increment)
 {
-	struct ptp_context *ptp_context = dev->data;
-	const struct eth_xmc4xxx_config *dev_cfg = ptp_context->eth_dev->config;
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
+	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 	uint32_t increment_tmp;
 
 	if ((increment <= -(int)NSEC_PER_SEC) || (increment >= (int)NSEC_PER_SEC)) {
@@ -1111,20 +1207,21 @@ static int eth_xmc4xxx_ptp_clock_adjust(const struct device *dev, int increment)
 	return 0;
 }
 
-static int eth_xmc4xxx_ptp_clock_rate_adjust(const struct device *dev, double ratio)
+static int eth_xmc4xxx_ptp_clock_adjust_rate(const struct device *dev, int64_t scaled_ppm)
 {
-	struct ptp_context *ptp_context = dev->data;
-	const struct eth_xmc4xxx_config *dev_cfg = ptp_context->eth_dev->config;
-	struct eth_xmc4xxx_data *dev_data = ptp_context->eth_dev->data;
-	uint64_t K = dev_data->timestamp_addend;
+	DEVICE_DT_INST_ASSUME_ANY(dev);
 
-	if (ratio < ETH_PTP_RATE_ADJUST_RATIO_MIN || ratio > ETH_PTP_RATE_ADJUST_RATIO_MAX) {
+	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
+	struct eth_xmc4xxx_data *dev_data = dev->data;
+	uint32_t K;
+
+	if ((scaled_ppm < -ETH_PTP_RATE_ADJUST_SCALED_PPM_MAX) ||
+	    (scaled_ppm > ETH_PTP_RATE_ADJUST_SCALED_PPM_MAX)) {
 		return -EINVAL;
 	}
 
 	/* f_out = f_cpu * K / 2^32, where K = TIMESTAMP_ADDEND. Target F_out = 50MHz  */
-	K = K * ratio + 0.5;
-	if (K > UINT32_MAX) {
+	if (ptp_clock_adjust_by_scaled_ppm(dev_data->timestamp_addend, scaled_ppm, &K) != 0) {
 		return -EINVAL;
 	}
 	dev_cfg->regs->TIMESTAMP_ADDEND = K;
@@ -1143,23 +1240,10 @@ static DEVICE_API(ptp_clock, ptp_api_xmc4xxx) = {
 	.set = eth_xmc4xxx_ptp_clock_set,
 	.get = eth_xmc4xxx_ptp_clock_get,
 	.adjust = eth_xmc4xxx_ptp_clock_adjust,
-	.rate_adjust = eth_xmc4xxx_ptp_clock_rate_adjust,
+	.adjust_rate = eth_xmc4xxx_ptp_clock_adjust_rate,
 };
 
-static int ptp_clock_xmc4xxx_init(const struct device *port)
-{
-	const struct device *const eth_dev = DEVICE_DT_INST_GET(0);
-	struct eth_xmc4xxx_data *dev_data = eth_dev->data;
-	struct ptp_context *ptp_context = port->data;
-
-	dev_data->ptp_clock = port;
-	ptp_context->eth_dev = eth_dev;
-
-	return 0;
-}
-
-DEVICE_DEFINE(xmc4xxx_ptp_clock_0, PTP_CLOCK_NAME, ptp_clock_xmc4xxx_init, NULL,
-	      &ptp_xmc4xxx_context_0, NULL, POST_KERNEL, CONFIG_PTP_CLOCK_INIT_PRIORITY,
-	      &ptp_api_xmc4xxx);
+DEVICE_DT_INST_DEFINE(0, NULL, NULL, &eth_xmc4xxx_data, &eth_xmc4xxx_config, POST_KERNEL,
+		      CONFIG_PTP_CLOCK_INIT_PRIORITY, &ptp_api_xmc4xxx);
 
 #endif /* CONFIG_PTP_CLOCK_XMC4XXX */

@@ -1,11 +1,12 @@
 /*
  * Copyright (c) 2021 Carlo Caione <ccaione@baylibre.com>
+ * Copyright 2025-2026 Arm Limited and/or its affiliates <open-source-office@arm.com>
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef ZEPHYR_INCLUDE_IPC_SERVICE_IPC_RPMSG_H_
-#define ZEPHYR_INCLUDE_IPC_SERVICE_IPC_RPMSG_H_
+#ifndef ZEPHYR_INCLUDE_IPC_IPC_RPMSG_H_
+#define ZEPHYR_INCLUDE_IPC_IPC_RPMSG_H_
 
 #include <zephyr/ipc/ipc_service.h>
 #include <openamp/open_amp.h>
@@ -23,7 +24,7 @@ extern "C" {
  */
 
 /** Number of endpoints. */
-#define NUM_ENDPOINTS	CONFIG_IPC_SERVICE_BACKEND_RPMSG_NUM_ENDPOINTS_PER_INSTANCE
+#define NUM_ENDPOINTS	CONFIG_IPC_SERVICE_RPMSG_NUM_ENDPOINTS_PER_INSTANCE
 
 struct ipc_rpmsg_ept;
 
@@ -150,4 +151,4 @@ int ipc_rpmsg_register_ept(struct ipc_rpmsg_instance *instance, unsigned int rol
 }
 #endif
 
-#endif /* ZEPHYR_INCLUDE_IPC_SERVICE_IPC_RPMSG_H_ */
+#endif /* ZEPHYR_INCLUDE_IPC_IPC_RPMSG_H_ */

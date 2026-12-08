@@ -1,4 +1,4 @@
-# Copyright 2024 NXP
+# Copyright 2024, 2026 NXP
 # SPDX-License-Identifier: Apache-2.0
 
 config SOC_SERIES_IMXRT10XX
@@ -13,6 +13,7 @@ config SOC_SERIES_IMXRT10XX
 	select HAS_MCUX_CACHE
 	select HAS_SWO
 	select HAS_PM
+	select PM_STATE_SET_IRQ_UNLOCKED
 	select SOC_RESET_HOOK
 	select SOC_EARLY_INIT_HOOK
 
@@ -21,6 +22,7 @@ config SOC_MIMXRT1011
 	select CPU_HAS_ARM_MPU
 	select CPU_HAS_ICACHE
 	select CPU_HAS_DCACHE
+	select HAS_MCUX_SRC
 
 config SOC_MIMXRT1015
 	select CPU_HAS_FPU
@@ -36,9 +38,18 @@ config SOC_MIMXRT1024
 	select CPU_HAS_ARM_MPU
 	select HAS_MCUX_SRC
 
+config SOC_MIMXRT1041
+	select CPU_HAS_FPU_DOUBLE_PRECISION
+	select CPU_HAS_ARM_MPU
+
 config SOC_MIMXRT1042
 	select CPU_HAS_FPU_DOUBLE_PRECISION
 	select CPU_HAS_ARM_MPU
+
+config SOC_MIMXRT1051
+	select CPU_HAS_FPU_DOUBLE_PRECISION
+	select CPU_HAS_ARM_MPU
+	select HAS_MCUX_SRC
 
 config SOC_MIMXRT1052
 	select CPU_HAS_FPU_DOUBLE_PRECISION

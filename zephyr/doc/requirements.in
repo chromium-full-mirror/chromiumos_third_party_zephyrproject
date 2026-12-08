@@ -1,17 +1,18 @@
 # DOC: additional dependencies required to generate docs.
 #      Follow the "Getting Started" guide first.
 
-sphinx<8.3.0
+sphinx
 sphinx_rtd_theme~=3.0
 sphinx-tabs
 sphinxcontrib-svg2pdfconverter
-pygments>=2.9,!=2.19.0
+pygments!=2.19.0,>=2.21.0
 sphinx-notfound-page
 sphinx-copybutton
+sphinx-design
 sphinx-togglebutton
 sphinx-sitemap
 sphinx-autobuild
-sphinxcontrib.programoutput
+sphinxcontrib.mermaid
 
 # YAML validation. Used by zephyr_module.
 PyYAML>=6.0
@@ -28,7 +29,13 @@ doxmlparser
 anytree
 
 # Used to generate API coverage reports
-coverxygen
+coverxygen!=1.8.2 # See https://github.com/psycofdj/coverxygen/issues/37
 
 # Used by Kconfig extension
 python-dotenv
+
+# Used to export requirements from the reqmgmt module (StrictDoc)
+strictdoc>=0.31.0
+
+# Used by the licensing extension
+reuse>=6.3.0

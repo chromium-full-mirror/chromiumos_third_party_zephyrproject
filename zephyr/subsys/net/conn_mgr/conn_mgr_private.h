@@ -57,16 +57,21 @@
 					 NET_EVENT_IPV4_ACD_SUCCEED	| \
 					 NET_EVENT_IPV4_ACD_FAILED)
 
+#define CONN_MGR_DNS_EVENTS_MASK	(NET_EVENT_DNS_SERVER_ADD	| \
+					 NET_EVENT_DNS_SERVER_DEL	| \
+					 NET_EVENT_DNS_SERVERS_RECONFIGURED)
+
 extern struct k_sem conn_mgr_mon_updated;
 extern struct k_mutex conn_mgr_mon_lock;
-
-void conn_mgr_init_events_handler(void);
 
 /* Cause conn_mgr_connectivity to Initialize all connectivity implementation bindings */
 void conn_mgr_conn_init(void);
 
 /* Retrieve the raw pointer to the state array of size CONN_MGR_IFACE_MAX */
 uint16_t *conn_mgr_if_state_internal(void);
+
+/* Index of the iface in the state array, -ENOENT if the iface is not tracked */
+int conn_mgr_get_index_for_if(struct net_if *iface);
 
 /* Internal helper function to allow the shell net cm command to safely read conn_mgr state. */
 uint16_t conn_mgr_if_state(struct net_if *iface);

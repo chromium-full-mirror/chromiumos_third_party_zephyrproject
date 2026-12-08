@@ -9,8 +9,8 @@
 #include "ek_ra8m2.dtsi"
 
 / {
-	model = "Renesas EK-RA8M2";
 	compatible = "renesas,ra8m2", "renesas,ra8";
+	model = "Renesas EK-RA8M2";
 
 	chosen {
 		zephyr,sram = &sram0;
@@ -21,21 +21,19 @@
 		zephyr,shell-uart = &uart8;
 		zephyr,canbus = &canfd1;
 		zephyr,crc = &crc;
+		zephyr,entropy = &trng;
 	};
 
 	aliases {
 		led0 = &led1;
 		sw0 = &button0;
-		sw1 = &button1;
 		watchdog0 = &wdt0;
+		sdhc0 = &sdhc0;
+		i2c-0 = &iic1;
 	};
 };
 
 &button0 {
-	status = "okay";
-};
-
-&button1 {
 	status = "okay";
 };
 
@@ -74,11 +72,12 @@
 &iic1 {
 	#address-cells = <1>;
 	#size-cells = <0>;
-	clock-frequency = <DT_FREQ_M(1)>;
+	clock-frequency = <I2C_BITRATE_FAST_PLUS>;
 	pinctrl-0 = <&iic1_default>;
 	pinctrl-names = "default";
 	interrupts = <12 1>, <13 1>, <14 1>, <15 1>;
 	interrupt-names = "rxi", "txi", "tei", "eri";
+	status = "okay";
 };
 
 &canfd_global {
@@ -102,11 +101,6 @@
 	interrupts = <23 1>, <24 1>;
 	interrupt-names = "gtioca", "overflow";
 	pinctrl-names = "default";
-	status = "okay";
-};
-
-&port_irq12 {
-	interrupts = <25 1>;
 	status = "okay";
 };
 
@@ -141,10 +135,13 @@
 	status = "okay";
 };
 
-&usbhs {
-	pinctrl-0 = <&usbhs_default>;
-	interrupts = <28 1>;
-	interrupt-names = "usbhs-ir";
+&trng {
+	status = "okay";
+};
+
+&usbfs {
+	interrupts = <95 1>, <94 1>;
+	interrupt-names = "usbfs-i", "usbfs-r";
 	status = "okay";
 
 	zephyr_udc0: udc {
@@ -152,30 +149,56 @@
 	};
 };
 
+&usbhs {
+	pinctrl-0 = <&usbhs_default>;
+	interrupts = <28 1>;
+	interrupt-names = "usbhs-ir";
+	status = "okay";
+
+	zephyr_uhc0: uhc {
+		status = "okay";
+	};
+};
+
+&ioportd {
+	status = "okay";
+
+	/* Set PD07 to high to enable host mode on USBHS port */
+	usbhs-hog {
+		gpio-hog;
+		gpios = <7 GPIO_ACTIVE_HIGH>;
+		output-high;
+	};
+};
+
 &code_mram_cm85 {
 	partitions {
-		compatible = "fixed-partitions";
+		ranges;
 		#address-cells = <1>;
 		#size-cells = <1>;
 
 		boot_partition: partition@0 {
-			label = "mcuboot";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x0 DT_SIZE_K(64)>;
+			label = "mcuboot";
 		};
 
 		slot0_partition: partition@10000 {
+			compatible = "zephyr,mapped-partition";
+			reg = <0x10000 DT_SIZE_K(344)>;
 			label = "image-0";
-			reg = <0x10000 DT_SIZE_K(472)>;
 		};
 
-		slot1_partition: partition@86000 {
+		slot1_partition: partition@66000 {
+			compatible = "zephyr,mapped-partition";
+			reg = <0x66000 DT_SIZE_K(344)>;
 			label = "image-1";
-			reg = <0x86000 DT_SIZE_K(472)>;
 		};
 
-		storage_partition: partition@fc000 {
+		storage_partition: partition@bc000 {
+			compatible = "zephyr,mapped-partition";
+			reg = <0xbc000 DT_SIZE_K(16)>;
 			label = "storage";
-			reg = <0xfc000 DT_SIZE_K(16)>;
 		};
 	};
 };
@@ -183,3 +206,46 @@
 mikrobus_serial: &uart7 {};
 
 mikrobus_spi: &spi1 {};
+
+&eswm {
+	interrupts = <29 1>;
+	interrupt-names = "gwdi";
+	status = "okay";
+};
+
+&eth0 {
+	phy-connection-type = "rgmii";
+	local-mac-address = [74 90 50 01 02 05];
+	phy-clock-type = "xtal";
+	phy-handle = <&phy0>;
+	pinctrl-0 = <&eth0_default>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
+&mdio0 {
+	pinctrl-0 = <&mdio0_default>;
+	pinctrl-names = "default";
+	mdio-hold-time-ns = <4>;
+	mdio-capture-time-ns = <4>;
+	status = "okay";
+
+	phy0: phy@0 {
+		compatible = "maxlinear,gpy111";
+		reg = <0>;
+		int-gpios = <&ioportc 13 GPIO_ACTIVE_LOW>;
+		reset-gpios = <&ioport5 14 GPIO_ACTIVE_LOW>;
+		maxlinear,interface-type = "rgmii";
+		maxlinear,rx-internal-delay = "1.5";
+		status = "okay";
+	};
+};
+
+&sdhc0 {
+	pinctrl-0 = <&sdhc0_default>;
+	pinctrl-names = "default";
+	interrupt-names = "accs", "card", "dma-req", "sdio-int";
+	interrupts = <30 12>, <31 12>, <32 12>, <33 12>;
+	/delete-property/ card-detect;
+	status = "okay";
+};

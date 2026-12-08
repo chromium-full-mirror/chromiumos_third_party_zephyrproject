@@ -1,7 +1,7 @@
 # ARM Cortex-M platform configuration options
 
 # Copyright (c) 2014-2015 Wind River Systems, Inc.
-# Copyright 2025 Arm Limited and/or its affiliates <open-source-office@arm.com>
+# Copyright 2025-2026 Arm Limited and/or its affiliates <open-source-office@arm.com>
 # SPDX-License-Identifier: Apache-2.0
 
 # NOTE: We have the specific core implementations first and outside of the
@@ -111,11 +111,11 @@ config CPU_CORTEX_M_HAS_SYSTICK
 	help
 	  This option is enabled when the CPU implements the SysTick timer.
 
-config DCACHE_LINE_SIZE
-	default 32
+configdefault DCACHE_LINE_SIZE
+	default 32 if !$(dt_node_has_prop,/cpus/cpu@0,d-cache-line-size)
 
-config ICACHE_LINE_SIZE
-	default 32
+configdefault ICACHE_LINE_SIZE
+	default 32 if !$(dt_node_has_prop,/cpus/cpu@0,i-cache-line-size)
 
 config CPU_CORTEX_M_HAS_DWT
 	bool
@@ -195,6 +195,7 @@ config ARMV6_M_ARMV8_M_BASELINE
 	select ATOMIC_OPERATIONS_BUILTIN if ARMV8_M_BASELINE
 	select ATOMIC_OPERATIONS_C if !ARMV8_M_BASELINE
 	select ISA_THUMB2
+	select ARCH_HAS_LLEXT_VENEERS
 	help
 	  This option signifies the use of an ARMv6-M processor
 	  implementation, or the use of an ARMv8-M processor
@@ -227,6 +228,9 @@ config ARMV7_M_ARMV8_M_MAINLINE
 	select CPU_CORTEX_M_HAS_VTOR
 	select CPU_CORTEX_M_HAS_PROGRAMMABLE_FAULT_PRIOS
 	select CPU_CORTEX_M_HAS_SYSTICK
+	select USE_SWITCH_SUPPORTED if !TRUSTED_EXECUTION_NONSECURE
+	select ARCH_HAS_LLEXT_VENEERS
+	select ARCH_HAS_BIT_REV
 	help
 	  This option signifies the use of an ARMv7-M processor
 	  implementation, or the use of a backwards-compatible
@@ -288,6 +292,16 @@ config ARMV8_M_DSP
 	help
 	  This option signifies the use of an ARMv8-M processor
 	  implementation supporting the DSP Extension.
+
+config ARMV8_M_CDE_CP0
+	bool
+	depends on ARMV8_M_MAINLINE
+	help
+	  This option signifies the use of an ARMv8-M processor implementation
+	  with an Arm Custom Datapath Extension (CDE) coprocessor on CP0. The
+	  compiler is told to enable the cdecp0 feature so the CDE intrinsics
+	  from arm_cde.h can be used. The SoC is responsible for enabling access
+	  to the coprocessor (CPACR) before it is used.
 
 config ARMV8_1_M_MVEI
 	bool
@@ -394,10 +408,11 @@ config CORTEX_M_DEBUG_MONITOR_HOOK
 	  Enable this option to configure debug monitor exception to low priority
 	  for debugging purposes.
 
-# enabled, which may increase ESF stacking requirements for
-# threads.
+# Account for floating-point context and MPU guards carved out of thread stacks.
 config TEST_EXTRA_STACK_SIZE
 	default 512 if TEST_ARM_CORTEX_M && FPU_SHARING
+	default ARM_MPU_REGION_MIN_ALIGN_AND_SIZE if TEST_ARM_CORTEX_M && \
+		CPU_CORTEX_M0PLUS && USERSPACE && MPU_STACK_GUARD
 
 config TRAP_UNALIGNED_ACCESS
 	bool "Unaligned access trap"
@@ -501,6 +516,36 @@ config CORTEX_M_NULL_POINTER_EXCEPTION_PAGE_SIZE
 	  wasting a large flash area that code may not use.
 
 endif # CORTEX_M_NULL_POINTER_EXCEPTION
+
+config CORTEX_M_ERRATUM_440977_WORKAROUND
+	bool "Workaround for Cortex-M7 erratum 440977"
+	default y if CPU_CORTEX_M7
+	depends on ARMV7_M_ARMV8_M_MAINLINE
+	help
+	  On Cortex-M7 r0p0/r0p1, a priority-raising BASEPRI/BASEPRI_MAX
+	  write can leave the following instruction open to preemption
+	  (Arm erratum 440977, formerly 837070, fixed in r0p2).
+	  Keep the existing ISB as that instruction, so the critical region
+	  starts after the window closes. An interrupt can still preempt
+	  the ISB, which retains its pipeline-serialization cost.
+	  Unlike Arm's CPSID i/MSR/CPSIE i workaround, this does not
+	  temporarily mask higher-priority interrupts, including zero-latency
+	  interrupts, or change PRIMASK.
+	  Other cores need no barrier after priority-raising writes. This
+	  option may also be disabled on Cortex-M7 r0p2 and newer.
+
+config ARM_FP_CLOBBER_WORKAROUND
+	bool "Frame pointer clobber workaround"
+	depends on USE_SWITCH
+	default y if FRAME_POINTER
+	default y if SCHED_SCALABLE
+	help
+	  Enables a two-instruction workaround for a GNU and clang toolchain
+	  limitation in which inline assembly cannot clobber the frame pointer.
+	  Most code doesn't want this, but it's necessary if the kernel is to
+	  be compiled with -fno-omit-frame-pointer, or if the red-black tree
+	  scheduler queue is used, which requires dynamic stack allocation in
+	  sched.c.
 
 rsource "tz/Kconfig"
 

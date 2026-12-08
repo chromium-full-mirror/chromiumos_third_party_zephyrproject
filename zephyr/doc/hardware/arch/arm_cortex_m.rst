@@ -27,7 +27,7 @@ Arm Cortex-M implementation variants.
 | **OS Features**                 |                                   |                                                                                             |            |
 +---------------------------------+-----------------------------------+-----------------+---------+--------+-----------+--------+---------+------------+------------+------------+
 | Programmable fault              |                                   |                 |         |        |           |        |         |            |            |            |
-| IRQ priorities                  |                                   |        Y        |   N     |   Y    |    Y      |    Y   |    N    |     Y      |   Y        |   Y        |
+| IRQ priorities                  |                                   |        N        |   N     |   Y    |    Y      |    Y   |    N    |     Y      |   Y        |   Y        |
 +---------------------------------+-----------------------------------+-----------------+---------+--------+-----------+--------+---------+------------+------------+------------+
 | Single-thread kernel support    |                                   |        Y        |   Y     |   Y    |    Y      |    Y   |    Y    |     Y      |   Y        |   Y        |
 +---------------------------------+-----------------------------------+-----------------+---------+--------+-----------+--------+---------+------------+------------+------------+
@@ -521,7 +521,7 @@ For example, to define a new non-cacheable memory region in devicetree:
         compatible = "zephyr,memory-region", "mmio-sram";
         reg = <0x20300000 0x100000>;
         zephyr,memory-region = "SRAM_NO_CACHE";
-        zephyr,memory-attr = <( DT_MEM_ARM(ATTR_MPU_RAM_NOCACHE) )>;
+        zephyr,memory-attr = <DT_MEM_ARM_MPU_RAM_NOCACHE>;
    };
 
 This will automatically create a new MPU entry in with the correct name, base,
@@ -694,8 +694,9 @@ However, at present, Zephyr includes headers from **both** the CMSIS 6 and legac
 The legacy CMSIS 5 headers remain available primarily for compatibility with vendor HALs, while all
 new architecture-level development should use **CMSIS 6** headers whenever possible.
 
-:kconfig:option:`CONFIG_CPU_CORTEX_M` selects :kconfig:option:`CONFIG_HAS_CMSIS_CORE` to signify that
-CMSIS headers are available for all supported Cortex-M variants.
+:kconfig:option:`CONFIG_CPU_CORTEX_M` selects :kconfig:option:`CONFIG_HAS_CMSIS_CORE_M`, which the
+CMSIS 6 module provides, and with it :kconfig:option:`CONFIG_HAS_CMSIS_CORE`, to signify that CMSIS
+headers are available for all supported Cortex-M variants.
 
 Testing
 *******

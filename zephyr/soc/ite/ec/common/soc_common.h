@@ -16,12 +16,37 @@
 
 #ifndef _ASMLANGUAGE
 
+#include <zephyr/sys/sys_io.h>
+
 struct ite_clk_cfg {
 	uint8_t ctrl;
 	uint8_t bits;
 };
 
+/**
+ * @brief Extended-control register configuration.
+ *
+ * Describes the register address and bitmaps used to enable and disable.
+ */
+struct ite_extend_control {
+	/** The extend_control register address. */
+	mm_reg_t addr;
+	/** Bitmap of bits to enable. */
+	uint8_t enable_bitmap;
+	/** Bitmap of bits to disable. */
+	uint8_t disable_bitmap;
+};
+
 #ifdef CONFIG_HAS_ITE_INTC
+
+#if CONFIG_NUM_IRQS <= 255
+typedef uint8_t ite_irq_t;
+#else
+BUILD_ASSERT(!IS_ENABLED(CONFIG_SOC_SERIES_IT8XXX2),
+	     "it8xxx2 SoC series only support 8-bit irq number size");
+typedef uint16_t ite_irq_t;
+#endif /* CONFIG_NUM_IRQS <= 255 */
+
 /*
  * Save current interrupt state of soc-level into ier_setting[] with
  * disabling interrupt.
@@ -32,7 +57,7 @@ void ite_intc_restore_interrupts(void);
 
 extern void ite_intc_irq_enable(unsigned int irq);
 extern void ite_intc_irq_disable(unsigned int irq);
-extern uint8_t ite_intc_get_irq_num(void);
+extern ite_irq_t ite_intc_get_irq_num(void);
 extern int ite_intc_irq_is_enable(unsigned int irq);
 extern void ite_intc_irq_polarity_set(unsigned int irq, unsigned int flags);
 extern void ite_intc_isr_clear(unsigned int irq);
@@ -52,6 +77,14 @@ void riscv_idle(enum chip_pll_mode mode, unsigned int key);
 void chip_permit_idle(void);
 void chip_block_idle(void);
 bool cpu_idle_not_allowed(void);
+
+/**
+ * @brief Apply extend-control register configurations.
+ *
+ * @param extend_ctrl Extend-control configuration array.
+ * @param cnt Number of entries.
+ */
+void ite_apply_extend_control(const struct ite_extend_control *extend_ctrl, const size_t cnt);
 
 #endif /* !_ASMLANGUAGE */
 

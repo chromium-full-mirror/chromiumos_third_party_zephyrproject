@@ -54,7 +54,7 @@ static struct k_thread tx_thread_data;
 static uint8_t slip_buf[1 + 2 * CONFIG_NET_BUF_DATA_SIZE];
 
 /* ieee802.15.4 device */
-static struct ieee802154_radio_api *radio_api;
+static struct ieee802154_radio_driver_api *radio_api;
 static const struct device *const ieee802154_dev =
 	DEVICE_DT_GET(DT_CHOSEN(zephyr_ieee802154));
 uint8_t mac_addr[8]; /* in little endian */
@@ -137,12 +137,13 @@ static int slip_process_byte(unsigned char c)
 static void interrupt_handler(const struct device *dev, void *user_data)
 {
 	ARG_UNUSED(user_data);
+	unsigned char byte;
 
-	while (uart_irq_update(dev) && uart_irq_is_pending(dev)) {
-		unsigned char byte;
+	while (true) {
+		uart_irq_update(dev);
 
-		if (!uart_irq_rx_ready(dev)) {
-			continue;
+		if (uart_irq_rx_ready(dev) <= 0) {
+			return;
 		}
 
 		while (uart_fifo_read(dev, &byte, sizeof(byte))) {
@@ -468,7 +469,7 @@ static bool init_ieee802154(void)
 		return false;
 	}
 
-	radio_api = (struct ieee802154_radio_api *)ieee802154_dev->api;
+	radio_api = (struct ieee802154_radio_driver_api *)ieee802154_dev->api;
 
 	/**
 	 * Do actual initialization of the chip

@@ -9,12 +9,12 @@
 
 / {
 	chosen {
+		sdhc0 = &sdhc0;
 		zephyr,console = &usart0;
 		zephyr,shell-uart = &usart0;
 		zephyr,sram = &sram0;
 		zephyr,flash = &flash0;
 		zephyr,display = &lcd0;
-		sdhc0 = &sdhc0;
 	};
 
 	leds {
@@ -87,7 +87,6 @@
 		lcd0: lcd@0 {
 			compatible = "sitronix,st7735r";
 			reg = <0>;
-			status = "okay";
 			width = <160>;
 			height = <80>;
 			inversion-on;
@@ -95,17 +94,17 @@
 			x-offset = <1>;
 			y-offset = <26>;
 			pwctr1 = [62 02 04];
-			pwctr2 = [C0];
-			pwctr3 = [0D 00];
-			pwctr4 = [8D 6A];
-			pwctr5 = [8D EE];
+			pwctr2 = [c0];
+			pwctr3 = [0d 00];
+			pwctr4 = [8d 6a];
+			pwctr5 = [8d ee];
 			invctr = <3>;
-			frmctr1 = [05 3A 3A];
-			frmctr2 = [05 3A 3A];
-			frmctr3 = [05 3A 3A 05 3A 3A];
+			frmctr1 = [05 3a 3a];
+			frmctr2 = [05 3a 3a];
+			frmctr3 = [05 3a 3a 05 3a 3a];
 			vmctr1 = <14>;
-			gamctrp1 = [10 0E 02 03 0E 07 02 07 0A 12 27 37 00 0D 0E 10];
-			gamctrn1 = [10 0E 03 03 0F 06 02 08 0A 13 26 36 00 0D 0E 10];
+			gamctrp1 = [10 0e 02 03 0e 07 02 07 0a 12 27 37 00 0d 0e 10];
+			gamctrn1 = [10 0e 03 03 0f 06 02 08 0a 13 26 36 00 0d 0e 10];
 			colmod = <5>;
 			madctl = <120>;
 			caset = [00 01 00 a0];
@@ -113,6 +112,7 @@
 
 			mipi-mode = "MIPI_DBI_MODE_SPI_4WIRE";
 			mipi-max-frequency = <4000000>;
+			status = "okay";
 		};
 	};
 };
@@ -130,49 +130,49 @@
 };
 
 &usart0 {
-	status = "okay";
 	current-speed = <115200>;
 	pinctrl-0 = <&usart0_default>;
 	pinctrl-names = "default";
+	status = "okay";
 };
 
 &timer1 {
-	status = "okay";
 	prescaler = <4096>;
+	status = "okay";
 
 	pwm1: pwm {
-		status = "okay";
 		pinctrl-0 = <&pwm1_default>;
 		pinctrl-names = "default";
+		status = "okay";
 	};
 };
 
 &dac {
-	status = "okay";
 	pinctrl-0 = <&dac_default>;
 	pinctrl-names = "default";
+	status = "okay";
 };
 
 &spi0 {
-	status = "okay";
 	pinctrl-0 = <&spi0_default>;
 	pinctrl-names = "default";
 
 	cs-gpios = <&gpiob 2 GPIO_ACTIVE_LOW>;
+	status = "okay";
 };
 
 &spi1 {
-	status = "okay";
 	pinctrl-0 = <&spi1_default>;
 	pinctrl-names = "default";
 
 	cs-gpios = <&gpiob 12 GPIO_ACTIVE_LOW>;
+	status = "okay";
 
 	sdhc0: sdhc@0 {
 		compatible = "zephyr,sdhc-spi-slot";
 		reg = <0>;
-		status = "okay";
 		spi-max-frequency = <24000000>;
+		status = "okay";
 
 		mmc {
 			compatible = "zephyr,sdmmc-disk";
@@ -183,9 +183,9 @@
 };
 
 &adc0 {
-	status = "okay";
 	pinctrl-0 = <&adc0_default>;
 	pinctrl-names = "default";
+	status = "okay";
 };
 
 &fwdgt {

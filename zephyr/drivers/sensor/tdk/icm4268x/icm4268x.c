@@ -127,7 +127,7 @@ static int icm4268x_sample_fetch(const struct device *dev, enum sensor_channel c
 	}
 
 	for (int i = 0; i < 7; i++) {
-		data->readings[i] = sys_le16_to_cpu((readings[i * 2] << 8) | readings[i * 2 + 1]);
+		data->readings[i] = (int16_t)sys_get_be16(&readings[i * 2]);
 	}
 
 	return 0;
@@ -296,13 +296,42 @@ int icm4268x_init(const struct device *dev)
 	int res;
 
 	if (!spi_is_ready_dt(&cfg->spi)) {
-		LOG_ERR("SPI bus is not ready");
+		LOG_ERR_DEVICE_NOT_READY(cfg->spi.bus);
 		return -ENODEV;
 	}
 
 	if (icm4268x_reset(dev)) {
 		LOG_ERR("could not initialize sensor");
 		return -EIO;
+	}
+
+	if (cfg->clk_dev != NULL) {
+		uint32_t rate;
+
+		if (!device_is_ready(cfg->clk_dev)) {
+			LOG_ERR_DEVICE_NOT_READY(cfg->clk_dev);
+			return -ENODEV;
+		}
+
+		res = clock_control_on(cfg->clk_dev, cfg->clk_subsys);
+		if (res != 0) {
+			LOG_ERR("Failed to start CLKIN");
+			return res;
+		}
+
+		res = clock_control_get_rate(cfg->clk_dev, cfg->clk_subsys, &rate);
+		if (res != 0) {
+			LOG_ERR("Failed to get the CLKIN rate");
+			return res;
+		}
+
+		if (rate < 31000U || rate > 50000U) {
+			LOG_ERR("CLKIN rate %u Hz out of 31-50 kHz", rate);
+			return -EINVAL;
+		}
+
+		data->cfg.pin9_function = ICM4268X_PIN9_FUNCTION_CLKIN;
+		data->cfg.rtc_freq = rate;
 	}
 
 #ifdef CONFIG_ICM4268X_TRIGGER
@@ -335,7 +364,7 @@ void icm4268x_unlock(const struct device *dev)
 
 /* device defaults to spi mode 0/3 support */
 #define ICM4268X_SPI_CFG                                                                           \
-	SPI_OP_MODE_MASTER | SPI_MODE_CPOL | SPI_MODE_CPHA | SPI_WORD_SET(8) | SPI_TRANSFER_MSB
+	SPI_OP_MODE_CONTROLLER | SPI_MODE_CPOL | SPI_MODE_CPHA | SPI_WORD_SET(8) | SPI_TRANSFER_MSB
 
 #define ICM4268X_RTIO_DEFINE(inst)                                                                 \
 	SPI_DT_IODEV_DEFINE(icm4268x_spi_iodev_##inst, DT_DRV_INST(inst), ICM4268X_SPI_CFG);       \
@@ -346,7 +375,9 @@ void icm4268x_unlock(const struct device *dev)
 		COND_CODE_1(DT_INST_NODE_HAS_COMPAT(inst, invensense_icm42688),	\
 			(.variant = ICM4268X_VARIANT_ICM42688,), (		\
 		COND_CODE_1(DT_INST_NODE_HAS_COMPAT(inst, invensense_icm42686),	\
-			(.variant = ICM4268X_VARIANT_ICM42686,), ())))		\
+			(.variant = ICM4268X_VARIANT_ICM42686,), (		\
+		COND_CODE_1(DT_INST_NODE_HAS_COMPAT(inst, invensense_iim42653),	\
+			(.variant = ICM4268X_VARIANT_IIM42653,), ())))))	\
 		.accel_pwr_mode = DT_INST_PROP(inst, accel_pwr_mode),		\
 		.accel_fs = DT_INST_PROP(inst, accel_fs),			\
 		.accel_odr = DT_INST_PROP(inst, accel_odr),			\
@@ -392,22 +423,36 @@ void icm4268x_unlock(const struct device *dev)
 		     (DT_INST_PROP(inst, accel_fs) <=  ICM42688_DT_ACCEL_FS_2),			   \
 		"Invalid accel-fs configured for ICM42688. Please revisit DTS config-set");
 
+#define IIM42653_BUILD_CONFIG_VALIDATION(inst)							   \
+	BUILD_ASSERT(DT_INST_PROP(inst, accel_fs) <= IIM42653_DT_ACCEL_FS_4,			   \
+		"Invalid accel-fs configured for IIM42653. Please revisit DTS config-set");
+
 #define ICM4268X_INIT(inst)                                                                        \
 												   \
 	BUILD_ASSERT(DT_INST_NODE_HAS_COMPAT(inst, invensense_icm42688) ||			   \
-		     DT_INST_NODE_HAS_COMPAT(inst, invensense_icm42686),			   \
+		     DT_INST_NODE_HAS_COMPAT(inst, invensense_icm42686) ||			   \
+		     DT_INST_NODE_HAS_COMPAT(inst, invensense_iim42653),			   \
 		"Please define additional compatible property to dts node: "			   \
-		"<invensense,icm42688> or <invensense,icm42686>");				   \
+		"<invensense,icm42688>, <invensense,icm42686> or <invensense,iim42653>");	   \
 												   \
+												   \
+	BUILD_ASSERT(!DT_INST_CLOCKS_HAS_IDX(inst, 0) || IS_ENABLED(CONFIG_CLOCK_CONTROL),         \
+		     "clocks requires CONFIG_CLOCK_CONTROL");                                      \
 												   \
 	COND_CODE_1(DT_INST_NODE_HAS_COMPAT(inst, invensense_icm42688),				   \
 		    (ICM42688_BUILD_CONFIG_VALIDATION(inst)), ());				   \
+	COND_CODE_1(DT_INST_NODE_HAS_COMPAT(inst, invensense_iim42653),				   \
+		    (IIM42653_BUILD_CONFIG_VALIDATION(inst)), ());				   \
 												   \
 	ICM4268X_DEFINE_DATA(inst);                                                                \
                                                                                                    \
 	static const struct icm4268x_dev_cfg icm4268x_cfg_##inst = {                               \
 		.spi = SPI_DT_SPEC_INST_GET(inst, ICM4268X_SPI_CFG),                               \
 		.gpio_int1 = GPIO_DT_SPEC_INST_GET_OR(inst, int_gpios, {0}),                       \
+		.clk_dev = COND_CODE_1(DT_INST_CLOCKS_HAS_IDX(inst, 0),                            \
+				       (DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(inst))), (NULL)),        \
+		.clk_subsys =                                                                      \
+			(clock_control_subsys_t)(uintptr_t)DT_INST_PHA_OR(inst, clocks, id, 0),    \
 	};                                                                                         \
                                                                                                    \
 	SENSOR_DEVICE_DT_INST_DEFINE(inst, icm4268x_init, NULL, &icm4268x_driver_##inst,           \

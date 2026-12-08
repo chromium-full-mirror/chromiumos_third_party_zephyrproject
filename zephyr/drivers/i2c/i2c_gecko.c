@@ -46,6 +46,8 @@ struct i2c_gecko_data {
 
 static int i2c_gecko_configure(const struct device *dev, uint32_t dev_config_raw)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	I2C_TypeDef *base = DEV_BASE(dev);
 	struct i2c_gecko_data *data = dev->data;
 	I2C_Init_TypeDef i2cInit = I2C_INIT_DEFAULT;
@@ -88,15 +90,13 @@ static int i2c_gecko_configure(const struct device *dev, uint32_t dev_config_raw
 static int i2c_gecko_transfer(const struct device *dev, struct i2c_msg *msgs, uint8_t num_msgs,
 			      uint16_t addr)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	I2C_TypeDef *base = DEV_BASE(dev);
 	struct i2c_gecko_data *data = dev->data;
 	I2C_TransferSeq_TypeDef seq;
 	I2C_TransferReturn_TypeDef ret = -EIO;
 	uint32_t timeout = 300000U;
-
-	if (!num_msgs) {
-		return 0;
-	}
 
 	k_sem_take(&data->bus_lock, K_FOREVER);
 
@@ -154,6 +154,8 @@ finish:
 
 static int i2c_gecko_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct i2c_gecko_data *data = dev->data;
 	const struct i2c_gecko_config *config = dev->config;
 	uint32_t bitrate_cfg;
@@ -185,6 +187,8 @@ static int i2c_gecko_init(const struct device *dev)
 #if defined(CONFIG_I2C_TARGET)
 static int i2c_gecko_target_register(const struct device *dev, struct i2c_target_config *cfg)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct i2c_gecko_config *config = dev->config;
 	struct i2c_gecko_data *data = dev->data;
 
@@ -205,6 +209,8 @@ static int i2c_gecko_target_register(const struct device *dev, struct i2c_target
 
 static int i2c_gecko_target_unregister(const struct device *dev, struct i2c_target_config *cfg)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct i2c_gecko_config *config = dev->config;
 	struct i2c_gecko_data *data = dev->data;
 
@@ -231,6 +237,8 @@ static DEVICE_API(i2c, i2c_gecko_driver_api) = {
 #if defined(CONFIG_I2C_TARGET)
 void i2c_gecko_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct i2c_gecko_config *config = dev->config;
 	struct i2c_gecko_data *data = dev->data;
 

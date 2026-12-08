@@ -34,7 +34,9 @@
 
 	virtio_net: virtio-net {
 		compatible = "virtio,net";
-		status = "okay";
 		zephyr,random-mac-address;
+		status = "okay";
 	};
 };
+
+/* virtio_mmio3 hosts the virtio,input device provided by the board. */

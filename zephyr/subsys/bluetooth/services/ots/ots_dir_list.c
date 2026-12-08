@@ -1,31 +1,62 @@
 /*
- * Copyright (c) 2021 Nordic Semiconductor ASA
+ * Copyright (c) 2021-2026 Nordic Semiconductor ASA
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <zephyr/types.h>
+#include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
-#include <errno.h>
+#include <sys/types.h>
+
+#include <zephyr/autoconf.h>
+#include <zephyr/bluetooth/services/ots.h>
+#include <zephyr/bluetooth/uuid.h>
+#include <zephyr/logging/log.h>
+#include <zephyr/net_buf.h>
+#include <zephyr/sys/__assert.h>
 #include <zephyr/sys/dlist.h>
 #include <zephyr/sys/byteorder.h>
+#include <zephyr/sys/util.h>
+#include <zephyr/toolchain.h>
+#include <zephyr/types.h>
 
-#include <zephyr/bluetooth/services/ots.h>
 #include "ots_internal.h"
 #include "ots_obj_manager_internal.h"
 #include "ots_dir_list_internal.h"
 
-#include <zephyr/logging/log.h>
-
 LOG_MODULE_DECLARE(bt_ots, CONFIG_BT_OTS_LOG_LEVEL);
 
+BUILD_ASSERT(sizeof(CONFIG_BT_OTS_DIR_LIST_OBJ_NAME) - 1U <= CONFIG_BT_OTS_OBJ_MAX_NAME_LEN,
+	     "BT_OTS_DIR_LIST_OBJ_NAME shall be less than or equal to "
+	     "CONFIG_BT_OTS_OBJ_MAX_NAME_LEN octets");
+/* Since we use a net_buf that has a maximum size of UINT16_MAX, we calculate the maximum number of
+ * objects supported based on what we can fit in the net_buf, based on the format of the directory
+ * listing object record
+ */
+#define MAX_DIR_OBJ_RECORDS (UINT16_MAX / DIR_LIST_OBJ_RECORD_MAX_SIZE)
+BUILD_ASSERT(CONFIG_BT_OTS_MAX_OBJ_CNT <= MAX_DIR_OBJ_RECORDS,
+	     "CONFIG_BT_OTS_MAX_OBJ_CNT is too large to support directory listing object");
+
 static struct bt_ots_dir_list dir_lists[CONFIG_BT_OTS_MAX_INST_CNT];
+
+/* An Object Record has an Object Name of 1 to 120 octets (OTS 1.0 section 4.1.1, Table 4.1). An
+ * object that a client has created and not named yet has an empty name, so it has no record.
+ */
+static bool dir_list_object_is_listed(const struct bt_gatt_ots_object *obj)
+{
+	return obj->metadata.name[0] != '\0';
+}
 
 static size_t dir_list_object_record_size(const struct bt_gatt_ots_object *obj)
 {
 	uint16_t len;
 	size_t obj_name_len;
+
+	if (!dir_list_object_is_listed(obj)) {
+		return 0U;
+	}
 
 	/* Record Length */
 	len = sizeof(len);
@@ -73,6 +104,10 @@ static void dir_list_object_encode(const struct bt_gatt_ots_object *obj,
 	uint8_t *start;
 	uint16_t len;
 	size_t obj_name_len;
+
+	if (!dir_list_object_is_listed(obj)) {
+		return;
+	}
 
 	BT_OTS_DIR_LIST_SET_FLAG_PROPERTIES(flags);
 	BT_OTS_DIR_LIST_SET_FLAG_CUR_SIZE(flags);
@@ -254,18 +289,23 @@ static void dir_list_update_size(struct bt_ots_dir_list *dir_list, void *obj_man
 	dir_list->dir_list_obj->metadata.size.cur = len;
 }
 
-void bt_ots_dir_list_selected(struct bt_ots_dir_list *dir_list, void *obj_manager,
-			      struct bt_gatt_ots_object *cur_obj)
+void bt_ots_dir_list_update(struct bt_ots_dir_list *dir_list, void *obj_manager)
 {
-	if (dir_list->dir_list_obj != cur_obj) {
-		/* We only need to update the object directory listing if it is currently selected,
-		 * as we otherwise only create it when it is selected.
-		 */
-		return;
-	}
-
 	bt_ots_dir_list_reset_anchor(dir_list, obj_manager);
 	dir_list_update_size(dir_list, obj_manager);
+}
+
+void bt_ots_dir_list_obj_removed(struct bt_ots_dir_list *dir_list, void *obj_manager,
+				 const struct bt_gatt_ots_object *obj)
+{
+	/* A read searches for its next part from the anchor, which has to be in the list. Starting
+	 * from the first object instead finds the same offsets: during a read, the Bluetooth side
+	 * deletes only objects without a name, which have no record, and refuses to create, delete
+	 * or rename others until the read ends.
+	 */
+	if (dir_list->anchor_object == obj) {
+		bt_ots_dir_list_reset_anchor(dir_list, obj_manager);
+	}
 }
 
 void bt_ots_dir_list_init(struct bt_ots_dir_list **dir_list, void *obj_manager)
@@ -283,10 +323,6 @@ void bt_ots_dir_list_init(struct bt_ots_dir_list **dir_list, void *obj_manager)
 	}
 
 	__ASSERT(*dir_list, "Could not assign Directory Listing Object");
-
-	__ASSERT(strlen(dir_list_obj_name) <= CONFIG_BT_OTS_OBJ_MAX_NAME_LEN,
-		 "BT_OTS_DIR_LIST_OBJ_NAME shall be less than or equal to %u octets",
-		 CONFIG_BT_OTS_OBJ_MAX_NAME_LEN);
 
 	err = bt_gatt_ots_obj_manager_obj_add(obj_manager, &dir_list_obj);
 

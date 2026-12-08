@@ -27,6 +27,7 @@ LOG_MODULE_REGISTER(dut, LOG_LEVEL_INF);
 DEFINE_FLAG_STATIC(is_connected);
 DEFINE_FLAG_STATIC(is_subscribed);
 DEFINE_FLAG_STATIC(flag_data_length_updated);
+DEFINE_FLAG_STATIC(flag_long_write_done);
 
 static atomic_t nwrites;
 static atomic_t indications;
@@ -39,16 +40,12 @@ static struct bt_conn *dconn;
 
 static void connected(struct bt_conn *conn, uint8_t conn_err)
 {
-	char addr[BT_ADDR_LE_STR_LEN];
-
-	bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
-
 	if (conn_err) {
-		TEST_FAIL("Failed to connect to %s (%u)", addr, conn_err);
+		TEST_FAIL("Failed to connect to %s (%u)", bt_conn_dst_str(conn), conn_err);
 		return;
 	}
 
-	LOG_DBG("%s", addr);
+	LOG_DBG("%s", bt_conn_dst_str(conn));
 
 	dconn = bt_conn_ref(conn);
 	SET_FLAG(is_connected);
@@ -56,13 +53,9 @@ static void connected(struct bt_conn *conn, uint8_t conn_err)
 
 static void disconnected(struct bt_conn *conn, uint8_t reason)
 {
-	char addr[BT_ADDR_LE_STR_LEN];
+	LOG_DBG("%p %s (reason 0x%02x)", conn, bt_conn_dst_str(conn), reason);
 
-	bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
-
-	LOG_DBG("%p %s (reason 0x%02x)", conn, addr, reason);
-
-	bt_conn_unref(dconn);
+	bt_conn_drop(&dconn);
 	UNSET_FLAG(is_connected);
 }
 
@@ -98,7 +91,6 @@ BT_CONN_CB_DEFINE(conn_callbacks) = {
 static void device_found(const bt_addr_le_t *addr, int8_t rssi, uint8_t type,
 			 struct net_buf_simple *ad)
 {
-	char str[BT_ADDR_LE_STR_LEN];
 	struct bt_le_conn_param *param;
 	struct bt_conn *conn;
 	int err;
@@ -109,8 +101,7 @@ static void device_found(const bt_addr_le_t *addr, int8_t rssi, uint8_t type,
 		return;
 	}
 
-	bt_addr_le_to_str(addr, str, sizeof(str));
-	LOG_DBG("Connecting to %s", str);
+	LOG_DBG("Connecting to %s", bt_addr_le_str(addr));
 
 	param = BT_LE_CONN_PARAM_DEFAULT;
 	err = bt_conn_le_create(addr, BT_CONN_LE_CREATE_CONN, param, &conn);
@@ -277,7 +268,7 @@ void test_procedure_0(void)
 	 *
 	 * [setup]
 	 * - connect ACL
-	 * - update data length (tinyhost doens't have recombination)
+	 * - update data length (tinyhost doesn't have recombination)
 	 * - dut: subscribe to INDICATE and NOTIFY on tester CHRC
 	 * - dut: send a handle the tester can write to
 	 *
@@ -316,10 +307,81 @@ void test_procedure_0(void)
 	TEST_PASS("DUT done");
 }
 
+static uint8_t long_write_err;
+
+static void long_write_done(struct bt_conn *conn, uint8_t err, struct bt_gatt_write_params *params)
+{
+	long_write_err = err;
+	SET_FLAG(flag_long_write_done);
+}
+
+static void long_write(uint16_t offset, const uint8_t *data, uint16_t length)
+{
+	static struct bt_gatt_write_params params;
+	int err;
+
+	params.func = long_write_done;
+	params.handle = LONG_WRITE_HANDLE;
+	params.offset = offset;
+	params.data = data;
+	params.length = length;
+
+	UNSET_FLAG(flag_long_write_done);
+
+	err = bt_gatt_write(dconn, &params);
+	TEST_ASSERT(err == 0, "Failed to start the long write (err %d)", err);
+
+	WAIT_FOR_FLAG(flag_long_write_done);
+	TEST_ASSERT(long_write_err == BT_ATT_ERR_INVALID_PDU,
+		    "Long write reported 0x%02x, want a cancelled write (0x%02x)", long_write_err,
+		    BT_ATT_ERR_INVALID_PDU);
+}
+
+void test_procedure_1(void)
+{
+	/* More than one Prepare Write Request with the default ATT_MTU of 23 */
+	static uint8_t value[40];
+	int err;
+
+	for (size_t i = 0U; i < sizeof(value); i++) {
+		value[i] = (uint8_t)i;
+	}
+
+	err = bt_enable(NULL);
+	TEST_ASSERT(err == 0, "Can't enable Bluetooth (err %d)", err);
+
+	/* Test purpose:
+	 * Core v7.0 Vol 3 Part G 4.9.4 Write Long Characteristic Value
+	 *
+	 * 4.9.4 does not require the client to verify the Prepare Write
+	 * Response, but the Host does, as 4.9.5 Reliable Writes requires. On a
+	 * value it did not send, it cancels the write; verify the application
+	 * is then told the write failed.
+	 *
+	 * Test procedure:
+	 * - dut: long write; tester: echo with a wrong value, expect a cancel
+	 * - dut: write at an offset; tester: echo one octet more than sent,
+	 *   expect a cancel
+	 *
+	 * [verdict]
+	 * - both writes report an error to the application
+	 */
+	connect();
+
+	long_write(0U, value, sizeof(value));
+	long_write(1U, value, 4U);
+
+	TEST_PASS("DUT done");
+}
+
 static const struct bst_test_instance test_to_add[] = {
 	{
 		.test_id = "dut",
 		.test_main_f = test_procedure_0,
+	},
+	{
+		.test_id = "dut_long_write_echo",
+		.test_main_f = test_procedure_1,
 	},
 	BSTEST_END_MARKER,
 };

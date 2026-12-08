@@ -133,7 +133,7 @@ static void bmi08x_gyro_gpio_callback(const struct device *port, struct gpio_cal
 {
 	struct bmi08x_gyro_data *data = CONTAINER_OF(cb, struct bmi08x_gyro_data, gpio_cb);
 	const struct device *dev = data->dev;
-	const struct bmi08x_accel_config *cfg = dev->config;
+	const struct bmi08x_gyro_config *cfg = dev->config;
 
 	(void)gpio_pin_interrupt_configure_dt(&cfg->int_gpio, GPIO_INT_DISABLE);
 	(void)gpio_remove_callback(cfg->int_gpio.port, &data->gpio_cb);
@@ -211,7 +211,7 @@ int bmi08x_gyro_stream_init(const struct device *dev)
 	int ret;
 
 	if (!gpio_is_ready_dt(&cfg->int_gpio)) {
-		LOG_ERR("GPIO device not ready: %p - dev: %p", &cfg->int_gpio, dev);
+		LOG_ERR_DEVICE_NOT_READY(cfg->int_gpio.port);
 		return -ENODEV;
 	}
 	ret = gpio_pin_configure_dt(&cfg->int_gpio, GPIO_INPUT);

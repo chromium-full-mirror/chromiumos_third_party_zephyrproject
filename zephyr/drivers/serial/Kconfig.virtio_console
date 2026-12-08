@@ -4,8 +4,9 @@
 menuconfig UART_VIRTIO_CONSOLE
 	bool "VIRTIO console paravirtualization device driver"
 	default y
-	depends on VIRTIO && DT_HAS_VIRTIO_CONSOLE_ENABLED && \
-		!(X86_VERY_EARLY_CONSOLE || EARLY_CONSOLE || BOOT_BANNER)
+	select VIRTIO
+	depends on DT_HAS_VIRTIO_CONSOLE_ENABLED
+	select SERIAL_HAS_POST_KERNEL_INIT
 
 if UART_VIRTIO_CONSOLE
 
@@ -19,7 +20,6 @@ config UART_VIRTIO_CONSOLE_TX_BUFSIZE
 
 config UART_VIRTIO_CONSOLE_F_MULTIPORT
 	bool "Support multiple VIRTIO console ports"
-	default n
 	help
 	  The VIRTIO console device can support multiple i/o ports simultaneously
 	  (up to 31 in the case of QEMU). Select to enable this feature. Otherwise

@@ -31,6 +31,7 @@
 #include "ca_certificate.h"
 #endif
 
+#include <zephyr/net/conn_mgr_monitor.h>
 #include "net_sample_common.h"
 
 #endif
@@ -67,7 +68,11 @@ int main(void)
 	struct addrinfo *res;
 	int st, sock;
 
-	wait_for_network();
+#if defined(__ZEPHYR__)
+	printf("Waiting for network...\n");
+	(void)conn_mgr_wait_ready(CONN_MGR_READY_IPV4 | CONN_MGR_READY_DNS, NULL, K_FOREVER);
+	printf("Network ready\n");
+#endif
 
 #if defined(CONFIG_NET_SOCKETS_SOCKOPT_TLS)
 	tls_credential_add(CA_CERTIFICATE_TAG, TLS_CREDENTIAL_CA_CERTIFICATE,
@@ -89,8 +94,10 @@ int main(void)
 	}
 
 #if 0
-	for (; res; res = res->ai_next) {
-		dump_addrinfo(res);
+	struct addrinfo *temp_res = res;
+
+	for (; temp_res; temp_res = temp_res->ai_next) {
+		dump_addrinfo(temp_res);
 	}
 #endif
 
@@ -113,6 +120,13 @@ int main(void)
 
 	CHECK(setsockopt(sock, SOL_TLS, TLS_HOSTNAME,
 			 HTTP_HOST, sizeof(HTTP_HOST)))
+
+#if defined(CONFIG_NET_SAMPLE_TLS_SESSION_CACHE)
+	int session_cache = TLS_SESSION_CACHE_ENABLED;
+
+	CHECK(setsockopt(sock, SOL_TLS, TLS_SESSION_CACHE, &session_cache, sizeof(session_cache)));
+#endif
+
 #endif
 
 	printf("Connecting to server...\n");

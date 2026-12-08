@@ -15,29 +15,91 @@
 #include <nrfx_pdm.h>
 
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/util.h>
 #include <zephyr/irq.h>
 LOG_MODULE_REGISTER(dmic_nrfx_pdm, CONFIG_AUDIO_DMIC_LOG_LEVEL);
 
 #define NODE_AUDIO_AUXPLL DT_NODELABEL(audio_auxpll)
-#define NODE_AUDIOPLL     DT_NODELABEL(audiopll)
 
-#if CONFIG_SOC_SERIES_NRF54HX
-#define DMIC_NRFX_CLOCK_FREQ MHZ(16)
-#define DMIC_NRFX_AUDIO_CLOCK_FREQ DT_PROP_OR(NODE_AUDIOPLL, frequency, 0)
+#define DMIC_NRFX_CLOCK_FREQ MHZ(32)
+
+#if defined(CONFIG_SOC_SERIES_NRF54H) || defined(CONFIG_SOC_SERIES_NRF92)
+#undef DMIC_NRFX_CLOCK_FREQ
+#define DMIC_NRFX_CLOCK_FREQ       MHZ(16)
+#define DMIC_NRFX_AUDIO_CLOCK_FREQ DT_PROP_OR(DT_NODELABEL(audiopll), frequency, 0)
+#define AUDIO_ASSERT_MSG                                                                           \
+	"Clock source ACLK requires frequency property to be set in the audiopll node."
+#define AUDIO_FREQUENCY_DEFINED DT_NODE_HAS_PROP(DT_NODELABEL(audiopll), frequency)
+
 #elif DT_NODE_HAS_STATUS_OKAY(NODE_AUDIO_AUXPLL)
 #define AUXPLL_FREQUENCY_SETTING DT_PROP(NODE_AUDIO_AUXPLL, nordic_frequency)
 BUILD_ASSERT((AUXPLL_FREQUENCY_SETTING == NRF_AUXPLL_FREQ_DIV_AUDIO_48K) ||
-	     (AUXPLL_FREQUENCY_SETTING == NRF_AUXPLL_FREQ_DIV_AUDIO_44K1),
-	      "Unsupported Audio AUXPLL frequency selection for PDM");
+		     (AUXPLL_FREQUENCY_SETTING == NRF_AUXPLL_FREQ_DIV_AUDIO_44K1),
+	     "Unsupported Audio AUXPLL frequency selection for PDM");
 
 #define DMIC_NRFX_AUDIO_CLOCK_FREQ CLOCK_CONTROL_NRF_AUXPLL_GET_FREQ(NODE_AUDIO_AUXPLL)
+#define AUDIO_ASSERT_MSG                                                                           \
+	"Clock source ACLK requires nordic_frequency property to be set in the audio_auxpll node."
+#define AUDIO_FREQUENCY_DEFINED DT_NODE_HAS_PROP(DT_NODELABEL(audio_auxpll), nordic_frequency)
 
-#define DMIC_NRFX_CLOCK_FREQ MHZ(32)
+#elif CONFIG_CLOCK_CONTROL_NRF
+#define DMIC_NRFX_AUDIO_CLOCK_FREQ                                                                 \
+	DT_PROP_OR(DT_NODELABEL(aclk), clock_frequency,                                            \
+		   DT_PROP_OR(DT_NODELABEL(clock), hfclkaudio_frequency, 0))
+#define AUDIO_ASSERT_MSG                                                                           \
+	"Clock source ACLK requires hfclkaudio_frequency property to be set in the clock node"     \
+	"or clock_frequency property to be set in the aclk node."
+#define AUDIO_FREQUENCY_DEFINED                                                                    \
+	(DT_NODE_HAS_PROP(DT_NODELABEL(clock), hfclkaudio_frequency) ||                            \
+	 DT_NODE_HAS_PROP(DT_NODELABEL(aclk), clock_frequency))
+
+#elif defined(CONFIG_CLOCK_CONTROL_NRF_HFCLKAUDIO)
+#define DMIC_NRFX_AUDIO_CLOCK_FREQ                                                                 \
+	DT_PROP_OR(DT_NODELABEL(aclk), clock_frequency,                                            \
+		   DT_PROP_OR(DT_COMPAT_GET_ANY_STATUS_OKAY(nordic_nrf_clock_hfclkaudio),          \
+			      hfclkaudio_frequency, 0))
+#define AUDIO_ASSERT_MSG                                                                           \
+	"Clock source ACLK requires hfclkaudio_frequency property to be set in the hfclkaudio "    \
+	"node."
+#define AUDIO_FREQUENCY_DEFINED                                                                    \
+	DT_NODE_HAS_PROP(DT_COMPAT_GET_ANY_STATUS_OKAY(nordic_nrf_clock_hfclkaudio),               \
+			 hfclkaudio_frequency)
+
+#elif defined(CONFIG_CLOCK_CONTROL_NRF_XO24M)
+#define DMIC_NRFX_AUDIO_CLOCK_FREQ                                                                 \
+	DT_PROP_OR(DT_NODELABEL(aclk), clock_frequency,                                            \
+		   DT_PROP_OR(DT_COMPAT_GET_ANY_STATUS_OKAY(nordic_nrf_clock_xo24m),               \
+			      clock_frequency, 0))
+#define AUDIO_ASSERT_MSG                                                                           \
+	"Clock source ACLK requires clock_frequency property to be set in the xo24m node."
+#define AUDIO_FREQUENCY_DEFINED                                                                    \
+	DT_NODE_HAS_PROP(DT_COMPAT_GET_ANY_STATUS_OKAY(nordic_nrf_clock_xo24m), clock_frequency)
+
+#elif defined(CONFIG_CLOCK_CONTROL_NRF_XO)
+#define DMIC_NRFX_AUDIO_CLOCK_FREQ                                                                 \
+	DT_PROP_OR(DT_NODELABEL(aclk), clock_frequency,                                            \
+		   DT_PROP_OR(DT_COMPAT_GET_ANY_STATUS_OKAY(nordic_nrf_clock_xo), clock_frequency, \
+			      0))
+#define AUDIO_ASSERT_MSG                                                                           \
+	"Clock source ACLK requires clock_frequency property to be set in the xo node."
+#define AUDIO_FREQUENCY_DEFINED                                                                    \
+	DT_NODE_HAS_PROP(DT_COMPAT_GET_ANY_STATUS_OKAY(nordic_nrf_clock_xo), clock_frequency)
 
 #else
-#define DMIC_NRFX_CLOCK_FREQ MHZ(32)
-#define DMIC_NRFX_AUDIO_CLOCK_FREQ DT_PROP_OR(DT_NODELABEL(aclk), clock_frequency, \
-				   DT_PROP_OR(DT_NODELABEL(clock), hfclkaudio_frequency, 0))
+#define DMIC_NRFX_AUDIO_CLOCK_FREQ 0
+#define AUDIO_ASSERT_MSG           "ACLK clock source not available use another clock source."
+#define AUDIO_FREQUENCY_DEFINED    0
+
+#endif
+
+/* Allow using custom ratio only if its supported by hardware.
+ * Also, provided mechanism of calculating custom ratio assumes
+ * presence of prescaler mechanism in PDM.
+ */
+#if CONFIG_AUDIO_DMIC_NRFX_PDM_CUSTOM_RATIO && NRF_PDM_HAS_CUSTOM_RATIO && NRF_PDM_HAS_PRESCALER
+#define USE_CUSTOM_RATIO 1
+#else
+#define USE_CUSTOM_RATIO 0
 #endif
 
 struct dmic_nrfx_pdm_drv_data {
@@ -46,6 +108,9 @@ struct dmic_nrfx_pdm_drv_data {
 	const struct device *audiopll_dev;
 #elif CONFIG_CLOCK_CONTROL_NRF
 	struct onoff_manager *clk_mgr;
+#elif defined(CONFIG_CLOCK_CONTROL_NRF_HFCLKAUDIO) || defined(CONFIG_CLOCK_CONTROL_NRF_HFCLK) ||   \
+	defined(CONFIG_CLOCK_CONTROL_NRF_XO) || defined(CONFIG_CLOCK_CONTROL_NRF_XO24M)
+	const struct device *clk_dev;
 #endif
 	struct onoff_client clk_cli;
 	struct k_mem_slab *mem_slab;
@@ -91,6 +156,9 @@ static int request_clock(struct dmic_nrfx_pdm_drv_data *drv_data)
 	return nrf_clock_control_request(drv_data->audiopll_dev, NULL, &drv_data->clk_cli);
 #elif CONFIG_CLOCK_CONTROL_NRF
 	return onoff_request(drv_data->clk_mgr, &drv_data->clk_cli);
+#elif defined(CONFIG_CLOCK_CONTROL_NRF_HFCLKAUDIO) || defined(CONFIG_CLOCK_CONTROL_NRF_HFCLK) ||   \
+	defined(CONFIG_CLOCK_CONTROL_NRF_XO) || defined(CONFIG_CLOCK_CONTROL_NRF_XO24M)
+	return nrf_clock_control_request(drv_data->clk_dev, NULL, &drv_data->clk_cli);
 #else
 	return -ENOTSUP;
 #endif
@@ -105,6 +173,9 @@ static int release_clock(struct dmic_nrfx_pdm_drv_data *drv_data)
 	return nrf_clock_control_release(drv_data->audiopll_dev, NULL);
 #elif CONFIG_CLOCK_CONTROL_NRF
 	return onoff_release(drv_data->clk_mgr);
+#elif defined(CONFIG_CLOCK_CONTROL_NRF_HFCLKAUDIO) || defined(CONFIG_CLOCK_CONTROL_NRF_HFCLK) ||   \
+	defined(CONFIG_CLOCK_CONTROL_NRF_XO) || defined(CONFIG_CLOCK_CONTROL_NRF_XO24M)
+	return nrf_clock_control_release(drv_data->clk_dev, NULL);
 #else
 	return -ENOTSUP;
 #endif
@@ -206,6 +277,130 @@ static void event_handler(const struct device *dev, const nrfx_pdm_evt_t *evt)
 	}
 }
 
+#if USE_CUSTOM_RATIO
+#include <math.h>
+
+static bool is_better(nrfx_pdm_output_t const *output_config,
+		      uint16_t ratio, uint16_t prescaler,
+		      uint32_t *best_diff)
+{
+	if (ratio < NRF_PDM_CUSTOM_RATIO_MIN || ratio > NRF_PDM_CUSTOM_RATIO_MAX || (ratio % 2)) {
+		return false;
+	}
+
+	uint32_t actual_rate = output_config->base_clock_freq / prescaler / ratio;
+	uint32_t diff = actual_rate >= output_config->sampling_rate ?
+			actual_rate - output_config->sampling_rate :
+			output_config->sampling_rate - actual_rate;
+
+	if (diff < *best_diff) {
+		*best_diff = diff;
+		return true;
+	}
+
+	return false;
+}
+
+static int custom_ratio_calculate(nrfx_pdm_output_t const *output_config,
+				  nrfx_pdm_prescalers_t *prescalers)
+{
+	uint16_t ratio;
+	uint32_t best_diff = UINT32_MAX;
+
+	if ((output_config->output_freq_min == 0) || (output_config->output_freq_min == 0)) {
+		return -EINVAL;
+	}
+
+	uint32_t total_ratio = output_config->base_clock_freq / output_config->sampling_rate;
+	uint16_t prescaler_min = MAX(NRF_PDM_PRESCALER_MIN,
+				     DIV_ROUND_UP(output_config->base_clock_freq,
+						  output_config->output_freq_max));
+	uint16_t prescaler_max = MIN(NRF_PDM_PRESCALER_MAX,
+				     output_config->base_clock_freq /
+				     output_config->output_freq_min);
+
+	for (uint16_t prescaler = prescaler_min; prescaler <= prescaler_max; prescaler++) {
+		ratio = ROUND_DOWN(total_ratio / prescaler, 2);
+
+		/* Ratio rounded down to nearest even. */
+		if (is_better(output_config, ratio, prescaler, &best_diff)) {
+			prescalers->prescaler = prescaler;
+			prescalers->custom_ratio.ratio = ratio;
+
+			if (best_diff == 0) {
+				break;
+			}
+		}
+
+		/* Ratio rounded up to nearest even. */
+		ratio += 2;
+		if (is_better(output_config, ratio, prescaler, &best_diff)) {
+			prescalers->prescaler = prescaler;
+			prescalers->custom_ratio.ratio = ratio;
+
+			if (best_diff == 0) {
+				break;
+			}
+		}
+	}
+
+	if (best_diff == UINT32_MAX) {
+		return -EINVAL;
+	}
+
+	/* Use selected ratio for filter configuration calculations. */
+	ratio = prescalers->custom_ratio.ratio;
+
+	static const struct
+	{
+		nrf_pdm_filter_cic_t cic_enum;
+		uint16_t cic_high;
+
+	} cics[] = {
+		{ NRF_PDM_FILTER_CIC_MSB_RANGE_0,  32  },
+		{ NRF_PDM_FILTER_CIC_MSB_RANGE_1,  36  },
+		{ NRF_PDM_FILTER_CIC_MSB_RANGE_2,  42  },
+		{ NRF_PDM_FILTER_CIC_MSB_RANGE_3,  48  },
+		{ NRF_PDM_FILTER_CIC_MSB_RANGE_4,  54  },
+		{ NRF_PDM_FILTER_CIC_MSB_RANGE_5,  64  },
+		{ NRF_PDM_FILTER_CIC_MSB_RANGE_6,  72  },
+		{ NRF_PDM_FILTER_CIC_MSB_RANGE_7,  84  },
+		{ NRF_PDM_FILTER_CIC_MSB_RANGE_8,  96  },
+		{ NRF_PDM_FILTER_CIC_MSB_RANGE_9,  110 },
+		{ NRF_PDM_FILTER_CIC_MSB_RANGE_10, 128 },
+		{ NRF_PDM_FILTER_CIC_MSB_RANGE_11, 146 },
+		{ NRF_PDM_FILTER_CIC_MSB_RANGE_12, 168 },
+		{ NRF_PDM_FILTER_CIC_MSB_RANGE_13, 194 },
+		{ NRF_PDM_FILTER_CIC_MSB_RANGE_14, 222 },
+		{ NRF_PDM_FILTER_CIC_MSB_RANGE_15, 256 }
+	};
+
+	for (int i = 0; i < ARRAY_SIZE(cics); i++) {
+		if (ratio <= cics[i].cic_high) {
+			prescalers->custom_ratio.filter_msb = cics[i].cic_enum;
+			break;
+		}
+	}
+
+	/* Compensation gain needs to be set using 0.5 dB steps with additional 0.25 step.
+	 * To calculate it, following formula has to be used :
+	 * gainCIC = OSR^5, where OSR is Oversampling Ratio
+	 * closePow2 - floor(log2(gainCIC)) + 1, which is an equivalent of LOG2CEIL(gainCIC)
+	 * gainComp = -20 * log10(gainCIC / (2^closePow2)) dB
+	 */
+	uint64_t gain_cic = (uint64_t)ratio * ratio * ratio * ratio * ratio;
+	uint8_t close_pow2 = LOG2CEIL(gain_cic);
+	double gain_comp = -20.0 * log10((double)gain_cic / (1ULL << close_pow2));
+	uint8_t steps = gain_comp * 4;
+
+	prescalers->custom_ratio.compensation_gain = steps / 2;
+	prescalers->custom_ratio.minor_compensation_gain = steps % 2;
+	prescalers->ratio = NRF_PDM_RATIO_CUSTOM;
+
+	return 0;
+}
+#endif
+
 static int dmic_nrfx_pdm_configure(const struct device *dev,
 				   struct dmic_cfg *config)
 {
@@ -215,6 +410,7 @@ static int dmic_nrfx_pdm_configure(const struct device *dev,
 	struct pcm_stream_cfg *stream = &config->streams[0];
 	uint32_t def_map, alt_map;
 	nrfx_pdm_config_t nrfx_cfg;
+	int8_t gain_limit;
 	int err;
 
 	if (drv_data->active) {
@@ -284,11 +480,24 @@ static int dmic_nrfx_pdm_configure(const struct device *dev,
 		nrfx_cfg.edge = NRF_PDM_EDGE_LEFTRISING;
 		channel->act_chan_map_lo = alt_map;
 	}
+
+	/* Convert requested gain to 0.5 dB steps limited by defined bounds. */
+	gain_limit = CLAMP((2 * stream->gain_db + NRF_PDM_GAIN_DEFAULT),
+			   NRF_PDM_GAIN_MINIMUM,
+			   NRF_PDM_GAIN_MAXIMUM);
+	nrfx_cfg.gain_l = gain_limit;
+	nrfx_cfg.gain_r = gain_limit;
+
 #if NRF_PDM_HAS_SELECTABLE_CLOCK
 	nrfx_cfg.mclksrc = drv_cfg->clk_src == ACLK
 			 ? NRF_PDM_MCLKSRC_ACLK
+#if NRF_PDM_HAS_PCLK16M
+			 : NRF_PDM_MCLKSRC_PCLK16M;
+#elif NRF_PDM_HAS_PCLK32M
 			 : NRF_PDM_MCLKSRC_PCLK32M;
 #endif
+#endif
+
 	nrfx_pdm_output_t output_config = {
 		.base_clock_freq = (NRF_PDM_HAS_SELECTABLE_CLOCK && drv_cfg->clk_src == ACLK)
 					? DMIC_NRFX_AUDIO_CLOCK_FREQ
@@ -298,7 +507,12 @@ static int dmic_nrfx_pdm_configure(const struct device *dev,
 		.output_freq_max = config->io.max_pdm_clk_freq
 	};
 
-	if (nrfx_pdm_prescalers_calc(&output_config, &nrfx_cfg.prescalers) != 0) {
+#if USE_CUSTOM_RATIO
+	err = custom_ratio_calculate(&output_config, &nrfx_cfg.prescalers);
+#else
+	err = nrfx_pdm_prescalers_calc(&output_config, &nrfx_cfg.prescalers);
+#endif
+	if (err != 0) {
 		LOG_ERR("Cannot find suitable PDM clock configuration.");
 		return -EINVAL;
 	}
@@ -321,10 +535,12 @@ static int dmic_nrfx_pdm_configure(const struct device *dev,
 	 * (which is always available without any additional actions),
 	 * it is required to request the proper clock to be running
 	 * before starting the transfer itself.
-	 * Targets using CLKSELECT register to select clock source
-	 * do not need to request audio clock.
 	 */
-	drv_data->request_clock = (drv_cfg->clk_src != PCLK32M && !NRF_PDM_HAS_CLKSELECT);
+	drv_data->request_clock =
+		(drv_cfg->clk_src != PCLK32M && (IS_ENABLED(CONFIG_CLOCK_CONTROL_NRF) ||
+						 (IS_ENABLED(CONFIG_CLOCK_CONTROL_NRF_COMMON) &&
+						  !(IS_ENABLED(CONFIG_SOC_SERIES_NRF54H) ||
+						    IS_ENABLED(CONFIG_SOC_SERIES_NRF92)))));
 	drv_data->configured = true;
 	return 0;
 }
@@ -340,16 +556,14 @@ static int start_transfer(struct dmic_nrfx_pdm_drv_data *drv_data)
 	}
 
 	LOG_ERR("Failed to start PDM: %d", err);
-	ret =  -EIO;
 
 	ret = release_clock(drv_data);
 	if (ret < 0) {
 		LOG_ERR("Failed to release clock: %d", ret);
-		return ret;
 	}
 
 	drv_data->active = false;
-	return ret;
+	return -EIO;
 }
 
 static void clock_started_callback(struct onoff_manager *mgr,
@@ -473,27 +687,50 @@ static void init_clock_manager(const struct device *dev)
 #elif CONFIG_CLOCK_CONTROL_NRF
 	clock_control_subsys_t subsys;
 	struct dmic_nrfx_pdm_drv_data *drv_data = dev->data;
-#if NRF_CLOCK_HAS_HFCLKAUDIO
+#if NRF_CLOCK_HAS_HFCLKAUDIO || NRF_CLOCK_HAS_HFCLK24M
 	const struct dmic_nrfx_pdm_drv_cfg *drv_cfg = dev->config;
 
 	if (drv_cfg->clk_src == ACLK) {
-		subsys = CLOCK_CONTROL_NRF_SUBSYS_HFAUDIO;
-	} else
-#endif
-	{
+		subsys = COND_CODE_1(NRF_CLOCK_HAS_HFCLK24M, (CLOCK_CONTROL_NRF_SUBSYS_HF24M),
+			(CLOCK_CONTROL_NRF_SUBSYS_HFAUDIO));
+	} else {
 		subsys = CLOCK_CONTROL_NRF_SUBSYS_HF;
 	}
+#else
+	subsys = CLOCK_CONTROL_NRF_SUBSYS_HF;
+#endif
 
 	drv_data->clk_mgr = z_nrf_clock_control_get_onoff(subsys);
 	__ASSERT_NO_MSG(drv_data->clk_mgr != NULL);
+#elif defined(CONFIG_CLOCK_CONTROL_NRF_HFCLKAUDIO) || defined(CONFIG_CLOCK_CONTROL_NRF_HFCLK) ||   \
+	defined(CONFIG_CLOCK_CONTROL_NRF_XO) || defined(CONFIG_CLOCK_CONTROL_NRF_XO24M)
+	struct dmic_nrfx_pdm_drv_data *drv_data = dev->data;
+#if NRF_CLOCK_HAS_HFCLKAUDIO || NRF_CLOCK_HAS_HFCLK24M
+	const struct dmic_nrfx_pdm_drv_cfg *drv_cfg = dev->config;
+
+	if (drv_cfg->clk_src == ACLK) {
+		drv_data->clk_dev = DEVICE_DT_GET_ONE(
+			COND_CODE_1(NRF_CLOCK_HAS_HFCLK24M,
+			(nordic_nrf_clock_xo24m), (nordic_nrf_clock_hfclkaudio)));
+	} else {
+		drv_data->clk_dev = DEVICE_DT_GET_ONE(
+			COND_CODE_1(NRF_CLOCK_HAS_HFCLK,
+			(nordic_nrf_clock_hfclk), (nordic_nrf_clock_xo)));
+	}
+#else
+	drv_data->clk_dev = DEVICE_DT_GET_ONE(
+		COND_CODE_1(NRF_CLOCK_HAS_HFCLK, (nordic_nrf_clock_hfclk), (nordic_nrf_clock_xo)));
+#endif
+
+	__ASSERT_NO_MSG(drv_data->clk_dev != NULL);
 #elif CONFIG_CLOCK_CONTROL_NRFS_AUDIOPLL
 	struct dmic_nrfx_pdm_drv_data *drv_data = dev->data;
 
-	drv_data->audiopll_dev = DEVICE_DT_GET(NODE_AUDIOPLL);
+	drv_data->audiopll_dev = DEVICE_DT_GET(DT_NODELABEL(audiopll));
 #endif
 }
 
-static const struct _dmic_ops dmic_ops = {
+static DEVICE_API(dmic, dmic_ops) = {
 	.configure = dmic_nrfx_pdm_configure,
 	.trigger = dmic_nrfx_pdm_trigger,
 	.read = dmic_nrfx_pdm_read,
@@ -540,17 +777,7 @@ static const struct _dmic_ops dmic_ops = {
 	NRF_DT_CHECK_NODE_HAS_REQUIRED_MEMORY_REGIONS(DT_DRV_INST(inst));                          \
 	BUILD_ASSERT(PDM_CLK_SRC(inst) != ACLK || NRF_PDM_HAS_SELECTABLE_CLOCK,                    \
 		     "Clock source ACLK is not available.");                                       \
-	BUILD_ASSERT(PDM_CLK_SRC(inst) != ACLK ||                                                  \
-			     DT_NODE_HAS_PROP(DT_NODELABEL(clock), hfclkaudio_frequency) ||        \
-			     DT_NODE_HAS_PROP(DT_NODELABEL(aclk), clock_frequency) ||              \
-			     DT_NODE_HAS_PROP(NODE_AUDIOPLL, frequency) ||                         \
-			     DT_NODE_HAS_PROP(NODE_AUDIO_AUXPLL, nordic_frequency),                \
-		     "Clock source ACLK requires one following defined frequency "                 \
-		     "properties: "                                                                \
-		     "hfclkaudio-frequency in the nordic,nrf-clock node, "                         \
-		     "clock-frequency in the aclk node, "                                          \
-		     "frequency in the audiopll node, "                                            \
-		     "nordic-frequency in the audio_auxpll node");                                 \
+	BUILD_ASSERT(PDM_CLK_SRC(inst) != ACLK || AUDIO_FREQUENCY_DEFINED, AUDIO_ASSERT_MSG);      \
 	DEVICE_DT_INST_DEFINE(inst, pdm_nrfx_init##inst, NULL, &dmic_nrfx_pdm_data##inst,          \
 			      &dmic_nrfx_pdm_cfg##inst, POST_KERNEL,                               \
 			      CONFIG_AUDIO_DMIC_INIT_PRIORITY, &dmic_ops);

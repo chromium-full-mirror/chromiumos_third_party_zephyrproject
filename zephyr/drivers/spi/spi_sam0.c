@@ -16,7 +16,7 @@ LOG_MODULE_REGISTER(spi_sam0);
 #include <errno.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/spi.h>
-#include <zephyr/drivers/spi/rtio.h>
+#include "spi_rtio.h"
 #include <zephyr/drivers/dma.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <soc.h>
@@ -36,7 +36,7 @@ struct spi_sam0_config {
 	uint32_t gclk_gen;
 	uint16_t gclk_id;
 
-#ifdef CONFIG_SPI_ASYNC
+#ifdef CONFIG_SPI_SAM0_DMA
 	const struct device *dma_dev;
 	uint8_t tx_dma_request;
 	uint8_t tx_dma_channel;
@@ -48,9 +48,10 @@ struct spi_sam0_config {
 /* Device run time data */
 struct spi_sam0_data {
 	struct spi_context ctx;
-#ifdef CONFIG_SPI_ASYNC
+#ifdef CONFIG_SPI_SAM0_DMA
 	const struct device *dev;
 	uint32_t dma_segment_len;
+	bool dma_tx_only;
 #endif
 };
 
@@ -92,8 +93,8 @@ static int spi_sam0_configure(const struct device *dev,
 		return -ENOTSUP;
 	}
 
-	if (SPI_OP_MODE_GET(config->operation) != SPI_OP_MODE_MASTER) {
-		/* Slave mode is not implemented. */
+	if (SPI_OP_MODE_GET(config->operation) != SPI_OP_MODE_CONTROLLER) {
+		/* Peripheral mode is not implemented. */
 		return -ENOTSUP;
 	}
 
@@ -114,7 +115,7 @@ static int spi_sam0_configure(const struct device *dev,
 	ctrla.reg |= cfg->pads;
 
 	if ((config->operation & SPI_MODE_LOOP) != 0U) {
-		/* Put MISO and MOSI on the same pad */
+		/* Put SDI and SDO on the same pad */
 		ctrla.bit.DOPO = 0;
 		ctrla.bit.DIPO = 0;
 	}
@@ -175,7 +176,7 @@ static bool spi_sam0_transfer_ongoing(struct spi_sam0_data *data)
 	return spi_context_tx_on(&data->ctx) || spi_context_rx_on(&data->ctx);
 }
 
-static void spi_sam0_shift_master(SercomSpi *regs, struct spi_sam0_data *data)
+static void spi_sam0_shift_controller(SercomSpi *regs, struct spi_sam0_data *data)
 {
 	uint8_t tx;
 	uint8_t rx;
@@ -372,58 +373,10 @@ static bool spi_sam0_is_regular(const struct spi_buf_set *tx_bufs,
 	return true;
 }
 
-static int spi_sam0_transceive(const struct device *dev,
-			       const struct spi_config *config,
-			       const struct spi_buf_set *tx_bufs,
-			       const struct spi_buf_set *rx_bufs)
-{
-	const struct spi_sam0_config *cfg = dev->config;
-	struct spi_sam0_data *data = dev->data;
-	SercomSpi *regs = cfg->regs;
-	int err;
-
-	spi_context_lock(&data->ctx, false, NULL, NULL, config);
-
-	err = spi_sam0_configure(dev, config);
-	if (err != 0) {
-		goto done;
-	}
-
-	spi_context_cs_control(&data->ctx, true);
-
-	/* This driver special cases the common send only, receive
-	 * only, and transmit then receive operations.	This special
-	 * casing is 4x faster than the spi_context() routines
-	 * and allows the transmit and receive to be interleaved.
-	 */
-	if (spi_sam0_is_regular(tx_bufs, rx_bufs)) {
-		spi_sam0_fast_transceive(dev, config, tx_bufs, rx_bufs);
-	} else {
-		spi_context_buffers_setup(&data->ctx, tx_bufs, rx_bufs, 1);
-
-		do {
-			spi_sam0_shift_master(regs, data);
-		} while (spi_sam0_transfer_ongoing(data));
-	}
-
-	spi_context_cs_control(&data->ctx, false);
-
-done:
-	spi_context_release(&data->ctx, err);
-	return err;
-}
-
-static int spi_sam0_transceive_sync(const struct device *dev,
-				    const struct spi_config *config,
-				    const struct spi_buf_set *tx_bufs,
-				    const struct spi_buf_set *rx_bufs)
-{
-	return spi_sam0_transceive(dev, config, tx_bufs, rx_bufs);
-}
-
-#ifdef CONFIG_SPI_ASYNC
-
+#ifdef CONFIG_SPI_SAM0_DMA
 static void spi_sam0_dma_rx_done(const struct device *dma_dev, void *arg,
+				 uint32_t id, int error_code);
+static void spi_sam0_dma_tx_done(const struct device *dma_dev, void *arg,
 				 uint32_t id, int error_code);
 
 static int spi_sam0_dma_rx_load(const struct device *dev, uint8_t *buf,
@@ -472,6 +425,7 @@ static int spi_sam0_dma_tx_load(const struct device *dev, const uint8_t *buf,
 				size_t len)
 {
 	const struct spi_sam0_config *cfg = dev->config;
+	struct spi_sam0_data *data = dev->data;
 	SercomSpi *regs = cfg->regs;
 	struct dma_config dma_cfg = { 0 };
 	struct dma_block_config dma_blk = { 0 };
@@ -483,6 +437,11 @@ static int spi_sam0_dma_tx_load(const struct device *dev, const uint8_t *buf,
 	dma_cfg.block_count = 1;
 	dma_cfg.head_block = &dma_blk;
 	dma_cfg.dma_slot = cfg->tx_dma_request;
+
+	if (data->dma_tx_only) {
+		dma_cfg.user_data = data;
+		dma_cfg.dma_callback = spi_sam0_dma_tx_done;
+	}
 
 	dma_blk.block_size = len;
 
@@ -542,16 +501,18 @@ static int spi_sam0_dma_advance_buffers(const struct device *dev)
 		return -EINVAL;
 	}
 
-	/* Load receive first, so it can accept transmit data */
-	if (data->ctx.rx_len) {
-		retval = spi_sam0_dma_rx_load(dev, data->ctx.rx_buf,
-					      data->dma_segment_len);
-	} else {
-		retval = spi_sam0_dma_rx_load(dev, NULL, data->dma_segment_len);
-	}
+	if (!data->dma_tx_only) {
+		/* Load receive first, so it can accept transmit data */
+		if (data->ctx.rx_len != 0) {
+			retval = spi_sam0_dma_rx_load(dev, data->ctx.rx_buf,
+						      data->dma_segment_len);
+		} else {
+			retval = spi_sam0_dma_rx_load(dev, NULL, data->dma_segment_len);
+		}
 
-	if (retval != 0) {
-		return retval;
+		if (retval != 0) {
+			return retval;
+		}
 	}
 
 	/* Now load the transmit, which starts the actual bus clocking */
@@ -600,27 +561,52 @@ static void spi_sam0_dma_rx_done(const struct device *dma_dev, void *arg,
 	}
 }
 
+static void spi_sam0_dma_tx_done(const struct device *dma_dev, void *arg,
+				 uint32_t id, int error_code)
+{
+	struct spi_sam0_data *data = arg;
+	const struct device *dev = data->dev;
+	const struct spi_sam0_config *cfg = dev->config;
+	SercomSpi *regs = cfg->regs;
+	int retval = error_code;
 
-static int spi_sam0_transceive_async(const struct device *dev,
-				     const struct spi_config *config,
-				     const struct spi_buf_set *tx_bufs,
-				     const struct spi_buf_set *rx_bufs,
-				     spi_callback_t cb,
-				     void *userdata)
+	ARG_UNUSED(id);
+
+	spi_context_update_tx(&data->ctx, 1, data->dma_segment_len);
+
+	if ((retval == 0) && spi_sam0_dma_advance_segment(dev)) {
+		retval = spi_sam0_dma_advance_buffers(dev);
+		if (retval == 0) {
+			return;
+		}
+	}
+
+	/* The last byte only reached DATA: wait at most two byte times for the shifter */
+	while ((regs->INTFLAG.reg & SERCOM_SPI_INTFLAG_TXC) == 0) {
+	}
+
+	regs->CTRLB.bit.RXEN = 1;
+	wait_synchronization(regs);
+
+	spi_context_cs_control(&data->ctx, false);
+	spi_context_complete(&data->ctx, dev, retval);
+}
+#endif /* CONFIG_SPI_SAM0_DMA */
+
+static int spi_sam0_transceive(const struct device *dev,
+			       const struct spi_config *config,
+			       const struct spi_buf_set *tx_bufs,
+			       const struct spi_buf_set *rx_bufs,
+			       bool asynchronous,
+			       spi_callback_t cb,
+			       void *userdata)
 {
 	const struct spi_sam0_config *cfg = dev->config;
 	struct spi_sam0_data *data = dev->data;
+	SercomSpi *regs = cfg->regs;
 	int retval;
 
-	/*
-	 * Transmit clocks the output and we use receive to determine when
-	 * the transmit is done, so we always need both
-	 */
-	if (cfg->tx_dma_channel == 0xFF || cfg->rx_dma_channel == 0xFF) {
-		return -ENOTSUP;
-	}
-
-	spi_context_lock(&data->ctx, true, cb, userdata, config);
+	spi_context_lock(&data->ctx, asynchronous, cb, userdata, config);
 
 	retval = spi_sam0_configure(dev, config);
 	if (retval != 0) {
@@ -629,19 +615,65 @@ static int spi_sam0_transceive_async(const struct device *dev,
 
 	spi_context_cs_control(&data->ctx, true);
 
-	spi_context_buffers_setup(&data->ctx, tx_bufs, rx_bufs, 1);
+#ifdef CONFIG_SPI_SAM0_DMA
+	/*
+	 * Transmit clocks the output and receive tells when the transmit is
+	 * done. With nothing to receive, run the transmit channel alone with
+	 * the receiver off and use TXC instead: the receive channel would
+	 * double the DMA traffic.
+	 */
+	if (cfg->dma_dev != NULL && cfg->tx_dma_channel != 0xFF && cfg->rx_dma_channel != 0xFF) {
+		spi_context_buffers_setup(&data->ctx, tx_bufs, rx_bufs, 1);
 
-	spi_sam0_dma_advance_segment(dev);
-	retval = spi_sam0_dma_advance_buffers(dev);
-	if (retval != 0) {
-		goto err_cs;
+		data->dma_tx_only = (spi_context_total_rx_len(&data->ctx) == 0);
+		if (data->dma_tx_only) {
+			regs->CTRLB.bit.RXEN = 0;
+			wait_synchronization(regs);
+			regs->INTFLAG.reg = SERCOM_SPI_INTFLAG_TXC;
+		}
+
+		spi_sam0_dma_advance_segment(dev);
+		retval = spi_sam0_dma_advance_buffers(dev);
+		if (retval != 0) {
+			dma_stop(cfg->dma_dev, cfg->tx_dma_channel);
+			dma_stop(cfg->dma_dev, cfg->rx_dma_channel);
+
+			if (data->dma_tx_only) {
+				regs->CTRLB.bit.RXEN = 1;
+				wait_synchronization(regs);
+			}
+
+			spi_context_cs_control(&data->ctx, false);
+		} else {
+			/* Wait for completion, signaled by the DMA callbacks */
+			retval = spi_context_wait_for_completion(&data->ctx);
+		}
+		spi_context_release(&data->ctx, retval);
+
+		return retval;
 	}
 
-	return 0;
+	if (asynchronous) {
+		retval = -ENOTSUP;
+		spi_context_cs_control(&data->ctx, false);
+		goto err_unlock;
+	}
+#endif /* CONFIG_SPI_SAM0_DMA */
 
-err_cs:
-	dma_stop(cfg->dma_dev, cfg->tx_dma_channel);
-	dma_stop(cfg->dma_dev, cfg->rx_dma_channel);
+	/* This driver special cases the common send only, receive
+	 * only, and transmit then receive operations.	This special
+	 * casing is 4x faster than the spi_context() routines
+	 * and allows the transmit and receive to be interleaved.
+	 */
+	if (spi_sam0_is_regular(tx_bufs, rx_bufs)) {
+		spi_sam0_fast_transceive(dev, config, tx_bufs, rx_bufs);
+	} else {
+		spi_context_buffers_setup(&data->ctx, tx_bufs, rx_bufs, 1);
+
+		do {
+			spi_sam0_shift_controller(regs, data);
+		} while (spi_sam0_transfer_ongoing(data));
+	}
 
 	spi_context_cs_control(&data->ctx, false);
 
@@ -649,7 +681,26 @@ err_unlock:
 	spi_context_release(&data->ctx, retval);
 	return retval;
 }
+
+#ifdef CONFIG_SPI_ASYNC
+static int spi_sam0_transceive_async(const struct device *dev,
+				     const struct spi_config *config,
+				     const struct spi_buf_set *tx_bufs,
+				     const struct spi_buf_set *rx_bufs,
+				     spi_callback_t cb,
+				     void *userdata)
+{
+	return spi_sam0_transceive(dev, config, tx_bufs, rx_bufs, true, cb, userdata);
+}
 #endif /* CONFIG_SPI_ASYNC */
+
+static int spi_sam0_transceive_sync(const struct device *dev,
+				    const struct spi_config *config,
+				    const struct spi_buf_set *tx_bufs,
+				    const struct spi_buf_set *rx_bufs)
+{
+	return spi_sam0_transceive(dev, config, tx_bufs, rx_bufs, false, NULL, NULL);
+}
 
 static int spi_sam0_release(const struct device *dev,
 			    const struct spi_config *config)
@@ -692,8 +743,8 @@ static int spi_sam0_init(const struct device *dev)
 		return err;
 	}
 
-#ifdef CONFIG_SPI_ASYNC
-	if (!device_is_ready(cfg->dma_dev)) {
+#ifdef CONFIG_SPI_SAM0_DMA
+	if ((cfg->dma_dev != NULL) && !device_is_ready(cfg->dma_dev)) {
 		return -ENODEV;
 	}
 	data->dev = dev;
@@ -724,13 +775,15 @@ static DEVICE_API(spi, spi_sam0_driver_api) = {
 	.release = spi_sam0_release,
 };
 
-#if CONFIG_SPI_ASYNC
+#if CONFIG_SPI_SAM0_DMA
 #define SPI_SAM0_DMA_CHANNELS(n)					\
+	IF_ENABLED(DT_INST_NODE_HAS_PROP(n, dmas), (                    \
 	.dma_dev = DEVICE_DT_GET(ATMEL_SAM0_DT_INST_DMA_CTLR(n, tx)),	\
 	.tx_dma_request = ATMEL_SAM0_DT_INST_DMA_TRIGSRC(n, tx),	\
 	.tx_dma_channel = ATMEL_SAM0_DT_INST_DMA_CHANNEL(n, tx),	\
 	.rx_dma_request = ATMEL_SAM0_DT_INST_DMA_TRIGSRC(n, rx),	\
-	.rx_dma_channel = ATMEL_SAM0_DT_INST_DMA_CHANNEL(n, rx),
+	.rx_dma_channel = ATMEL_SAM0_DT_INST_DMA_CHANNEL(n, rx),        \
+	))
 #else
 #define SPI_SAM0_DMA_CHANNELS(n)
 #endif

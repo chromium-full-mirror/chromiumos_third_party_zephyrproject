@@ -11,8 +11,8 @@
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 
 / {
-	model = "STMicroelectronics STM32L412RB-P-NUCLEO board";
 	compatible = "st,stm32l412rb-p-nucleo";
+	model = "STMicroelectronics STM32L412RB-P-NUCLEO board";
 
 	chosen {
 		zephyr,console = &lpuart1;
@@ -96,6 +96,8 @@
 &i2c1 {
 	pinctrl-0 = <&i2c1_scl_pb8 &i2c1_sda_pb7>;
 	pinctrl-names = "default";
+	scl-gpios = <&gpiob 8 GPIO_ACTIVE_HIGH>;
+	sda-gpios = <&gpiob 7 GPIO_ACTIVE_HIGH>;
 	clock-frequency = <I2C_BITRATE_FAST>;
 	status = "okay";
 };
@@ -104,9 +106,9 @@
 	status = "okay";
 
 	pwm2: pwm {
-		status = "okay";
 		pinctrl-0 = <&tim2_ch1_pa0>;
 		pinctrl-names = "default";
+		status = "okay";
 	};
 };
 
@@ -116,17 +118,21 @@
 	status = "okay";
 };
 
-&adc1 {
-	pinctrl-0 = <&adc1_in5_pa0>;
-	pinctrl-names = "default";
+&adc123_common {
 	st,adc-clock-source = "SYNC";
 	st,adc-prescaler = <4>;
 	status = "okay";
 };
 
+&adc1 {
+	pinctrl-0 = <&adc1_in5_pa0>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
 &flash0 {
 	partitions {
-		compatible = "fixed-partitions";
+		ranges;
 		#address-cells = <1>;
 		#size-cells = <1>;
 
@@ -138,8 +144,9 @@
 		 * Size = 16384 --> (HEX) 0x00004000
 		 */
 		storage_partition: partition@1c276 {
-			label = "storage";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x0001c276 DT_SIZE_K(16)>;
+			label = "storage";
 		};
 	};
 };

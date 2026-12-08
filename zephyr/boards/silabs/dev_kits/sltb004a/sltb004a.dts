@@ -10,8 +10,8 @@
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 
 / {
-	model = "Silabs EFR32MG12 SLTB004A board (aka Thunderboard Sense 2)";
 	compatible = "silabs,sltb004a", "silabs,efr32mg";
+	model = "Silabs EFR32MG12 SLTB004A board (aka Thunderboard Sense 2)";
 
 	/* These aliases are provided for compatibility with samples */
 	aliases {
@@ -75,6 +75,31 @@
 
 &cpu0 {
 	clock-frequency = <38400000>;
+};
+
+&clk_hfxo {
+	clock-frequency = <38400000>;
+	status = "okay";
+};
+
+&clk_hf {
+	clocks = <&clk_hfxo>;
+};
+
+&clk_lfxo {
+	status = "okay";
+};
+
+/* Used by leuart. */
+&clk_lfb {
+	clocks = <&clk_lfxo>;
+	status = "okay";
+};
+
+/* Used by rtcc. */
+&clk_lfe {
+	clocks = <&clk_lfxo>;
+	status = "okay";
 };
 
 &usart0 {
@@ -217,12 +242,13 @@
 
 &flash0 {
 	partitions {
-		compatible = "fixed-partitions";
+		ranges;
 		#address-cells = <1>;
 		#size-cells = <1>;
 
 		/* Set 6Kb of storage at the end of the 1024Kb of flash */
 		storage_partition: partition@fe800 {
+			compatible = "zephyr,mapped-partition";
 			reg = <0x000fe800 0x00001800>;
 			label = "storage";
 		};

@@ -15,10 +15,10 @@ properties:
     description: |
       UARTE has RX frame timeout HW feature.
 
-  default-gpio-port:
-    type: phandle
+  dmaend-supported:
+    type: boolean
     description: |
-      UARTE default GPIO port.
+      UARTE has the DMAEND task and FRAMETIMEOUT_DMAEND HW short.
 
   cross-domain-pins-supported:
     type: boolean

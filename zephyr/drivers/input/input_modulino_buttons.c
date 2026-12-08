@@ -19,7 +19,7 @@ LOG_MODULE_REGISTER(modulino_buttons, CONFIG_INPUT_LOG_LEVEL);
 struct modulino_buttons_config {
 	struct i2c_dt_spec bus;
 	uint32_t poll_period_ms;
-	uint32_t zephyr_code[MODULINO_NUM_BUTTONS];
+	uint16_t zephyr_code[MODULINO_NUM_BUTTONS];
 };
 
 struct modulino_buttons_data {
@@ -55,7 +55,7 @@ static void modulino_buttons_handler(struct k_work *work)
 	memcpy(data->prev_state, &buf[1], sizeof(data->prev_state));
 
 out:
-	k_work_reschedule(dwork, K_MSEC(cfg->poll_period_ms));
+	input_work_reschedule(dwork, K_MSEC(cfg->poll_period_ms));
 }
 
 static int modulino_buttons_init(const struct device *dev)
@@ -66,20 +66,17 @@ static int modulino_buttons_init(const struct device *dev)
 	data->dev = dev;
 
 	if (!i2c_is_ready_dt(&cfg->bus)) {
-		LOG_ERR("Bus device is not ready");
+		LOG_ERR_DEVICE_NOT_READY(cfg->bus.bus);
 		return -ENODEV;
 	}
 
 	k_work_init_delayable(&data->poll_work, modulino_buttons_handler);
-	k_work_reschedule(&data->poll_work, K_MSEC(cfg->poll_period_ms));
+	input_work_reschedule(&data->poll_work, K_MSEC(cfg->poll_period_ms));
 
 	return 0;
 }
 
 #define MODULINO_BUTTONS_INIT(inst)							\
-	BUILD_ASSERT(DT_INST_PROP_LEN(inst, zephyr_codes) == MODULINO_NUM_BUTTONS,	\
-		     "zephyr,codes must specify three key codes");			\
-											\
 	static const struct modulino_buttons_config modulino_buttons_cfg_##inst = {	\
 		.bus = I2C_DT_SPEC_GET(DT_INST_PARENT(inst)),				\
 		.poll_period_ms = DT_INST_PROP(inst, poll_period_ms),			\

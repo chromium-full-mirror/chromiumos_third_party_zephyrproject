@@ -14,6 +14,12 @@ static mm_reg_t ecpm_base = DT_REG_ADDR(DT_NODELABEL(ecpm));
 /* 0x03: PLL Control */
 #define ECPM_PLLCTRL 0x03
 
+#define IT51XXX_WDT_BASE DT_REG_ADDR(DT_NODELABEL(twd0))
+#define WDT01_ETWCFG     0x01
+#define EXT_WDT_KEY_EN   BIT(5)
+
+#define WDT07_EWDKEYR 0x07
+
 void chip_pll_ctrl(enum chip_pll_mode mode)
 {
 	volatile uint8_t _pll_ctrl __unused;
@@ -57,7 +63,9 @@ void riscv_idle(enum chip_pll_mode mode, unsigned int key)
 	 * interrupt here to protect the below content.
 	 */
 	csr_clear(mie, MIP_MEIP);
+#if defined(CONFIG_SYS_IDLE_HOOKS)
 	sys_trace_idle();
+#endif
 
 #ifdef CONFIG_ESPI
 	/*
@@ -77,6 +85,9 @@ void riscv_idle(enum chip_pll_mode mode, unsigned int key)
 #ifdef CONFIG_ESPI
 	/* CPU has been woken up, the interrupt is no longer needed */
 	espi_ite_ec_enable_trans_irq(ESPI_ITE_SOC_DEV, false);
+#endif
+#if defined(CONFIG_SYS_IDLE_HOOKS)
+	sys_trace_idle_exit();
 #endif
 	/*
 	 * Enable M-mode external interrupt
@@ -117,8 +128,13 @@ void soc_prep_hook(void)
 	struct gpio_ite_ec_regs *const gpio_regs = GPIO_ITE_EC_REGS_BASE;
 	struct gctrl_ite_ec_regs *const gctrl_regs = GCTRL_ITE_EC_REGS_BASE;
 
+#if DT_NODE_HAS_STATUS(DT_NODELABEL(usb0), disabled)
 	/* USB pull down disable */
 	gpio_regs->GPIO_GCR35 &= ~IT51XXX_GPIO_USBPDEN;
+
+	/* disable usb host/device on gpio pins by default */
+	gpio_regs->GPIO_USBGPIOCR &= ~USB_ON_GPIO_PINS_ENABLE_MSK;
+#endif /* DT_NODE_HAS_STATUS(DT_NODELABEL(usb0), disabled) */
 
 	/* Set FSPI pins are tri-state */
 	sys_write8(sys_read8(IT51XXX_SMFI_FLHCTRL3R) | IT51XXX_SMFI_FFSPITRI,
@@ -131,20 +147,49 @@ void soc_prep_hook(void)
 	gctrl_regs->GCTRL_SPCTRL9 |= IT51XXX_GCTRL_ALTIE;
 
 	/* UART1 and UART2 board init */
-	/* bit3: UART1 and UART2 belong to the EC side. */
-	gctrl_regs->GCTRL_RSTDMMC |= IT51XXX_GCTRL_UART1SD | IT51XXX_GCTRL_UART2SD;
+#if DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(uart1))
+	/* bit3: UART1 belong to the EC side. */
+	gctrl_regs->GCTRL_RSTDMMC |= IT51XXX_GCTRL_UART1SD;
+#endif /* DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(uart1)) */
+
+#if DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(uart2))
+	/* bit2: UART2 belong to the EC side. */
+	gctrl_regs->GCTRL_RSTDMMC |= IT51XXX_GCTRL_UART2SD;
+#endif /* DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(uart2)) */
+
 	/* Reset UART before config it */
 	gctrl_regs->GCTRL_RSTC4 = IT51XXX_GCTRL_RUART;
-	/* Switch UART1 and UART2 on without hardware flow control */
-	gpio_regs->GPIO_GCR1 |=
-		IT51XXX_GPIO_U1CTRL_SIN0_SOUT0_EN | IT51XXX_GPIO_U2CTRL_SIN1_SOUT1_EN;
+
+#if DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(uart1))
+	/* Switch UART1 on without hardware flow control */
+	gpio_regs->GPIO_GCR1 |= IT51XXX_GPIO_U1CTRL_SIN0_SOUT0_EN;
+#endif /* DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(uart1)) */
+
+#if DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(uart2))
+	/* Switch UART2 on without hardware flow control */
+	gpio_regs->GPIO_GCR1 |= IT51XXX_GPIO_U2CTRL_SIN1_SOUT1_EN;
+#endif /* DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(uart2)) */
+
+	/* disable pwrsw wdt 2 by default */
+	gpio_regs->GPIO_GCR8 &= ~IT51XXX_GPIO_PWRSW2EN1;
 
 	/*
-	 * Disable this feature that can detect pre-define hardware target A, B, C through
-	 * I2C0, I2C1, I2C2 respectively. This is for debugging use, so it can be disabled
+	 * Disable this feature that can detect pre-define hardware target A, B through
+	 * I2C0, I2C1 respectively. This is for debugging use, so it can be disabled
 	 * to avoid illegal access.
 	 */
 	sys_write8(sys_read8(SMB_SADFPCTL) & ~SMB_HSAPE, SMB_SADFPCTL);
 	sys_write8(sys_read8(SMB_SBDFPCTL) & ~SMB_HSAPE, SMB_SBDFPCTL);
-	sys_write8(sys_read8(SMB_SCDFPCTL) & ~SMB_HSAPE, SMB_SCDFPCTL);
 }
+
+#ifdef CONFIG_REBOOT
+void sys_arch_reboot(int type)
+{
+	ARG_UNUSED(type);
+
+	/* write invalid key to watchdog module triggers reset */
+	sys_write8(sys_read8(IT51XXX_WDT_BASE + WDT01_ETWCFG) | EXT_WDT_KEY_EN,
+		   IT51XXX_WDT_BASE + WDT01_ETWCFG);
+	sys_write8(0, IT51XXX_WDT_BASE + WDT07_EWDKEYR);
+}
+#endif /* CONFIG_REBOOT */

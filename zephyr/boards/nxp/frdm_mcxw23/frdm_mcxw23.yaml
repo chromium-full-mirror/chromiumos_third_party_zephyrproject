@@ -1,5 +1,5 @@
 #
-# Copyright 2025 NXP
+# Copyright 2025-2026 NXP
 #
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -8,8 +8,8 @@ identifier: frdm_mcxw23
 name: NXP FRDM-MCXW23
 type: mcu
 arch: arm
-ram: 128
-flash: 1016
+ram: 112
+flash: 440
 toolchain:
   - zephyr
   - gnuarmemb
@@ -24,4 +24,6 @@ supported:
   - pwm
   - spi
   - dma
+  - gint
+  - hwinfo
 vendor: nxp

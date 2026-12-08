@@ -58,6 +58,8 @@ static I2C_Type *get_base(const struct device *dev)
 static int nxp_ii2c_configure(const struct device *dev,
 			      uint32_t dev_config_raw)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	I2C_Type *base = get_base(dev);
 	struct nxp_ii2c_data *data = dev->data;
 	const struct nxp_ii2c_config *config = dev->config;
@@ -105,9 +107,9 @@ static void nxp_ii2c_async_iter(const struct device *dev);
 
 #endif
 
-static void nxp_ii2c_master_transfer_callback(I2C_Type *base,
-					      i2c_master_handle_t *handle,
-					      status_t status, void *userdata)
+static void nxp_ii2c_controller_transfer_callback(I2C_Type *base,
+						  i2c_master_handle_t *handle,
+						  status_t status, void *userdata)
 {
 
 	ARG_UNUSED(handle);
@@ -155,6 +157,8 @@ static uint32_t nxp_ii2c_convert_flags(int msg_flags)
 static int nxp_ii2c_transfer(const struct device *dev, struct i2c_msg *msgs,
 			     uint8_t num_msgs, uint16_t addr)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	I2C_Type *base = get_base(dev);
 	struct nxp_ii2c_data *data = dev->data;
 	i2c_master_transfer_t transfer;
@@ -287,6 +291,8 @@ static void nxp_ii2c_async_iter(const struct device *dev)
 static int nxp_ii2c_transfer_cb(const struct device *dev, struct i2c_msg *msgs, uint8_t num_msgs,
 				   uint16_t addr, i2c_callback_t cb, void *userdata)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct nxp_ii2c_data *data = dev->data;
 
 	int res = k_sem_take(&data->lock, K_NO_WAIT);
@@ -312,6 +318,8 @@ static int nxp_ii2c_transfer_cb(const struct device *dev, struct i2c_msg *msgs, 
 
 static void nxp_ii2c_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	I2C_Type *base = get_base(dev);
 	struct nxp_ii2c_data *data = dev->data;
 
@@ -320,11 +328,13 @@ static void nxp_ii2c_isr(const struct device *dev)
 
 static int nxp_ii2c_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	I2C_Type *base;
 	const struct nxp_ii2c_config *config = dev->config;
 	struct nxp_ii2c_data *data = dev->data;
 	uint32_t clock_freq, bitrate_cfg;
-	i2c_master_config_t master_config;
+	i2c_master_config_t controller_config;
 	int error;
 
 	DEVICE_MMIO_NAMED_MAP(dev, reg_base, K_MEM_CACHE_NONE | K_MEM_DIRECT_MAP);
@@ -349,10 +359,10 @@ static int nxp_ii2c_init(const struct device *dev)
 	k_sem_init(&data->lock, 1, 1);
 	k_sem_init(&data->device_sync_sem, 0, K_SEM_MAX_LIMIT);
 
-	I2C_MasterGetDefaultConfig(&master_config);
-	I2C_MasterInit(base, &master_config, clock_freq);
+	I2C_MasterGetDefaultConfig(&controller_config);
+	I2C_MasterInit(base, &controller_config, clock_freq);
 	I2C_MasterTransferCreateHandle(base, &data->handle,
-				       nxp_ii2c_master_transfer_callback, (void *)dev);
+				       nxp_ii2c_controller_transfer_callback, (void *)dev);
 
 	bitrate_cfg = i2c_map_dt_bitrate(config->bitrate);
 

@@ -34,18 +34,14 @@ LOG_MODULE_REGISTER(nxp_s32_eth_vsi);
 static void nxp_s32_eth_iface_init(struct net_if *iface)
 {
 	const struct device *dev = net_if_get_device(iface);
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct nxp_s32_eth_data *ctx = dev->data;
 	const struct nxp_s32_eth_config *cfg = dev->config;
 	const struct nxp_s32_eth_msix *msix;
 
-	/*
-	 * For VLAN, this value is only used to get the correct L2 driver.
-	 * The iface pointer in context should contain the main interface
-	 * if the VLANs are enabled.
-	 */
-	if (ctx->iface == NULL) {
-		ctx->iface = iface;
-	}
+	ctx->iface = iface;
 
 	Netc_Eth_Ip_SetMacAddr(cfg->si_idx, (const uint8_t *)ctx->mac_addr);
 	net_if_set_link_addr(iface, ctx->mac_addr, sizeof(ctx->mac_addr), NET_LINK_ETHERNET);
@@ -70,7 +66,7 @@ static void nxp_s32_eth_iface_init(struct net_if *iface)
 	}
 }
 
-static const struct ethernet_api nxp_s32_eth_api = {
+static DEVICE_API(ethernet, nxp_s32_eth_api) = {
 	.iface_api.init = nxp_s32_eth_iface_init,
 	.get_capabilities = nxp_s32_eth_get_capabilities,
 	.set_config = nxp_s32_eth_set_config,

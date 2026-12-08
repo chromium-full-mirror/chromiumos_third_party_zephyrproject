@@ -9,11 +9,13 @@
  */
 
 #include <zephyr/irq.h>
+#include <zephyr/dt-bindings/interrupt-controller/mchp-xec-ecia.h>
 #define LOG_LEVEL CONFIG_WDT_LOG_LEVEL
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(wdt_mchp_xec);
 
 #include <zephyr/drivers/watchdog.h>
+#include <zephyr/pm/device.h>
 #include <soc.h>
 #include <errno.h>
 
@@ -24,15 +26,19 @@ struct wdt_xec_config {
 	struct wdt_regs *regs;
 	uint8_t girq;
 	uint8_t girq_pos;
+	uint8_t enc_pcr;
 };
 
 struct wdt_xec_data {
 	wdt_callback_t cb;
 	bool timeout_installed;
+	bool pause_in_sleep;
 };
 
 static int wdt_xec_setup(const struct device *dev, uint8_t options)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_xec_config const *cfg = dev->config;
 	struct wdt_xec_data *data = dev->data;
 	struct wdt_regs *regs = cfg->regs;
@@ -46,10 +52,7 @@ static int wdt_xec_setup(const struct device *dev, uint8_t options)
 		return -EINVAL;
 	}
 
-	if (options & WDT_OPT_PAUSE_IN_SLEEP) {
-		LOG_WRN("WDT_OPT_PAUSE_IN_SLEEP is not supported");
-		return -ENOTSUP;
-	}
+	data->pause_in_sleep = (options & WDT_OPT_PAUSE_IN_SLEEP) != 0;
 
 	if (options & WDT_OPT_PAUSE_HALTED_BY_DBG) {
 		regs->CTRL |= MCHP_WDT_CTRL_JTAG_STALL_EN;
@@ -66,6 +69,8 @@ static int wdt_xec_setup(const struct device *dev, uint8_t options)
 
 static int wdt_xec_disable(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_xec_config const *cfg = dev->config;
 	struct wdt_xec_data *data = dev->data;
 	struct wdt_regs *regs = cfg->regs;
@@ -76,6 +81,7 @@ static int wdt_xec_disable(const struct device *dev)
 
 	regs->CTRL &= ~MCHP_WDT_CTRL_EN;
 	data->timeout_installed = false;
+	data->pause_in_sleep = false;
 
 	LOG_DBG("WDT Disabled");
 
@@ -85,6 +91,8 @@ static int wdt_xec_disable(const struct device *dev)
 static int wdt_xec_install_timeout(const struct device *dev,
 				   const struct wdt_timeout_cfg *config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_xec_config const *cfg = dev->config;
 	struct wdt_xec_data *data = dev->data;
 	struct wdt_regs *regs = cfg->regs;
@@ -129,6 +137,8 @@ static int wdt_xec_install_timeout(const struct device *dev,
 
 static int wdt_xec_feed(const struct device *dev, int channel_id)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_xec_config const *cfg = dev->config;
 	struct wdt_regs *regs = cfg->regs;
 
@@ -148,6 +158,8 @@ static int wdt_xec_feed(const struct device *dev, int channel_id)
 
 static void wdt_xec_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_xec_config const *cfg = dev->config;
 	struct wdt_xec_data *data = dev->data;
 	struct wdt_regs *regs = cfg->regs;
@@ -158,13 +170,37 @@ static void wdt_xec_isr(const struct device *dev)
 		data->cb(dev, 0);
 	}
 
-#ifdef CONFIG_SOC_SERIES_MEC172X
-	mchp_soc_ecia_girq_src_clr(cfg->girq, cfg->girq_pos);
-#else
-	MCHP_GIRQ_SRC(MCHP_WDT_GIRQ) = BIT(cfg->girq_pos);
-#endif
+	soc_ecia_girq_status_clear(cfg->girq, cfg->girq_pos);
+
 	regs->IEN &= ~MCHP_WDT_IEN_EVENT_IRQ_EN;
 }
+
+#ifdef CONFIG_PM_DEVICE
+static int wdt_xec_pm_action(const struct device *dev, enum pm_device_action action)
+{
+	struct wdt_xec_config const *cfg = dev->config;
+	struct wdt_xec_data *data = dev->data;
+	struct wdt_regs *regs = cfg->regs;
+
+	switch (action) {
+	case PM_DEVICE_ACTION_SUSPEND:
+		if (data->pause_in_sleep && (regs->CTRL & MCHP_WDT_CTRL_EN)) {
+			regs->CTRL &= ~MCHP_WDT_CTRL_EN;
+		}
+		break;
+	case PM_DEVICE_ACTION_RESUME:
+		if (data->pause_in_sleep && data->timeout_installed) {
+			regs->KICK = 1;
+			regs->CTRL |= MCHP_WDT_CTRL_EN;
+		}
+		break;
+	default:
+		return -ENOTSUP;
+	}
+
+	return 0;
+}
+#endif /* CONFIG_PM_DEVICE */
 
 static DEVICE_API(wdt, wdt_xec_api) = {
 	.setup = wdt_xec_setup,
@@ -175,17 +211,17 @@ static DEVICE_API(wdt, wdt_xec_api) = {
 
 static int wdt_xec_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_xec_config const *cfg = dev->config;
+
+	soc_xec_pcr_sleep_en_clear(cfg->enc_pcr);
 
 	if (IS_ENABLED(CONFIG_WDT_DISABLE_AT_BOOT)) {
 		wdt_xec_disable(dev);
 	}
 
-#ifdef CONFIG_SOC_SERIES_MEC172X
-	mchp_soc_ecia_girq_src_en(cfg->girq, cfg->girq_pos);
-#else
-	MCHP_GIRQ_ENSET(MCHP_WDT_GIRQ) = BIT(cfg->girq_pos);
-#endif
+	soc_ecia_girq_ctrl(cfg->girq, cfg->girq_pos, 1);
 
 	IRQ_CONNECT(DT_INST_IRQN(0),
 		    DT_INST_IRQ(0, priority),
@@ -195,15 +231,23 @@ static int wdt_xec_init(const struct device *dev)
 	return 0;
 }
 
+#define DEV_CFG_GIRQ(inst, idx)     MCHP_XEC_ECIA_GIRQ(DT_INST_PROP_BY_IDX(inst, girqs, idx))
+#define DEV_CFG_GIRQ_POS(inst, idx) MCHP_XEC_ECIA_GIRQ_POS(DT_INST_PROP_BY_IDX(inst, girqs, idx))
+
 static const struct wdt_xec_config wdt_xec_config_0 = {
 	.regs = (struct wdt_regs *)(DT_INST_REG_ADDR(0)),
-	.girq = DT_INST_PROP_BY_IDX(0, girqs, 0),
-	.girq_pos = DT_INST_PROP_BY_IDX(0, girqs, 1),
+	.girq = DEV_CFG_GIRQ(0, 0),
+	.girq_pos = DEV_CFG_GIRQ_POS(0, 0),
+	.enc_pcr = DT_INST_PROP(0, pcr_scr),
 };
 
 static struct wdt_xec_data wdt_xec_dev_data;
 
-DEVICE_DT_INST_DEFINE(0, wdt_xec_init, NULL,
+#ifdef CONFIG_PM_DEVICE
+PM_DEVICE_DT_INST_DEFINE(0, wdt_xec_pm_action);
+#endif
+
+DEVICE_DT_INST_DEFINE(0, wdt_xec_init, PM_DEVICE_DT_INST_GET(0),
 		    &wdt_xec_dev_data, &wdt_xec_config_0,
 		    PRE_KERNEL_1, CONFIG_KERNEL_INIT_PRIORITY_DEVICE,
 		    &wdt_xec_api);

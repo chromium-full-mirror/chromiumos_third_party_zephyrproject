@@ -107,7 +107,7 @@ size_t i2c_ctrl_dma_proceed_read(const struct device *dev)
 
 	/* Last byte for NACK in received transaction */
 	if (i2c_ctrl_dma_is_last_pkg(dev, dma_lens) && (data->msg->flags & I2C_MSG_STOP) != 0) {
-		/* Issue NACK in the end of DMA transation */
+		/* Issue NACK in the end of DMA transaction */
 		i2c_ctrl_dma_nack(dev);
 	}
 
@@ -241,7 +241,8 @@ void i2c_ctrl_handle_write_dma_int_event(const struct device *dev)
 			data->oper_state = NPCX_I2C_WRITE_SUSPEND;
 		}
 
-		return i2c_ctrl_notify(dev, 0);
+		i2c_ctrl_notify(dev, 0);
+		return;
 	}
 }
 
@@ -291,6 +292,7 @@ void i2c_ctrl_handle_read_dma_int_event(const struct device *dev)
 			data->oper_state = NPCX_I2C_READ_SUSPEND;
 		}
 
-		return i2c_ctrl_notify(dev, 0);
+		i2c_ctrl_notify(dev, 0);
+		return;
 	}
 }

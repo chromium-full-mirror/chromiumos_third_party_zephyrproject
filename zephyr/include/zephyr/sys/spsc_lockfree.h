@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef ZEPHYR_SYS_SPSC_LOCKFREE_H_
-#define ZEPHYR_SYS_SPSC_LOCKFREE_H_
+#ifndef ZEPHYR_INCLUDE_SYS_SPSC_LOCKFREE_H_
+#define ZEPHYR_INCLUDE_SYS_SPSC_LOCKFREE_H_
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -271,7 +271,7 @@ struct spsc {
  * @param spsc SPSC to get item count for
  */
 #define spsc_acquirable(spsc)                                                                      \
-	({ (((spsc)->_spsc.in + (spsc)->_spsc.acquire) - (spsc)->_spsc.out) - spsc_size(spsc); })
+	({ spsc_size(spsc) - (((spsc)->_spsc.in + (spsc)->_spsc.acquire) - (spsc)->_spsc.out); })
 
 /**
  * @brief Count of consumables in spsc
@@ -321,7 +321,7 @@ struct spsc {
  */
 #define spsc_prev(spsc, item)                                                                      \
 	({                                                                                         \
-		unsigned long idx = ((item) - &(spsc)->buffer[0]) / sizeof((spsc)->buffer[0]);     \
+		unsigned long idx = ((item) - &(spsc)->buffer[0]);                                 \
 		bool has_prev = idx != z_spsc_mask(spsc, z_spsc_out(spsc));                        \
 		has_prev ? &((spsc)->buffer[z_spsc_mask(spsc, idx - 1)]) : NULL;                   \
 	})
@@ -330,4 +330,4 @@ struct spsc {
  * @}
  */
 
-#endif /* ZEPHYR_SYS_SPSC_LOCKFREE_H_ */
+#endif /* ZEPHYR_INCLUDE_SYS_SPSC_LOCKFREE_H_ */

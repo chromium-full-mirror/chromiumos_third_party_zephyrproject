@@ -1,34 +1,34 @@
 /*
- * Copyright 2024-2025 NXP
+ * Copyright 2024-2026 NXP
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 
 /dts-v1/;
 
-#include <nxp/nxp_rt118x_cm7.dtsi>
+#include <nxp/imxrt/imxrt118x/nxp_rt1189_cm7.dtsi>
 #include "mimxrt1180_evk.dtsi"
+#include <freq.h>
 
 / {
-	model = "NXP MIMXRT1180-EVK board";
 	compatible = "nxp,mimxrt1189";
+	model = "NXP MIMXRT1180-EVK board";
 
 	chosen {
 		zephyr,sram = &dtcm;
-		zephyr,dtcm = &dtcm;
-		zephyr,itcm = &itcm;
-		zephyr,flash-controller = &w25q128jw;
+		zephyr,flash-controller = &ext_flash_ctrl;
 		zephyr,flash = &itcm;
 		zephyr,console = &lpuart12;
 		zephyr,shell-uart = &lpuart12;
 		zephyr,canbus = &flexcan3;
 		nxp,m7-partition = &slot1_partition;
+		zephyr,edac = &mecc1;
 	};
 
 	hyperram0: memory@4000000 {
+		reg = <0x4000000 DT_SIZE_M(8)>;
 		/* Winbond W957A8MFYA5K */
 		device_type = "memory";
-		reg = <0x4000000 DT_SIZE_M(8)>;
 		/*
 		 * Currently, HyperRAM on this board must be accessed under XIP mode,
 		 * so that the ROM bootloader can initialize it by reading the XMCD configuration.
@@ -53,9 +53,12 @@
 	};
 };
 
+&cpu1 {
+	clock-frequency = <DT_FREQ_M(792)>;
+};
+
 &lpuart12 {
 	status = "okay";
-	current-speed = <115200>;
 };
 
 &lpadc1 {
@@ -99,27 +102,27 @@
 };
 
 zephyr_udc0: &usb1 {
-	status = "okay";
 	phy-handle = <&usbphy1>;
+	status = "okay";
 };
 
 &usbphy1 {
-	status = "okay";
 	tx-d-cal = <7>;
 	tx-cal-45-dp-ohms = <6>;
 	tx-cal-45-dm-ohms = <6>;
+	status = "okay";
 };
 
 zephyr_udc1: &usb2 {
-	status = "okay";
 	phy-handle = <&usbphy2>;
+	status = "okay";
 };
 
 &usbphy2 {
-	status = "okay";
 	tx-d-cal = <7>;
 	tx-cal-45-dp-ohms = <6>;
 	tx-cal-45-dm-ohms = <6>;
+	status = "okay";
 };
 
 &kpp {
@@ -127,5 +130,18 @@ zephyr_udc1: &usb2 {
 };
 
 &sai1 {
+	status = "okay";
+};
+
+&sema1 {
+	domain-id = <9>;
+	status = "okay";
+};
+
+&mecc1 {
+	status = "okay";
+};
+
+&mecc2 {
 	status = "okay";
 };

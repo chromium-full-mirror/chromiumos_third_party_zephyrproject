@@ -36,9 +36,9 @@
 #include "lll_sync.h"
 #include "lll_sync_iso.h"
 #include "lll_scan.h"
-#include "lll/lll_adv_types.h"
+#include "lll_adv_types.h"
 #include "lll_adv.h"
-#include "lll/lll_adv_pdu.h"
+#include "lll_adv_pdu.h"
 
 #include "ull_tx_queue.h"
 
@@ -68,7 +68,12 @@
 
 #define LLCTRL_PDU_SIZE (offsetof(struct pdu_data, llctrl) + sizeof(struct pdu_data_llctrl))
 #define PROC_CTX_BUF_SIZE WB_UP(sizeof(struct proc_ctx))
-#define TX_CTRL_BUF_SIZE WB_UP(offsetof(struct node_tx, pdu) + LLCTRL_PDU_SIZE)
+
+#define NODE_TX_USER_OVERHEAD COND_CODE_1(CONFIG_BT_CTLR_TX_PDU_META, \
+					  (BT_CTLR_USER_TX_BUFFER_OVERHEAD), (0U))
+
+#define TX_CTRL_BUF_SIZE WB_UP(offsetof(struct node_tx, pdu) + LLCTRL_PDU_SIZE + \
+			       NODE_TX_USER_OVERHEAD)
 #define NTF_BUF_SIZE WB_UP(offsetof(struct node_rx_pdu, pdu) + LLCTRL_PDU_SIZE)
 #define OFFSET_BASE_MAX_VALUE 0x1FFF
 
@@ -1105,9 +1110,9 @@ uint8_t ull_cp_periodic_sync(struct ll_conn *conn, struct ll_sync_set *sync,
 		sid = adv->sid;
 
 		/* Pull AdvA from pdu */
-		adv_pdu = lll_adv_sync_data_curr_get(&adv_sync->lll);
+		/* Zephyr Controller by design always places BDADDR in the auxiliary channel PDU */
+		adv_pdu = lll_adv_aux_data_peek(adv->lll.aux);
 		addr_type = adv_pdu->tx_addr;
-		/* Note: AdvA is mandatory for AUX_SYNC_IND and at the start of the ext. header */
 		adva = adv_pdu->adv_ext_ind.ext_hdr.data;
 	}
 
@@ -1552,20 +1557,19 @@ void ull_lp_past_offset_calc_reply(struct ll_conn *conn, uint32_t offset_us,
 
 			/* Update offset_us */
 			offset_us = offset_us - (conn_event_offset * conn_interval_us);
-
-			ctx->data.periodic_sync.conn_event_count = ull_conn_event_counter(conn) +
-								   conn_event_offset;
 		}
 
 		llcp_pdu_fill_sync_info_offset(&ctx->data.periodic_sync.sync_info, offset_us);
+
 #if defined(CONFIG_BT_PERIPHERAL)
 		/* Save the result for later use */
 		ctx->data.periodic_sync.offset_us = offset_us;
 #endif /* CONFIG_BT_PERIPHERAL */
 
-		ctx->data.periodic_sync.sync_conn_event_count = ull_conn_event_counter(conn);
-		ctx->data.periodic_sync.conn_event_count = ull_conn_event_counter(conn) +
-							   conn_event_offset;
+		ctx->data.periodic_sync.sync_conn_event_count =
+			ull_conn_event_counter_at_prepare(conn) - 1U;
+		ctx->data.periodic_sync.conn_event_count =
+			ull_conn_event_counter_at_prepare(conn) + conn_event_offset - 1U;
 
 		ctx->data.periodic_sync.sync_info.evt_cntr = pa_event_counter;
 

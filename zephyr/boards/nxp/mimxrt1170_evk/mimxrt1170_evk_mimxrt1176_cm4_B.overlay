@@ -13,53 +13,66 @@
 	aliases {
 		/delete-property/ magn0;
 		/delete-property/ accel0;
-		i2s-codec-tx = &sai1;
+		i2s-tx0 = &sai1;
 	};
 };
 
 &flexspi {
-	/* RT1170 EVKB uses a different QSPI flash chip */
-	/delete-node/ is25wp128@0;
-	status = "okay";
 	reg = <0x400cc000 0x4000>, <0x30000000 DT_SIZE_M(64)>;
+	/* RT1170 EVKB uses a different QSPI flash chip */
+	status = "okay";
 
-	w25q512nw: w25q512nw@0 {
-		compatible = "nxp,imx-flexspi-nor";
+	ext_flash_ctrl: flash-controller@0 {
+		ranges = <0x0 0x30000000 DT_SIZE_M(64)>;
 		size = <DT_SIZE_M(64*8)>;
-		reg = <0>;
 		spi-max-frequency = <DT_FREQ_M(133)>;
-		status = "okay";
 		jedec-id = [ef 60 20];
-		erase-block-size = <DT_SIZE_K(4)>;
-		write-block-size = <1>;
+		status = "okay";
 
-		partitions {
-			compatible = "fixed-partitions";
+		/delete-node/ flash@0;
+
+		w25q512nw: flash@0 {
+			compatible = "soc-nv-flash";
+			reg = <0x0 DT_SIZE_M(64)>;
+			ranges;
+			erase-block-size = <DT_SIZE_K(4)>;
+			write-block-size = <1>;
+
 			#address-cells = <1>;
 			#size-cells = <1>;
 
-			/*
-			 * Partition sizes must be aligned
-			 * to the flash memory sector size of 4KB.
-			 */
-			boot_partition: partition@0 {
-				label = "mcuboot";
-				reg = <0x00000000 DT_SIZE_K(128)>;
-			};
+			partitions {
+				ranges;
+				#address-cells = <1>;
+				#size-cells = <1>;
 
-			slot0_partition: partition@20000 {
-				label = "image-0";
-				reg = <0x00020000 DT_SIZE_M(7)>;
-			};
+				/*
+				 * Partition sizes must be aligned
+				 * to the flash memory sector size of 4KB.
+				 */
+				boot_partition: partition@0 {
+					compatible = "zephyr,mapped-partition";
+					reg = <0x00000000 DT_SIZE_K(128)>;
+					label = "mcuboot";
+				};
 
-			slot1_partition: partition@720000 {
-				label = "image-1";
-				reg = <0x00720000 DT_SIZE_M(7)>;
-			};
+				slot0_partition: partition@20000 {
+					compatible = "zephyr,mapped-partition";
+					reg = <0x00020000 DT_SIZE_M(7)>;
+					label = "image-0";
+				};
 
-			storage_partition: partition@E20000 {
-				label = "storage";
-				reg = <0x00E20000 (DT_SIZE_M(50) - DT_SIZE_K(128))>;
+				slot1_partition: partition@720000 {
+					compatible = "zephyr,mapped-partition";
+					reg = <0x00720000 DT_SIZE_M(7)>;
+					label = "image-1";
+				};
+
+				storage_partition: partition@e20000 {
+					compatible = "zephyr,mapped-partition";
+					reg = <0x00e20000 (DT_SIZE_M(50) - DT_SIZE_K(128))>;
+					label = "storage";
+				};
 			};
 		};
 	};
@@ -86,5 +99,21 @@
 
 /* Disable ethernet, as PHY is not supported */
 &enet {
+	status = "disabled";
+};
+
+&enet_mac {
+	status = "disabled";
+};
+
+&enet_mdio {
+	status = "disabled";
+};
+
+&phy {
+	status = "disabled";
+};
+
+&enet_ptp_clock {
 	status = "disabled";
 };

@@ -8,45 +8,55 @@
  */
 
 #include <soc.h>
+#include <stm32_bitops.h>
 #include <stm32_ll_bus.h>
 #include <stm32_ll_pwr.h>
 #include <stm32_ll_rcc.h>
 #include <stm32_ll_utils.h>
 #include <zephyr/arch/cpu.h>
 #include <zephyr/drivers/clock_control.h>
+#include <zephyr/sys/__assert.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/drivers/clock_control/stm32_clock_control.h>
 #include <stm32_backup_domain.h>
 #include <stm32_hsem.h>
 
+/* Power supply / regulator configuration node */
+#define PWRC_NODE DT_INST(0, st_stm32h7_pwr)
+
+/* Dummy value to use automatic voltage scale selection */
+#define VOLTAGE_SCALE_AUTO_HIGHEST 0xFFFFFFFFu
+
+#define SELECTED_VOLTAGE_SCALE DT_PROP_OR(PWRC_NODE, voltage_scale, VOLTAGE_SCALE_AUTO_HIGHEST)
+
 /* Macros to fill up prescaler values */
 #if defined(CONFIG_SOC_SERIES_STM32H7RSX)
-#define z_hsi_divider(v) LL_RCC_HSI_DIV_ ## v
+#define hsi_divider(v) CONCAT(LL_RCC_HSI_DIV_, v)
 #else
-#define z_hsi_divider(v) LL_RCC_HSI_DIV ## v
+#define hsi_divider(v) CONCAT(LL_RCC_HSI_DIV, v)
 #endif
-#define hsi_divider(v) z_hsi_divider(v)
 
-#define z_sysclk_prescaler(v) LL_RCC_SYSCLK_DIV_ ## v
-#define sysclk_prescaler(v) z_sysclk_prescaler(v)
+#define sysclk_prescaler(v) CONCAT(LL_RCC_SYSCLK_DIV_, v)
+#define ahb_prescaler(v) CONCAT(LL_RCC_AHB_DIV_, v)
+#define apb1_prescaler(v) CONCAT(LL_RCC_APB1_DIV_, v)
+#define apb2_prescaler(v) CONCAT(LL_RCC_APB2_DIV_, v)
+#define apb3_prescaler(v) CONCAT(LL_RCC_APB3_DIV_, v)
+#define apb4_prescaler(v) CONCAT(LL_RCC_APB4_DIV_, v)
+#define apb5_prescaler(v) CONCAT(LL_RCC_APB5_DIV_, v)
 
-#define z_ahb_prescaler(v) LL_RCC_AHB_DIV_ ## v
-#define ahb_prescaler(v) z_ahb_prescaler(v)
+/* VCOH frequency range */
+#define VCOH_MIN_FREQ DT_PROP_BY_IDX(STM32_CLOCK_CONTROL_NODE, st_vcoh_frequency_range, 0)
+#define VCOH_MAX_FREQ DT_PROP_BY_IDX(STM32_CLOCK_CONTROL_NODE, st_vcoh_frequency_range, 1)
 
-#define z_apb1_prescaler(v) LL_RCC_APB1_DIV_ ## v
-#define apb1_prescaler(v) z_apb1_prescaler(v)
+/* PLLx fractional ratio is 2^13 */
+#define PLL_FRACN_DIVISOR 8192
 
-#define z_apb2_prescaler(v) LL_RCC_APB2_DIV_ ## v
-#define apb2_prescaler(v) z_apb2_prescaler(v)
+/* Given source clock and dividers, compute the output frequency of PLLx_P */
+#define PLLX_VCO_FREQ(pllsrc_freq, divm, divn, fracn) \
+	((((pllsrc_freq) / (divm)) * (((divn) * PLL_FRACN_DIVISOR) + (fracn))) / PLL_FRACN_DIVISOR)
 
-#define z_apb3_prescaler(v) LL_RCC_APB3_DIV_ ## v
-#define apb3_prescaler(v) z_apb3_prescaler(v)
-
-#define z_apb4_prescaler(v) LL_RCC_APB4_DIV_ ## v
-#define apb4_prescaler(v) z_apb4_prescaler(v)
-
-#define z_apb5_prescaler(v) LL_RCC_APB5_DIV_ ## v
-#define apb5_prescaler(v) z_apb5_prescaler(v)
+#define PLLX_OUT_FREQ(pllsrc_freq, divm, divn, fracn, out_div) \
+	(PLLX_VCO_FREQ((pllsrc_freq), (divm), (divn), (fracn)) / (out_div))
 
 /* Macro to check for clock feasibility */
 /* It is Cortex M7's responsibility to setup clock tree */
@@ -78,16 +88,10 @@
 #define PLLSRC_FREQ  0
 #endif
 
-/* Given source clock and dividers, computed the output frequency of PLLP */
-#define PLLP_FREQ(pllsrc_freq, divm, divn, divp)	(((pllsrc_freq)*\
-							(divn))/((divm)*(divp)))
-
 /* PLL P output frequency value */
-#define PLLP_VALUE	PLLP_FREQ(\
-				PLLSRC_FREQ,\
-				STM32_PLL_M_DIVISOR,\
-				STM32_PLL_N_MULTIPLIER,\
-				STM32_PLL_P_DIVISOR)
+#define PLLP_VALUE \
+	PLLX_OUT_FREQ(PLLSRC_FREQ, STM32_PLL_M_DIVISOR, STM32_PLL_N_MULTIPLIER, \
+		      STM32_PLL_FRACN_VALUE, STM32_PLL_P_DIVISOR)
 
 /* SYSCLKSRC before the D1CPRE prescaler */
 #if defined(STM32_SYSCLK_SRC_PLL)
@@ -129,6 +133,8 @@
 #define SYSCLK_FREQ_MAX		480000000UL
 #define AHB_FREQ_MAX		240000000UL
 #define APBx_FREQ_MAX		120000000UL
+#define VOS_CPU_FREQ_LIMITS_MHZ 480U, 400U, 300U, 200U
+#define VOS_AHB_FREQ_LIMITS_MHZ 240U, 200U, 150U, 100U
 #elif defined(CONFIG_SOC_STM32H723XX) ||\
 	  defined(CONFIG_SOC_STM32H725XX) ||\
 	  defined(CONFIG_SOC_STM32H730XX) || defined(CONFIG_SOC_STM32H730XXQ) ||\
@@ -137,22 +143,32 @@
 #define SYSCLK_FREQ_MAX		550000000UL
 #define AHB_FREQ_MAX		275000000UL
 #define APBx_FREQ_MAX		137500000UL
+#define VOS_CPU_FREQ_LIMITS_MHZ 550U, 400U, 300U, 170U
+#define VOS_AHB_FREQ_LIMITS_MHZ 275U, 200U, 150U, 85U /* DS13313 Table 12 */
 #elif defined(CONFIG_SOC_STM32H7A3XX) || defined(CONFIG_SOC_STM32H7A3XXQ) ||\
 	  defined(CONFIG_SOC_STM32H7B0XX) || defined(CONFIG_SOC_STM32H7B0XXQ) ||\
 	  defined(CONFIG_SOC_STM32H7B3XX) || defined(CONFIG_SOC_STM32H7B3XXQ)
 #define SYSCLK_FREQ_MAX		280000000UL
 #define AHB_FREQ_MAX		280000000UL
 #define APBx_FREQ_MAX		140000000UL
+#define VOS_CPU_FREQ_LIMITS_MHZ 280U, 225U, 160U, 88U
+#define VOS_AHB_FREQ_LIMITS_MHZ 280U, 225U, 160U, 88U
 #elif defined(CONFIG_SOC_SERIES_STM32H7RSX)
 /* All h7RS SoC with maximum 600MHz SYSCLK (refer to Datasheet DS14359 rev 4) */
 #define SYSCLK_FREQ_MAX		600000000UL
 #define AHB_FREQ_MAX		300000000UL
 #define APBx_FREQ_MAX		150000000UL
+/* VOS selection is unsupported on H7RSx */
 #else
 /* Default: All h7 SoC with maximum 280MHz SYSCLK */
 #define SYSCLK_FREQ_MAX		280000000UL
 #define AHB_FREQ_MAX		140000000UL
 #define APBx_FREQ_MAX		70000000UL
+/* There are no other H7 SoCs than A3xx, B0xx and B3xx that have maximum CPU
+ * frequency of 280 MHz (source:
+ * https://www.st.com/en/microcontrollers-microprocessors/stm32h7-series/products.html).
+ * No valid device should ever choose this block. Leave VOS limits undefined.
+ */
 #endif
 
 #if SYSCLK_FREQ > SYSCLK_FREQ_MAX
@@ -190,12 +206,69 @@
 #endif
 #endif /* CONFIG_CPU_CORTEX_M7 */
 
-#if defined(CONFIG_CPU_CORTEX_M7)
-/* Offset to access bus clock registers from M7 (or only) core */
-#define STM32H7_BUS_CLK_REG	DT_REG_ADDR(DT_NODELABEL(rcc))
-#elif defined(CONFIG_CPU_CORTEX_M4)
-/* Offset to access bus clock registers from M4 core */
-#define STM32H7_BUS_CLK_REG	DT_REG_ADDR(DT_NODELABEL(rcc)) + 0x60
+/* Sleep mode clock enable (LPENR) register matching a bus clock enable register */
+static mem_addr_t stm32h7_bus_lpen_reg(uint32_t bus)
+{
+#if defined(CONFIG_SOC_SERIES_STM32H7RSX)
+	/* AHB3 and APB5 LPENR registers do not follow the common offset */
+	if (bus == STM32_CLOCK_BUS_AHB3) {
+		return DT_REG_ADDR(DT_NODELABEL(rcc)) + offsetof(RCC_TypeDef, AHB3LPENR);
+	}
+	if (bus == STM32_CLOCK_BUS_APB5) {
+		return DT_REG_ADDR(DT_NODELABEL(rcc)) + offsetof(RCC_TypeDef, APB5LPENR);
+	}
+#endif
+
+	return DT_REG_ADDR(DT_NODELABEL(rcc)) + bus +
+	       (offsetof(RCC_TypeDef, AHB1LPENR) - offsetof(RCC_TypeDef, AHB1ENR));
+}
+
+#if IS_ENABLED(STM32_PLL_P_ENABLED)
+BUILD_ASSERT(((STM32_PLL_P_DIVISOR == 1) || (STM32_PLL_P_DIVISOR % 2) == 0),
+	     "STM32H7/H7RS PLL1 DIVP divisor factor must be 1 or even");
+#endif /* STM32_PLL_P_ENABLED */
+
+#if defined(SYSCFG_PWRCR_ODEN)
+#define DEFAULT_VOS_SCALE                                                                          \
+	(DT_ENUM_HAS_VALUE(PWRC_NODE, power_supply, ldo) ||                                        \
+			 DT_ENUM_HAS_VALUE(PWRC_NODE, power_supply, smps_ldo) ||                   \
+			 DT_ENUM_HAS_VALUE(PWRC_NODE, power_supply, smps_ext_ldo)                  \
+		 ? 0                                                                               \
+		 : 1)
+#else
+#define DEFAULT_VOS_SCALE 0
+#endif
+
+#if defined(VOS_CPU_FREQ_LIMITS_MHZ) && !defined(CONFIG_CPU_CORTEX_M4)
+/* Asserts fSYSCLK <= `freq_mhz` if `vos` is selected on PWR node */
+#define ASSERT_VALID_VOS_CPU_FREQ(vos, freq_mhz)                                                   \
+	BUILD_ASSERT(DT_PROP_OR(PWRC_NODE, voltage_scale, DEFAULT_VOS_SCALE) != (vos) ||           \
+			     CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC <= MHZ(freq_mhz),                  \
+		     "Maximal system clock frequency in voltage scale " #vos " is " #freq_mhz      \
+		     " MHz.");
+
+FOR_EACH_IDX(ASSERT_VALID_VOS_CPU_FREQ, (;), VOS_CPU_FREQ_LIMITS_MHZ)
+	;
+#endif
+
+#if defined(VOS_AHB_FREQ_LIMITS_MHZ) && !defined(CONFIG_CPU_CORTEX_M4)
+#define ASSERT_VALID_VOS_AHB_FREQ(vos, freq_mhz)                                                   \
+	BUILD_ASSERT(DT_PROP_OR(PWRC_NODE, voltage_scale, DEFAULT_VOS_SCALE) != (vos) ||           \
+			     (CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC / STM32_HPRE) <= MHZ(freq_mhz),   \
+		     "Maximal AHB bus frequency in voltage scale " #vos " is " #freq_mhz " MHz.");
+
+FOR_EACH_IDX(ASSERT_VALID_VOS_AHB_FREQ, (;), VOS_AHB_FREQ_LIMITS_MHZ)
+	;
+#endif
+
+#if defined(SYSCFG_PWRCR_ODEN)
+#if !DT_ENUM_HAS_VALUE(PWRC_NODE, power_supply, ldo) &&                                            \
+	!DT_ENUM_HAS_VALUE(PWRC_NODE, power_supply, smps_ldo) &&                                   \
+	!DT_ENUM_HAS_VALUE(PWRC_NODE, power_supply, smps_ext_ldo)
+BUILD_ASSERT(DT_PROP_OR(PWRC_NODE, voltage_scale, 1) != 0,
+	     "VOS0 is only valid when Vcore is generated by the LDO. "
+	     "Other supply modes are limited to VOS1.");
+#endif
 #endif
 
 static uint32_t get_bus_clock(uint32_t clock, uint32_t prescaler)
@@ -205,13 +278,16 @@ static uint32_t get_bus_clock(uint32_t clock, uint32_t prescaler)
 
 __unused
 static uint32_t get_pllout_frequency(uint32_t pllsrc_freq,
-				     int pllm_div,
-				     int plln_mul,
-				     int pllout_div)
+				     unsigned int pllm_div,
+				     unsigned int plln_mul,
+				     unsigned int plln_frac,
+				     unsigned int pllout_div)
 {
-	__ASSERT_NO_MSG(pllm_div && pllout_div);
+	uint64_t plln_mul_u64 = plln_mul;
 
-	return (pllsrc_freq / pllm_div) * plln_mul / pllout_div;
+	__ASSERT_NO_MSG(pllm_div != 0 && pllout_div != 0);
+
+	return PLLX_OUT_FREQ(pllsrc_freq, pllm_div, plln_mul_u64, plln_frac, pllout_div);
 }
 
 __unused
@@ -226,102 +302,206 @@ static uint32_t get_pllsrc_frequency(void)
 }
 
 __unused
-static uint32_t get_hclk_frequency(void)
+static uint32_t get_startup_hclk_frequency(void)
 {
 	uint32_t sysclk = 0;
 
-	/* Get the current system clock source */
 	switch (LL_RCC_GetSysClkSource()) {
-	case LL_RCC_SYS_CLKSOURCE_STATUS_HSI:
-		sysclk = STM32_HSI_FREQ/STM32_HSI_DIVISOR;
-		break;
 	case LL_RCC_SYS_CLKSOURCE_STATUS_CSI:
 		sysclk = STM32_CSI_FREQ;
+		break;
+	case LL_RCC_SYS_CLKSOURCE_STATUS_HSI:
+		/* Use HAL define instead of STM32_HSI_FREQ, which can be 0 when node is disabled */
+		sysclk = HSI_VALUE;
 		break;
 	case LL_RCC_SYS_CLKSOURCE_STATUS_HSE:
 		sysclk = STM32_HSE_FREQ;
 		break;
-#if defined(STM32_PLL_ENABLED)
 	case LL_RCC_SYS_CLKSOURCE_STATUS_PLL1:
-		sysclk = get_pllout_frequency(get_pllsrc_frequency(),
-					      STM32_PLL_M_DIVISOR,
-					      STM32_PLL_N_MULTIPLIER,
-					      STM32_PLL_P_DIVISOR);
+#ifdef CONFIG_BOOTLOADER_MCUBOOT
+		/* When using a bootloader, we can't rely on the #define values as the bootloader
+		 * may have configured the clock tree differently. Instead, we must read the actual
+		 * clock configuration from the RCC registers to determine the current HCLK
+		 * frequency.
+		 */
+		return HAL_RCC_GetHCLKFreq();
+#else
+		sysclk = get_pllsrc_frequency();
 		break;
-#endif /* STM32_PLL_ENABLED */
+#endif
+	default:
+		__ASSERT(0, "Unexpected startup freq");
+		return 0;
 	}
 
-	return get_bus_clock(sysclk, STM32_HPRE);
+	return sysclk / STM32_HPRE;
+}
+
+static uint32_t get_sysclk_frequency(void)
+{
+#if defined(STM32_SYSCLK_SRC_PLL)
+	return get_pllout_frequency(get_pllsrc_frequency(),
+				    STM32_PLL_M_DIVISOR,
+				    STM32_PLL_N_MULTIPLIER,
+				    STM32_PLL_FRACN_VALUE,
+				    STM32_PLL_P_DIVISOR);
+#elif defined(STM32_SYSCLK_SRC_CSI)
+	return STM32_CSI_FREQ;
+#elif defined(STM32_SYSCLK_SRC_HSE)
+	return STM32_HSE_FREQ;
+#elif defined(STM32_SYSCLK_SRC_HSI)
+	return STM32_HSI_FREQ;
+#else
+	__ASSERT(0, "No SYSCLK Source configured");
+	return 0;
+#endif
 }
 
 #if !defined(CONFIG_CPU_CORTEX_M4)
 
-static int32_t prepare_regulator_voltage_scale(void)
+#if !defined(CONFIG_SOC_SERIES_STM32H7RSX)
+static uint32_t vos_reg_val_get(uint32_t scale)
 {
-	/* Make sure to put the CPU in highest Voltage scale during clock configuration */
-	/* Highest voltage is SCALE0 */
-	LL_PWR_SetRegulVoltageScaling(LL_PWR_REGU_VOLTAGE_SCALE0);
-#if defined(CONFIG_SOC_SERIES_STM32H7RSX)
-	while (LL_PWR_IsActiveFlag_VOSRDY() == 0) {
-#else
-	while (LL_PWR_IsActiveFlag_VOS() == 0) {
+	switch (scale) {
+	case 1:
+		return PWR_REGULATOR_VOLTAGE_SCALE1;
+	case 2:
+		return PWR_REGULATOR_VOLTAGE_SCALE2;
+	case 3:
+		return PWR_REGULATOR_VOLTAGE_SCALE3;
+	default:
+		return PWR_REGULATOR_VOLTAGE_SCALE0;
+	}
+}
 #endif
+
+static int32_t activate_vos0(void)
+{
+#if defined(CONFIG_SOC_SERIES_STM32H7RSX)
+	/* VOS0 is always safe to use on STM32H7RS */
+	LL_PWR_SetRegulVoltageScaling(LL_PWR_REGU_VOLTAGE_SCALE0);
+	while (LL_PWR_IsActiveFlag_VOSRDY() == 0) {
+	}
+#elif defined(SYSCFG_PWRCR_ODEN)
+	/*
+	 * On STM32H74x/H75x lines, VOS0 is the overdrive scale entered by
+	 * setting SYSCFG_PWRCR.ODEN, and is only valid when Vcore is generated
+	 * by the LDO (H7 Data Sheets; stm32h7xx_hal_pwr.h). Other supply modes
+	 * (e.g. SMPS-direct, LDO off) are limited to VOS1.
+	 */
+	if (DT_ENUM_HAS_VALUE(PWRC_NODE, power_supply, ldo) ||
+	    DT_ENUM_HAS_VALUE(PWRC_NODE, power_supply, smps_ldo) ||
+	    DT_ENUM_HAS_VALUE(PWRC_NODE, power_supply, smps_ext_ldo)) {
+		__HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE0);
+	} else {
+		__HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
 	}
 
-	return 0;
-}
-
-static int32_t optimize_regulator_voltage_scale(uint32_t sysclk_freq)
-{
-
-	/* After sysclock is configured, tweak the voltage scale down */
-	/* to reduce power consumption */
-
-	/* Needs some smart work to configure properly */
-	/* LL_PWR_REGULATOR_SCALE3 is lowest power consumption */
-	/* Must be done in accordance to the Maximum allowed frequency vs VOS*/
-	/* See RM0433 page 352 for more details */
-	LL_PWR_SetRegulVoltageScaling(LL_PWR_REGU_VOLTAGE_SCALE0);
-#if defined(CONFIG_SOC_SERIES_STM32H7RSX)
-	while (LL_PWR_IsActiveFlag_VOSRDY() == 0) {
-#else
 	while (LL_PWR_IsActiveFlag_VOS() == 0) {
+	}
+#else
+	/* On other STM32H7 lines VOS0 does not use ODEN and is always safe */
+	__HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE0);
+	while (LL_PWR_IsActiveFlag_VOS() == 0) {
+	}
 #endif
-	};
+
+#if defined(FLASH_OPTSR2_CPUFREQ_BOOST)
+	/* Above 520MHz, VOS0 voltage scale also requires OptionByte CPUFREQ_BOOST to be set */
+	if ((CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC > MHZ(520)) &&
+		(stm32_reg_read_bits(&FLASH->OPTSR2_PRG, FLASH_OPTSR2_CPUFREQ_BOOST)) !=
+			FLASH_OPTSR2_CPUFREQ_BOOST) {
+		__ASSERT(0, "CPU freq above 520MHz requires CPUFREQ_BOOST Option Byte");
+		return -ENOTSUP;
+	}
+#endif
 
 	return 0;
 }
 
-__unused
-static int get_vco_input_range(uint32_t m_div, uint32_t *range)
+static int32_t set_regulator_vos(uint32_t scale)
 {
-	uint32_t vco_freq;
+	if ((scale == VOLTAGE_SCALE_AUTO_HIGHEST) || (scale == 0)) {
+		return activate_vos0();
+	}
 
-	vco_freq = PLLSRC_FREQ / m_div;
+#if !defined(CONFIG_SOC_SERIES_STM32H7RSX)
+	__HAL_PWR_VOLTAGESCALING_CONFIG(vos_reg_val_get(scale));
+	while (LL_PWR_IsActiveFlag_VOS() == 0) {
+	}
+#endif
+	return 0;
+}
 
-	if (MHZ(1) <= vco_freq && vco_freq <= MHZ(2)) {
-		*range = LL_RCC_PLLINPUTRANGE_1_2;
-	} else if (MHZ(2) < vco_freq && vco_freq <= MHZ(4)) {
-		*range = LL_RCC_PLLINPUTRANGE_2_4;
-	} else if (MHZ(4) < vco_freq && vco_freq <= MHZ(8)) {
-		*range = LL_RCC_PLLINPUTRANGE_4_8;
-	} else if (MHZ(8) < vco_freq && vco_freq <= MHZ(16)) {
-		*range = LL_RCC_PLLINPUTRANGE_8_16;
+static bool is_current_vos_higher_than(uint32_t scale)
+{
+#if defined(SYSCFG_PWRCR_ODEN)
+	bool oden = (SYSCFG->PWRCR & SYSCFG_PWRCR_ODEN) != 0U;
+#endif
+
+	switch (LL_PWR_GetRegulVoltageScaling()) {
+	case LL_PWR_REGU_VOLTAGE_SCALE1:
+#if defined(SYSCFG_PWRCR_ODEN)
+		/* LL_PWR_REGU_VOLTAGE_SCALE0 and LL_PWR_REGU_VOLTAGE_SCALE1
+		 * have identical values. Use ODEN to tell them apart
+		 */
+		return (scale > 1 && !oden) || (scale > 0 && oden);
+#else
+		return scale > 1;
+#endif
+
+#if !defined(CONFIG_SOC_SERIES_STM32H7RSX)
+	case LL_PWR_REGU_VOLTAGE_SCALE2:
+		return scale > 2;
+	case LL_PWR_REGU_VOLTAGE_SCALE3:
+		return false; /* This is the lowest VOS */
+#endif
+	default:
+		return scale > 0;
+	}
+}
+
+__maybe_unused
+static int get_vco_parameters(uint32_t ref_ck, uint32_t target_vco_ck,
+			      uint32_t *inrange, uint32_t *vcosel)
+{
+	/*
+	 * Some constraints are consistent across all lines of STM32H7 SoCs:
+	 * - In VCOL mode: 1 MHz <= ref_ck <= 2 MHz, 150 MHz <= vco_ck <= 420 MHz
+	 * - In VCOH mode: 2 MHz <= ref_ck <= 16 MHz
+	 *
+	 * Constraints on vco_ck when operating in VCOH mode vary depending on the
+	 * product line and are taken from DT. Refer to figure "PLL block diagram"
+	 * or section "PLL description" of RM0399, RM0433, RM0455, RM0468 and RM0477
+	 * for more details.
+	 */
+	const bool vcol_input_ok = IN_RANGE(ref_ck, MHZ(1), MHZ(2));
+	const bool vcol_output_ok = IN_RANGE(target_vco_ck, MHZ(150), MHZ(420));
+
+	const bool vcoh_input_ok = IN_RANGE(ref_ck, MHZ(2), MHZ(16));
+	const bool vcoh_output_ok = IN_RANGE(target_vco_ck, VCOH_MIN_FREQ, VCOH_MAX_FREQ);
+
+	if (vcol_input_ok && vcol_output_ok) {
+		/* Prefer VCOL if possible (lower power consumption) */
+		*vcosel = LL_RCC_PLLVCORANGE_MEDIUM;
+		*inrange = LL_RCC_PLLINPUTRANGE_1_2;
+	} else if (vcoh_input_ok && vcoh_output_ok) {
+		/* Otherwise, use VCOH if the configuration is achievable */
+		*vcosel = LL_RCC_PLLVCORANGE_WIDE;
+
+		if (IN_RANGE(ref_ck, MHZ(2), MHZ(4))) {
+			*inrange = LL_RCC_PLLINPUTRANGE_2_4;
+		} else if (IN_RANGE(ref_ck, MHZ(4), MHZ(8))) {
+			*inrange = LL_RCC_PLLINPUTRANGE_4_8;
+		} else { /* 8 MHz < ref_ck <= 16 MHz */
+			*inrange = LL_RCC_PLLINPUTRANGE_8_16;
+		}
 	} else {
+		/* Illegal clock configuration for this hardware */
 		return -ERANGE;
 	}
 
 	return 0;
-}
-
-__unused
-static uint32_t get_vco_output_range(uint32_t vco_input_range)
-{
-	if (vco_input_range == LL_RCC_PLLINPUTRANGE_1_2) {
-		return LL_RCC_PLLVCORANGE_MEDIUM;
-	}
-
-	return LL_RCC_PLLVCORANGE_WIDE;
 }
 
 #endif /* ! CONFIG_CPU_CORTEX_M4 */
@@ -348,12 +528,18 @@ int enabled_clock(uint32_t src_clk)
 	    ((src_clk == STM32_SRC_PLL3_Q) && IS_ENABLED(STM32_PLL3_Q_ENABLED)) ||
 	    (src_clk == STM32_SRC_TIMPCLK1) ||
 	    (src_clk == STM32_SRC_TIMPCLK2) ||
-#if defined(CONFIG_SOC_SERIES_STM32H7RSX)
+	    (src_clk == STM32_SRC_PCLK1) ||
+	    (src_clk == STM32_SRC_PCLK2) ||
+	    (src_clk == STM32_SRC_PCLK4) ||
+	    (src_clk == STM32_SRC_HCLK3) ||
+#if !defined(CONFIG_SOC_SERIES_STM32H7RSX)
+	    (src_clk == STM32_SRC_PCLK3) ||
+#else
 	    (src_clk == STM32_SRC_HCLK1) ||
 	    (src_clk == STM32_SRC_HCLK2) ||
-	    (src_clk == STM32_SRC_HCLK3) ||
 	    (src_clk == STM32_SRC_HCLK4) ||
 	    (src_clk == STM32_SRC_HCLK5) ||
+	    (src_clk == STM32_SRC_PCLK5) ||
 	    ((src_clk == STM32_SRC_PLL2_S) && IS_ENABLED(STM32_PLL2_S_ENABLED)) ||
 	    ((src_clk == STM32_SRC_PLL2_T) && IS_ENABLED(STM32_PLL2_T_ENABLED)) ||
 	    ((src_clk == STM32_SRC_PLL3_S) && IS_ENABLED(STM32_PLL3_S_ENABLED)) ||
@@ -365,26 +551,29 @@ int enabled_clock(uint32_t src_clk)
 	return -ENOTSUP;
 }
 
+static int stm32_clock_control_configure(const struct device *dev,
+					 clock_control_subsys_t sub_system, void *data);
+
 static int stm32_clock_control_on(const struct device *dev, clock_control_subsys_t sub_system)
 {
 	struct stm32_pclken *pclken = (struct stm32_pclken *)(sub_system);
 	volatile int temp;
 
-	ARG_UNUSED(dev);
-
 	if (!IN_RANGE(pclken->bus, STM32_PERIPH_BUS_MIN, STM32_PERIPH_BUS_MAX)) {
-		/* Attempt to toggle a wrong periph clock bit */
-		return -ENOTSUP;
+		/* Source selection entry: apply it instead of toggling a gate */
+		return stm32_clock_control_configure(dev, sub_system, NULL);
 	}
 
 	z_stm32_hsem_lock(CFG_HW_RCC_SEMID, HSEM_LOCK_DEFAULT_RETRY);
 
-	sys_set_bits(STM32H7_BUS_CLK_REG + pclken->bus, pclken->enr);
+	sys_set_bits(DT_REG_ADDR(DT_NODELABEL(rcc)) + pclken->bus, pclken->enr);
+	/* Keep the clock running in CSleep, whatever the LPENR value found at boot */
+	sys_set_bits(stm32h7_bus_lpen_reg(pclken->bus), pclken->enr);
 	/* Delay after enabling the clock, to allow it to become active.
 	 * See RM0433 8.5.10 "Clock enabling delays"
 	 */
-	temp = sys_read32(STM32H7_BUS_CLK_REG + pclken->bus);
-	UNUSED(temp);
+	temp = sys_read32(DT_REG_ADDR(DT_NODELABEL(rcc)) + pclken->bus);
+	(void)temp;
 
 	z_stm32_hsem_unlock(CFG_HW_RCC_SEMID);
 
@@ -404,7 +593,8 @@ static int stm32_clock_control_off(const struct device *dev, clock_control_subsy
 
 	z_stm32_hsem_lock(CFG_HW_RCC_SEMID, HSEM_LOCK_DEFAULT_RETRY);
 
-	sys_clear_bits(STM32H7_BUS_CLK_REG + pclken->bus, pclken->enr);
+	sys_clear_bits(DT_REG_ADDR(DT_NODELABEL(rcc)) + pclken->bus, pclken->enr);
+	sys_clear_bits(stm32h7_bus_lpen_reg(pclken->bus), pclken->enr);
 
 	z_stm32_hsem_unlock(CFG_HW_RCC_SEMID);
 
@@ -416,6 +606,9 @@ static int stm32_clock_control_configure(const struct device *dev,
 					 void *data)
 {
 	struct stm32_pclken *pclken = (struct stm32_pclken *)(sub_system);
+	uint32_t enr = pclken->enr;
+	uint32_t reg = STM32_DT_CLKSEL_REG_GET(enr);
+	uint32_t shift = STM32_DT_CLKSEL_SHIFT_GET(enr);
 	int err;
 
 	ARG_UNUSED(dev);
@@ -434,12 +627,9 @@ static int stm32_clock_control_configure(const struct device *dev,
 
 	z_stm32_hsem_lock(CFG_HW_RCC_SEMID, HSEM_LOCK_DEFAULT_RETRY);
 
-	sys_clear_bits(DT_REG_ADDR(DT_NODELABEL(rcc)) + STM32_DT_CLKSEL_REG_GET(pclken->enr),
-		       STM32_DT_CLKSEL_MASK_GET(pclken->enr) <<
-			STM32_DT_CLKSEL_SHIFT_GET(pclken->enr));
-	sys_set_bits(DT_REG_ADDR(DT_NODELABEL(rcc)) + STM32_DT_CLKSEL_REG_GET(pclken->enr),
-		     STM32_DT_CLKSEL_VAL_GET(pclken->enr) <<
-			STM32_DT_CLKSEL_SHIFT_GET(pclken->enr));
+	stm32_reg_modify_bits((uint32_t *)(DT_REG_ADDR(DT_NODELABEL(rcc)) + reg),
+			      STM32_DT_CLKSEL_MASK_GET(enr) << shift,
+			      STM32_DT_CLKSEL_VAL_GET(enr) << shift);
 
 	z_stm32_hsem_unlock(CFG_HW_RCC_SEMID);
 
@@ -481,11 +671,11 @@ static int stm32_clock_control_get_subsys_rate(const struct device *clock,
 	case STM32_CLOCK_BUS_AHB2:
 	case STM32_CLOCK_BUS_AHB3:
 	case STM32_CLOCK_BUS_AHB4:
-#if defined(CONFIG_SOC_SERIES_STM32H7RSX)
 	/* HCLKn is a possible source clock for some peripherals */
+	case STM32_SRC_HCLK3:
+#if defined(CONFIG_SOC_SERIES_STM32H7RSX)
 	case STM32_SRC_HCLK1:
 	case STM32_SRC_HCLK2:
-	case STM32_SRC_HCLK3:
 	case STM32_SRC_HCLK4:
 	case STM32_SRC_HCLK5:
 #endif /* CONFIG_SOC_SERIES_STM32H7RSX */
@@ -493,21 +683,33 @@ static int stm32_clock_control_get_subsys_rate(const struct device *clock,
 		break;
 	case STM32_CLOCK_BUS_APB1:
 	case STM32_CLOCK_BUS_APB1_2:
+	/* PCLK1 is a possible source clock for some peripherals */
+	case STM32_SRC_PCLK1:
 		*rate = apb1_clock;
 		break;
 	case STM32_CLOCK_BUS_APB2:
+	/* PCLK2 is a possible source clock for some peripherals */
+	case STM32_SRC_PCLK2:
 		*rate = apb2_clock;
 		break;
 #if !defined(CONFIG_SOC_SERIES_STM32H7RSX)
 	case STM32_CLOCK_BUS_APB3:
+	/* PCLK3 is a possible source clock for some peripherals */
+	case STM32_SRC_PCLK3:
 		*rate = apb3_clock;
 		break;
 #endif /* !CONFIG_SOC_SERIES_STM32H7RSX */
 	case STM32_CLOCK_BUS_APB4:
+	/* PCLK4 is a possible source clock for some peripherals */
+	case STM32_SRC_PCLK4:
 		*rate = apb4_clock;
 		break;
 #if defined(CONFIG_SOC_SERIES_STM32H7RSX)
 	case STM32_CLOCK_BUS_APB5:
+#if defined(CONFIG_SOC_SERIES_STM32H7RSX)
+	/* PCLK5 is a possible source clock for some peripherals */
+	case STM32_SRC_PCLK5:
+#endif
 		*rate = apb5_clock;
 		break;
 	case STM32_CLOCK_BUS_AHB5:
@@ -515,7 +717,7 @@ static int stm32_clock_control_get_subsys_rate(const struct device *clock,
 		break;
 #endif /* CONFIG_SOC_SERIES_STM32H7RSX */
 	case STM32_SRC_SYSCLK:
-		*rate = get_hclk_frequency();
+		*rate = get_sysclk_frequency();
 		break;
 #if defined(STM32_CKPER_ENABLED)
 	case STM32_SRC_CKPER:
@@ -552,18 +754,21 @@ static int stm32_clock_control_get_subsys_rate(const struct device *clock,
 		*rate = get_pllout_frequency(get_pllsrc_frequency(),
 					      STM32_PLL_M_DIVISOR,
 					      STM32_PLL_N_MULTIPLIER,
+					      STM32_PLL_FRACN_VALUE,
 					      STM32_PLL_P_DIVISOR);
 		break;
 	case STM32_SRC_PLL1_Q:
 		*rate = get_pllout_frequency(get_pllsrc_frequency(),
 					      STM32_PLL_M_DIVISOR,
 					      STM32_PLL_N_MULTIPLIER,
+					      STM32_PLL_FRACN_VALUE,
 					      STM32_PLL_Q_DIVISOR);
 		break;
 	case STM32_SRC_PLL1_R:
 		*rate = get_pllout_frequency(get_pllsrc_frequency(),
 					      STM32_PLL_M_DIVISOR,
 					      STM32_PLL_N_MULTIPLIER,
+					      STM32_PLL_FRACN_VALUE,
 					      STM32_PLL_R_DIVISOR);
 		break;
 #if defined(CONFIG_SOC_SERIES_STM32H7RSX)
@@ -571,6 +776,7 @@ static int stm32_clock_control_get_subsys_rate(const struct device *clock,
 		*rate = get_pllout_frequency(get_pllsrc_frequency(),
 					      STM32_PLL_M_DIVISOR,
 					      STM32_PLL_N_MULTIPLIER,
+					      STM32_PLL_FRACN_VALUE,
 					      STM32_PLL_S_DIVISOR);
 		break;
 	/* PLL 1 has no T-divider */
@@ -581,18 +787,21 @@ static int stm32_clock_control_get_subsys_rate(const struct device *clock,
 		*rate = get_pllout_frequency(get_pllsrc_frequency(),
 					      STM32_PLL2_M_DIVISOR,
 					      STM32_PLL2_N_MULTIPLIER,
+					      STM32_PLL2_FRACN_VALUE,
 					      STM32_PLL2_P_DIVISOR);
 		break;
 	case STM32_SRC_PLL2_Q:
 		*rate = get_pllout_frequency(get_pllsrc_frequency(),
 					      STM32_PLL2_M_DIVISOR,
 					      STM32_PLL2_N_MULTIPLIER,
+					      STM32_PLL2_FRACN_VALUE,
 					      STM32_PLL2_Q_DIVISOR);
 		break;
 	case STM32_SRC_PLL2_R:
 		*rate = get_pllout_frequency(get_pllsrc_frequency(),
 					      STM32_PLL2_M_DIVISOR,
 					      STM32_PLL2_N_MULTIPLIER,
+					      STM32_PLL2_FRACN_VALUE,
 					      STM32_PLL2_R_DIVISOR);
 		break;
 #if defined(CONFIG_SOC_SERIES_STM32H7RSX)
@@ -600,12 +809,14 @@ static int stm32_clock_control_get_subsys_rate(const struct device *clock,
 		*rate = get_pllout_frequency(get_pllsrc_frequency(),
 					      STM32_PLL2_M_DIVISOR,
 					      STM32_PLL2_N_MULTIPLIER,
+					      STM32_PLL2_FRACN_VALUE,
 					      STM32_PLL2_S_DIVISOR);
 		break;
 	case STM32_SRC_PLL2_T:
 		*rate = get_pllout_frequency(get_pllsrc_frequency(),
 					      STM32_PLL2_M_DIVISOR,
 					      STM32_PLL2_N_MULTIPLIER,
+					      STM32_PLL2_FRACN_VALUE,
 					      STM32_PLL2_T_DIVISOR);
 		break;
 #endif /* CONFIG_SOC_SERIES_STM32H7RSX */
@@ -615,18 +826,21 @@ static int stm32_clock_control_get_subsys_rate(const struct device *clock,
 		*rate = get_pllout_frequency(get_pllsrc_frequency(),
 					      STM32_PLL3_M_DIVISOR,
 					      STM32_PLL3_N_MULTIPLIER,
+					      STM32_PLL3_FRACN_VALUE,
 					      STM32_PLL3_P_DIVISOR);
 		break;
 	case STM32_SRC_PLL3_Q:
 		*rate = get_pllout_frequency(get_pllsrc_frequency(),
 					      STM32_PLL3_M_DIVISOR,
 					      STM32_PLL3_N_MULTIPLIER,
+					      STM32_PLL3_FRACN_VALUE,
 					      STM32_PLL3_Q_DIVISOR);
 		break;
 	case STM32_SRC_PLL3_R:
 		*rate = get_pllout_frequency(get_pllsrc_frequency(),
 					      STM32_PLL3_M_DIVISOR,
 					      STM32_PLL3_N_MULTIPLIER,
+					      STM32_PLL3_FRACN_VALUE,
 					      STM32_PLL3_R_DIVISOR);
 		break;
 #if defined(CONFIG_SOC_SERIES_STM32H7RSX)
@@ -634,6 +848,7 @@ static int stm32_clock_control_get_subsys_rate(const struct device *clock,
 		*rate = get_pllout_frequency(get_pllsrc_frequency(),
 					      STM32_PLL3_M_DIVISOR,
 					      STM32_PLL3_N_MULTIPLIER,
+					      STM32_PLL3_FRACN_VALUE,
 					      STM32_PLL3_S_DIVISOR);
 		break;
 	/* PLL 3  has no T-divider */
@@ -663,9 +878,9 @@ static int stm32_clock_control_get_subsys_rate(const struct device *clock,
 		}
 #else /* CONFIG_SOC_SERIES_STM32H7RSX */
 		if (IS_ENABLED(STM32_TIMER_PRESCALER)) {
-			*rate = STM32_D2PPRE2 <= 4 ? ahb_clock : apb1_clock * 4;
+			*rate = STM32_D2PPRE2 <= 4 ? ahb_clock : apb2_clock * 4;
 		} else {
-			*rate = STM32_D2PPRE2 <= 2 ? ahb_clock : apb1_clock * 2;
+			*rate = STM32_D2PPRE2 <= 2 ? ahb_clock : apb2_clock * 2;
 		}
 #endif /* CONFIG_SOC_SERIES_STM32H7RSX */
 		break;
@@ -680,10 +895,36 @@ static int stm32_clock_control_get_subsys_rate(const struct device *clock,
 	return 0;
 }
 
+static enum clock_control_status stm32_clock_control_get_status(const struct device *dev,
+								clock_control_subsys_t sub_system)
+{
+	struct stm32_pclken *pclken = (struct stm32_pclken *)sub_system;
+
+	ARG_UNUSED(dev);
+
+	if (IN_RANGE(pclken->bus, STM32_PERIPH_BUS_MIN, STM32_PERIPH_BUS_MAX) == true) {
+		/* Gated clocks */
+		if ((sys_read32(DT_REG_ADDR(DT_NODELABEL(rcc)) + pclken->bus) & pclken->enr)
+			== pclken->enr) {
+			return CLOCK_CONTROL_STATUS_ON;
+		} else {
+			return CLOCK_CONTROL_STATUS_OFF;
+		}
+	} else {
+		/* Domain clock sources */
+		if (enabled_clock(pclken->bus) == 0) {
+			return CLOCK_CONTROL_STATUS_ON;
+		} else {
+			return CLOCK_CONTROL_STATUS_OFF;
+		}
+	}
+}
+
 static DEVICE_API(clock_control, stm32_clock_control_api) = {
 	.on = stm32_clock_control_on,
 	.off = stm32_clock_control_off,
 	.get_rate = stm32_clock_control_get_subsys_rate,
+	.get_status = stm32_clock_control_get_status,
 	.configure = stm32_clock_control_configure,
 };
 
@@ -702,8 +943,9 @@ static void set_up_fixed_clock_sources(void)
 		LL_RCC_HSE_Enable();
 		while (LL_RCC_HSE_IsReady() != 1) {
 		}
-		/* Check if we need to enable HSE clock security system or not */
-#if STM32_HSE_CSS
+
+#ifdef STM32_HSE_CSS
+		/* Enable HSE clock security system */
 		z_arm_nmi_set_handler(HAL_RCC_NMI_IRQHandler);
 		LL_RCC_HSE_EnableCSS();
 #endif /* STM32_HSE_CSS */
@@ -791,7 +1033,8 @@ static void stm32_clock_switch_to_hsi(void)
 __unused
 static int set_up_plls(void)
 {
-#if defined(STM32_PLL_ENABLED) || defined(STM32_PLL2_ENABLED) || defined(STM32_PLL3_ENABLED)
+#if !defined(CONFIG_CPU_CORTEX_M4) &&                                                              \
+	(defined(STM32_PLL_ENABLED) || defined(STM32_PLL2_ENABLED) || defined(STM32_PLL3_ENABLED))
 	int r;
 	uint32_t vco_input_range;
 	uint32_t vco_output_range;
@@ -809,7 +1052,7 @@ static int set_up_plls(void)
 		LL_RCC_SetAHBPrescaler(LL_RCC_SYSCLK_DIV_1);
 	}
 
-#if defined(CONFIG_STM32_MEMMAP) && defined(CONFIG_BOOTLOADER_MCUBOOT)
+#if defined(CONFIG_FLASH_STM32_NOR_MEMMAP) && defined(CONFIG_BOOTLOADER_MCUBOOT)
 	/*
 	 * Don't disable PLL during application initialization
 	 * that runs in memmap mode when (Q/O)SPI uses PLL
@@ -862,12 +1105,16 @@ static int set_up_plls(void)
 	}
 
 #if defined(STM32_PLL_ENABLED)
-	r = get_vco_input_range(STM32_PLL_M_DIVISOR, &vco_input_range);
+	const uint32_t vco1_ck = PLLX_VCO_FREQ(
+		PLLSRC_FREQ, UINT64_C(STM32_PLL_M_DIVISOR),
+		STM32_PLL_N_MULTIPLIER, STM32_PLL_FRACN_VALUE);
+
+	r = get_vco_parameters(
+		PLLSRC_FREQ / STM32_PLL_M_DIVISOR, vco1_ck,
+		&vco_input_range, &vco_output_range);
 	if (r < 0) {
 		return r;
 	}
-
-	vco_output_range = get_vco_output_range(vco_input_range);
 
 	LL_RCC_PLL1_SetM(STM32_PLL_M_DIVISOR);
 
@@ -910,12 +1157,16 @@ static int set_up_plls(void)
 #endif /* STM32_PLL_ENABLED */
 
 #if defined(STM32_PLL2_ENABLED)
-	r = get_vco_input_range(STM32_PLL2_M_DIVISOR, &vco_input_range);
+	const uint32_t vco2_ck = PLLX_VCO_FREQ(
+		PLLSRC_FREQ, UINT64_C(STM32_PLL2_M_DIVISOR),
+		STM32_PLL2_N_MULTIPLIER, STM32_PLL2_FRACN_VALUE);
+
+	r = get_vco_parameters(
+		PLLSRC_FREQ / STM32_PLL2_M_DIVISOR, vco2_ck,
+		&vco_input_range, &vco_output_range);
 	if (r < 0) {
 		return r;
 	}
-
-	vco_output_range = get_vco_output_range(vco_input_range);
 
 	LL_RCC_PLL2_SetM(STM32_PLL2_M_DIVISOR);
 
@@ -964,12 +1215,16 @@ static int set_up_plls(void)
 #endif /* STM32_PLL2_ENABLED */
 
 #if defined(STM32_PLL3_ENABLED)
-	r = get_vco_input_range(STM32_PLL3_M_DIVISOR, &vco_input_range);
+	const uint32_t vco3_ck = PLLX_VCO_FREQ(
+		PLLSRC_FREQ, UINT64_C(STM32_PLL3_M_DIVISOR),
+		STM32_PLL3_N_MULTIPLIER, STM32_PLL3_FRACN_VALUE);
+
+	r = get_vco_parameters(
+		PLLSRC_FREQ / STM32_PLL3_M_DIVISOR, vco3_ck,
+		&vco_input_range, &vco_output_range);
 	if (r < 0) {
 		return r;
 	}
-
-	vco_output_range = get_vco_output_range(vco_input_range);
 
 	LL_RCC_PLL3_SetM(STM32_PLL3_M_DIVISOR);
 
@@ -1016,7 +1271,8 @@ static int set_up_plls(void)
 	/* Init PLL source to None */
 	LL_RCC_PLL_SetSource(LL_RCC_PLLSOURCE_NONE);
 
-#endif /* STM32_PLL_ENABLED || STM32_PLL2_ENABLED || STM32_PLL3_ENABLED */
+#endif /* !CONFIG_CPU_CORTEX_M4 && (STM32_PLL_ENABLED || STM32_PLL2_ENABLED || STM32_PLL3_ENABLED)
+	*/
 
 	return 0;
 }
@@ -1035,7 +1291,7 @@ int stm32_clock_control_init(const struct device *dev)
 	defined(CONFIG_SOC_STM32H7B3XX) || defined(CONFIG_SOC_STM32H7B3XXQ)
 	LL_AHB2_GRP1_EnableClock(LL_AHB2_GRP1_PERIPH_HSEM);
 #elif !defined(CONFIG_SOC_SERIES_STM32H7RSX)
-	/* The stm32h7RS serie has no HSEM peripheral */
+	/* The stm32h7RS series has no HSEM peripheral */
 	LL_AHB4_GRP1_EnableClock(LL_AHB4_GRP1_PERIPH_HSEM);
 #endif
 	z_stm32_hsem_lock(CFG_HW_RCC_SEMID, HSEM_LOCK_DEFAULT_RETRY);
@@ -1048,23 +1304,45 @@ int stm32_clock_control_init(const struct device *dev)
 	LL_AHB2_GRP1_EnableClock(LL_AHB2_GRP1_PERIPH_AHBSRAM2);
 #endif
 #endif
+
+#if defined(SYSCFG_PWRCR_ODEN)
+	/* Enable the SYSCFG clock so any ODEN writes take effect. */
+	LL_APB4_GRP1_EnableClock(LL_APB4_GRP1_PERIPH_SYSCFG);
+#endif
+
 	/* Set up individual enabled clocks */
 	set_up_fixed_clock_sources();
 
-	/* Configure Voltage scale to comply with the desired system frequency */
-	prepare_regulator_voltage_scale();
+	/* Set voltage scale before setting up PLLs to comply with RM0433 rev. 8
+	 * section 6.6.4 (p. 286) where on Stop exit, the voltage scale is set
+	 * first and the PLLs are enabled once VOSRDY is set.
+	 */
+	if ((SELECTED_VOLTAGE_SCALE == VOLTAGE_SCALE_AUTO_HIGHEST) ||
+	    !is_current_vos_higher_than(SELECTED_VOLTAGE_SCALE)) {
+		/* If taking over from bootloader, the current scale might be
+		 * higher than selected and PLL might already be set up, so it
+		 * would be unsafe to lower it. Only set the scale if it is not
+		 * lower than the current one.
+		 */
+		r = set_regulator_vos(SELECTED_VOLTAGE_SCALE);
+		if (r < 0) {
+			__ASSERT(0, "Voltage regulator setup failed");
+			return r;
+		}
+	}
+
+	/* Current hclk value */
+	old_hclk_freq = get_startup_hclk_frequency();
 
 	/* Set up PLLs */
 	r = set_up_plls();
 	if (r < 0) {
+		__ASSERT(0, "PLL setup failed");
 		return r;
 	}
 
-	/* Current hclk value */
-	old_hclk_freq = get_hclk_frequency();
 	/* AHB is HCLK clock to configure */
-	new_hclk_freq = get_bus_clock(CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC,
-				      STM32_HPRE);
+	new_hclk_freq = get_bus_clock(CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC, STM32_HPRE);
 
 	/* Set flash latency */
 
@@ -1073,13 +1351,6 @@ int stm32_clock_control_init(const struct device *dev)
 	if (new_hclk_freq > old_hclk_freq) {
 		LL_SetFlashLatency(new_hclk_freq);
 	}
-#if defined(CONFIG_SOC_SERIES_STM32H7RSX)
-	/*
-	 * The default Flash latency is 3 WS which is not enough,
-	 * set higher and correct later if needed
-	 */
-	LL_FLASH_SetLatency(LL_FLASH_LATENCY_6);
-#endif /* CONFIG_SOC_SERIES_STM32H7RSX */
 
 	/* Preset the prescalers prior to choosing SYSCLK */
 	/* Prevents APB clock to go over limits */
@@ -1121,17 +1392,25 @@ int stm32_clock_control_init(const struct device *dev)
 					LL_RCC_SYS_CLKSOURCE_STATUS_CSI) {
 		}
 	} else {
+		__ASSERT(0, "Invalid SYSCLK source selected");
 		return -ENOTSUP;
 	}
 
-	/* Set FLASH latency */
-	/* AHB/AXI/HCLK clock is SYSCLK / HPRE */
-	/* If freq not increased, set flash latency after all clock setting */
-	if (new_hclk_freq <= old_hclk_freq) {
-		LL_SetFlashLatency(new_hclk_freq);
-	}
-
-	optimize_regulator_voltage_scale(CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC);
+	/*
+	 * LL_SetFlashLatency reads the current voltage scale to calculate the
+	 * required number of wait states, so it must be called with the new
+	 * clock frequency _after_ setting the voltage scale.
+	 *
+	 * However, the voltage scale cannot be lowered safely with the current
+	 * flash latency. According to RM0433, Rev.8, Table 17, lowering VOS
+	 * with fixed clock frequency might increase the required number of
+	 * flash wait states. To ensure correct operation of the hardware, set
+	 * maximum flash latency first, then set the selected voltage scale and
+	 * the number of flash wait states required for the new clock frequency.
+	 */
+	LL_FLASH_SetLatency(LL_FLASH_LATENCY_7);
+	set_regulator_vos(SELECTED_VOLTAGE_SCALE);
+	LL_SetFlashLatency(new_hclk_freq);
 
 	z_stm32_hsem_unlock(CFG_HW_RCC_SEMID);
 #endif /* CONFIG_CPU_CORTEX_M7 */
@@ -1158,7 +1437,7 @@ void HAL_RCC_CSSCallback(void)
 {
 	stm32_hse_css_callback();
 }
-#endif
+#endif /* STM32_HSE_CSS */
 
 /**
  * @brief RCC device, note that priority is intentionally set to 1 so

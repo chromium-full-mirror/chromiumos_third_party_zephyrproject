@@ -66,7 +66,7 @@ static void read_conn_rssi(uint16_t handle, int8_t *rssi)
 	cp = net_buf_add(buf, sizeof(*cp));
 	cp->handle = sys_cpu_to_le16(handle);
 
-	err = bt_hci_cmd_send_sync(BT_HCI_OP_READ_RSSI, buf, &rsp);
+	err = bt_hci_cmd_send_sync(BT_HCI_OP_READ_RSSI, net_buf_take_plain(&buf), &rsp);
 	if (err) {
 		printk("Read RSSI err: %d\n", err);
 		return;
@@ -98,7 +98,7 @@ static void set_tx_power(uint8_t handle_type, uint16_t handle, int8_t tx_pwr_lvl
 	cp->tx_power_level = tx_pwr_lvl;
 
 	err = bt_hci_cmd_send_sync(BT_HCI_OP_VS_WRITE_TX_POWER_LEVEL,
-				   buf, &rsp);
+				   net_buf_take_plain(&buf), &rsp);
 	if (err) {
 		printk("Set Tx power err: %d\n", err);
 		return;
@@ -129,7 +129,7 @@ static void get_tx_power(uint8_t handle_type, uint16_t handle, int8_t *tx_pwr_lv
 	cp->handle_type = handle_type;
 
 	err = bt_hci_cmd_send_sync(BT_HCI_OP_VS_READ_TX_POWER_LEVEL,
-				   buf, &rsp);
+				   net_buf_take_plain(&buf), &rsp);
 	if (err) {
 		printk("Read Tx power err: %d\n", err);
 		return;
@@ -143,7 +143,6 @@ static void get_tx_power(uint8_t handle_type, uint16_t handle, int8_t *tx_pwr_lv
 
 static void connected(struct bt_conn *conn, uint8_t err)
 {
-	char addr[BT_ADDR_LE_STR_LEN];
 	int8_t txp;
 	int ret;
 
@@ -157,10 +156,8 @@ static void connected(struct bt_conn *conn, uint8_t err)
 			printk("No connection handle (err %d)\n", ret);
 		} else {
 			/* Send first at the default selected power */
-			bt_addr_le_to_str(bt_conn_get_dst(conn),
-							  addr, sizeof(addr));
 			printk("Connected via connection (%d) at %s\n",
-			       default_conn_handle, addr);
+			       default_conn_handle, bt_conn_dst_str(conn));
 			get_tx_power(BT_HCI_VS_LL_HANDLE_TYPE_CONN,
 				     default_conn_handle, &txp);
 			printk("Connection (%d) - Initial Tx Power = %d\n",
@@ -181,10 +178,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 {
 	printk("Disconnected, reason 0x%02x %s\n", reason, bt_hci_err_to_str(reason));
 
-	if (default_conn) {
-		bt_conn_unref(default_conn);
-		default_conn = NULL;
-	}
+	bt_conn_drop(&default_conn);
 }
 
 BT_CONN_CB_DEFINE(conn_callbacks) = {

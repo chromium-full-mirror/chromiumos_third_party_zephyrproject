@@ -10,12 +10,17 @@ flash: 1024
 supported:
   - arduino_gpio
   - arduino_i2c
-  - uart
-  - gpio
-  - counter
-  - i2c
-  - pwm
-  - netif:eth
-  - usb_device
+  - arduino_serial
+  - arduino_spi
   - can
+  - counter
+  - dma
+  - gpio
+  - i2c
+  - netif:eth
+  - ptp_clock
+  - pwm
+  - spi
+  - uart
+  - usb_device
 vendor: st

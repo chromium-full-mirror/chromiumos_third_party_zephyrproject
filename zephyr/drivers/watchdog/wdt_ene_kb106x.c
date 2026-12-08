@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 ENE Technology Inc.
+ * Copyright (c) 2025-2026 ENE Technology Inc.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -30,6 +30,8 @@ struct wdt_kb106x_data {
 /* WDT api functions */
 static int wdt_kb106x_setup(const struct device *dev, uint8_t options)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_kb106x_config const *cfg = dev->config;
 	struct wdt_kb106x_data *data = dev->data;
 
@@ -58,6 +60,8 @@ static int wdt_kb106x_setup(const struct device *dev, uint8_t options)
 
 static int wdt_kb106x_disable(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_kb106x_config const *cfg = dev->config;
 	struct wdt_kb106x_data *data = dev->data;
 
@@ -79,6 +83,8 @@ static int wdt_kb106x_disable(const struct device *dev)
 static int wdt_kb106x_install_timeout(const struct device *dev,
 				      const struct wdt_timeout_cfg *config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_kb106x_config const *cfg = dev->config;
 	struct wdt_kb106x_data *data = dev->data;
 
@@ -99,10 +105,10 @@ static int wdt_kb106x_install_timeout(const struct device *dev,
 	/* Watchdog behavior flags */
 	if ((config->flags & WDT_FLAG_RESET_MASK) == WDT_FLAG_RESET_SOC) {
 		/* Reset: SoC */
-		cfg->wdt->WDTCFG_T = WDT_RESET_WHOLE_CHIP_WO_GPIO;
+		cfg->wdt->WDTCFG_T = WDT_RESET_WHOLE_CHIP;
 	} else if ((config->flags & WDT_FLAG_RESET_MASK) == WDT_FLAG_RESET_CPU_CORE) {
 		/* Reset: CPU core */
-		cfg->wdt->WDTCFG_T = WDT_RESET_WHOLE_CHIP;
+		cfg->wdt->WDTCFG_T = WDT_RESET_WHOLE_CHIP_WO_GPIO;
 	} else {
 		/* Reset: none */
 		cfg->wdt->WDTCFG_T = WDT_RESET_ONLY_MCU;
@@ -126,6 +132,8 @@ static int wdt_kb106x_install_timeout(const struct device *dev,
 
 static int wdt_kb106x_feed(const struct device *dev, int channel_id)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_kb106x_config const *cfg = dev->config;
 
 	if (!(cfg->wdt->WDTCFG & WDT_FUNCTON_ENABLE)) {
@@ -144,6 +152,8 @@ static int wdt_kb106x_feed(const struct device *dev, int channel_id)
 
 static void wdt_kb106x_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_kb106x_data *data = dev->data;
 
 	if (data->cb) {
@@ -160,6 +170,8 @@ static DEVICE_API(wdt, wdt_kb106x_api) = {
 
 static int wdt_kb106x_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	if (IS_ENABLED(CONFIG_WDT_DISABLE_AT_BOOT)) {
 		wdt_kb106x_disable(dev);
 	}

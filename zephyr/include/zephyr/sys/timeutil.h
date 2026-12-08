@@ -28,7 +28,7 @@
 #include <stdint.h>
 #include <time.h>
 
-#include <zephyr/sys_clock.h>
+#include <zephyr/sys/clock.h>
 #include <zephyr/sys/__assert.h>
 #include <zephyr/sys/math_extras.h>
 #include <zephyr/sys/time_units.h>
@@ -80,6 +80,8 @@ extern "C" {
 
 /**
  * @defgroup timeutil_apis Time Utility APIs
+ * @since 2.0
+ * @version 1.0.0
  * @ingroup utilities
  * @defgroup timeutil_repr_apis Time Representation APIs
  * @ingroup timeutil_apis
@@ -329,7 +331,7 @@ int timeutil_sync_ref_from_local(const struct timeutil_sync_state *tsp,
  * @retval 1 if successful with a skew not equal to 1
  * @retval -EINVAL
  *   * the time synchronization state is not adequately initialized
- *   * @p refp is null
+ *   * @p localp is null
  */
 int timeutil_sync_local_from_ref(const struct timeutil_sync_state *tsp,
 				 uint64_t ref, int64_t *localp);
@@ -441,6 +443,13 @@ static inline bool timespec_add(struct timespec *a, const struct timespec *b)
 	__ASSERT_NO_MSG((a != NULL) && timespec_is_valid(a));
 	__ASSERT_NO_MSG((b != NULL) && timespec_is_valid(b));
 
+	if (a->tv_sec < 0 && b->tv_sec < 0 && a->tv_sec == SYS_TIME_T_MIN - b->tv_sec - 1 &&
+	    a->tv_nsec + b->tv_nsec >= (long)NSEC_PER_SEC) {
+		a->tv_sec = SYS_TIME_T_MIN;
+		a->tv_nsec += b->tv_nsec - (long)NSEC_PER_SEC;
+		return true;
+	}
+
 #if defined(CONFIG_SPEED_OPTIMIZATIONS) && HAS_BUILTIN(__builtin_add_overflow)
 
 	return !__builtin_add_overflow(a->tv_sec, b->tv_sec, &a->tv_sec) &&
@@ -482,6 +491,12 @@ static inline bool timespec_add(struct timespec *a, const struct timespec *b)
 static inline bool timespec_negate(struct timespec *ts)
 {
 	__ASSERT_NO_MSG((ts != NULL) && timespec_is_valid(ts));
+
+	if ((ts->tv_sec == SYS_TIME_T_MIN) && (ts->tv_nsec > 0)) {
+		ts->tv_sec = SYS_TIME_T_MAX;
+		ts->tv_nsec = (long)NSEC_PER_SEC - ts->tv_nsec;
+		return true;
+	}
 
 #if defined(CONFIG_SPEED_OPTIMIZATIONS) && HAS_BUILTIN(__builtin_sub_overflow)
 

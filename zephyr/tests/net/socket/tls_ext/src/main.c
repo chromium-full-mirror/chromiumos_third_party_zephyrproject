@@ -7,11 +7,9 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/net/net_core.h>
 #include <zephyr/net/net_ip.h>
+#include <zephyr/net/net_log.h>
 #include <zephyr/net/socket.h>
 #include <zephyr/net/tls_credentials.h>
-#include <zephyr/posix/sys/socket.h>
-#include <zephyr/posix/arpa/inet.h>
-#include <zephyr/posix/unistd.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/ztest.h>
 
@@ -158,7 +156,7 @@ static void server_thread_fn(void *arg0, void *arg1, void *arg2)
 	int r;
 	int client_fd;
 	net_socklen_t addrlen;
-	char addrstr[INET_ADDRSTRLEN];
+	char addrstr[NET_INET_ADDRSTRLEN];
 	struct net_sockaddr_in sa;
 	char *addrstrp;
 
@@ -171,7 +169,7 @@ static void server_thread_fn(void *arg0, void *arg1, void *arg2)
 
 	NET_DBG("Accepting client connection..");
 	k_sem_give(&server_sem);
-	r = accept(server_fd, (struct net_sockaddr *)&sa, &addrlen);
+	r = zsock_accept(server_fd, (struct net_sockaddr *)&sa, &addrlen);
 	if (expect_failure) {
 		zassert_equal(r, -1, "accept() should've failed");
 		return;
@@ -180,8 +178,8 @@ static void server_thread_fn(void *arg0, void *arg1, void *arg2)
 	client_fd = r;
 
 	memset(addrstr, '\0', sizeof(addrstr));
-	addrstrp = (char *)inet_ntop(AF_INET, &sa.sin_addr,
-				     addrstr, sizeof(addrstr));
+	addrstrp = (char *)zsock_inet_ntop(NET_PF_INET, &sa.sin_addr,
+					   addrstr, sizeof(addrstr));
 	zassert_not_equal(addrstrp, NULL, "inet_ntop() failed (%d)", errno);
 
 	NET_DBG("accepted connection from [%s]:%d as fd %d",
@@ -189,20 +187,20 @@ static void server_thread_fn(void *arg0, void *arg1, void *arg2)
 
 	if (echo) {
 		NET_DBG("calling recv()");
-		r = recv(client_fd, addrstr, sizeof(addrstr), 0);
+		r = zsock_recv(client_fd, addrstr, sizeof(addrstr), 0);
 		zassert_not_equal(r, -1, "recv() failed (%d)", errno);
 		zassert_equal(r, SECRET_SIZE, "expected: %zu actual: %d",
 			      SECRET_SIZE, r);
 
 		NET_DBG("calling send()");
-		r = send(client_fd, SECRET, SECRET_SIZE, 0);
+		r = zsock_send(client_fd, SECRET, SECRET_SIZE, 0);
 		zassert_not_equal(r, -1, "send() failed (%d)", errno);
 		zassert_equal(r, SECRET_SIZE, "expected: %zu actual: %d",
 			      SECRET_SIZE, r);
 	}
 
 	NET_DBG("closing client fd");
-	r = close(client_fd);
+	r = zsock_close(client_fd);
 	zassert_not_equal(r, -1, "close() failed on the server fd (%d)", errno);
 }
 
@@ -218,7 +216,7 @@ static int test_configure_server(k_tid_t *server_thread_id, int peer_verify,
 		SERVER_CERTIFICATE_TAG,
 	};
 
-	char addrstr[INET_ADDRSTRLEN];
+	char addrstr[NET_INET_ADDRSTRLEN];
 	const sec_tag_t *sec_tag_list;
 	size_t sec_tag_list_size;
 	struct net_sockaddr_in sa;
@@ -230,25 +228,25 @@ static int test_configure_server(k_tid_t *server_thread_id, int peer_verify,
 	k_sem_init(&server_sem, 0, 1);
 
 	NET_DBG("Creating server socket");
-	r = socket(AF_INET, SOCK_STREAM, IPPROTO_TLS_1_2);
+	r = zsock_socket(NET_PF_INET, NET_SOCK_STREAM, NET_IPPROTO_TLS_1_2);
 	zassert_not_equal(r, -1, "failed to create server socket (%d)", errno);
 	server_fd = r;
 
-	r = setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+	r = zsock_setsockopt(server_fd, ZSOCK_SOL_SOCKET, ZSOCK_SO_REUSEADDR, &yes, sizeof(yes));
 	zassert_not_equal(r, -1, "failed to set SO_REUSEADDR (%d)", errno);
 
 	switch (peer_verify) {
-	case TLS_PEER_VERIFY_NONE:
+	case ZSOCK_TLS_PEER_VERIFY_NONE:
 		sec_tag_list = server_tag_list_verify_none;
 		sec_tag_list_size = sizeof(server_tag_list_verify_none);
 		break;
-	case TLS_PEER_VERIFY_OPTIONAL:
-	case TLS_PEER_VERIFY_REQUIRED:
+	case ZSOCK_TLS_PEER_VERIFY_OPTIONAL:
+	case ZSOCK_TLS_PEER_VERIFY_REQUIRED:
 		sec_tag_list = server_tag_list_verify;
 		sec_tag_list_size = sizeof(server_tag_list_verify);
 
-		r = setsockopt(server_fd, SOL_TLS, TLS_PEER_VERIFY,
-			       &peer_verify, sizeof(peer_verify));
+		r = zsock_setsockopt(server_fd, ZSOCK_SOL_TLS, ZSOCK_TLS_PEER_VERIFY,
+				     &peer_verify, sizeof(peer_verify));
 		zassert_not_equal(r, -1, "failed to set TLS_PEER_VERIFY (%d)",
 				  errno);
 		break;
@@ -258,28 +256,28 @@ static int test_configure_server(k_tid_t *server_thread_id, int peer_verify,
 		return -1;
 	}
 
-	r = setsockopt(server_fd, SOL_TLS, TLS_SEC_TAG_LIST,
-		       sec_tag_list, sec_tag_list_size);
+	r = zsock_setsockopt(server_fd, ZSOCK_SOL_TLS, ZSOCK_TLS_SEC_TAG_LIST,
+			     sec_tag_list, sec_tag_list_size);
 	zassert_not_equal(r, -1, "failed to set TLS_SEC_TAG_LIST (%d)", errno);
 
-	r = setsockopt(server_fd, SOL_TLS, TLS_HOSTNAME, "localhost",
-		       sizeof("localhost"));
+	r = zsock_setsockopt(server_fd, ZSOCK_SOL_TLS, ZSOCK_TLS_HOSTNAME, "localhost",
+			     sizeof("localhost"));
 	zassert_not_equal(r, -1, "failed to set TLS_HOSTNAME (%d)", errno);
 
 	memset(&sa, 0, sizeof(sa));
 	/* The server listens on all network interfaces */
 	sa.sin_addr.s_addr = NET_INADDR_ANY;
-	sa.sin_family = AF_INET;
+	sa.sin_family = NET_PF_INET;
 	sa.sin_port = net_htons(PORT);
 
-	r = bind(server_fd, (struct net_sockaddr *)&sa, sizeof(sa));
+	r = zsock_bind(server_fd, (struct net_sockaddr *)&sa, sizeof(sa));
 	zassert_not_equal(r, -1, "failed to bind (%d)", errno);
 
-	r = listen(server_fd, 1);
+	r = zsock_listen(server_fd, 1);
 	zassert_not_equal(r, -1, "failed to listen (%d)", errno);
 
 	memset(addrstr, '\0', sizeof(addrstr));
-	addrstrp = (char *)inet_ntop(AF_INET, &sa.sin_addr,
+	addrstrp = (char *)zsock_inet_ntop(NET_PF_INET, &sa.sin_addr,
 				     addrstr, sizeof(addrstr));
 	zassert_not_equal(addrstrp, NULL, "inet_ntop() failed (%d)", errno);
 
@@ -312,7 +310,7 @@ static int test_configure_client(struct net_sockaddr_in *sa, bool own_cert,
 		CLIENT_CERTIFICATE_TAG,
 	};
 
-	char addrstr[INET_ADDRSTRLEN];
+	char addrstr[NET_INET_ADDRSTRLEN];
 	const sec_tag_t *sec_tag_list;
 	size_t sec_tag_list_size;
 	char *addrstrp;
@@ -322,7 +320,7 @@ static int test_configure_client(struct net_sockaddr_in *sa, bool own_cert,
 	k_thread_name_set(k_current_get(), "client");
 
 	NET_DBG("Creating client socket");
-	r = socket(AF_INET, SOCK_STREAM, IPPROTO_TLS_1_2);
+	r = zsock_socket(NET_PF_INET, NET_SOCK_STREAM, NET_IPPROTO_TLS_1_2);
 	zassert_not_equal(r, -1, "failed to create client socket (%d)", errno);
 	client_fd = r;
 
@@ -334,24 +332,24 @@ static int test_configure_client(struct net_sockaddr_in *sa, bool own_cert,
 		sec_tag_list_size = sizeof(client_tag_list_verify_none);
 	}
 
-	r = setsockopt(client_fd, SOL_TLS, TLS_SEC_TAG_LIST,
-		       sec_tag_list, sec_tag_list_size);
+	r = zsock_setsockopt(client_fd, ZSOCK_SOL_TLS, ZSOCK_TLS_SEC_TAG_LIST,
+			     sec_tag_list, sec_tag_list_size);
 	zassert_not_equal(r, -1, "failed to set TLS_SEC_TAG_LIST (%d)", errno);
 
-	r = setsockopt(client_fd, SOL_TLS, TLS_HOSTNAME, hostname,
-		       strlen(hostname) + 1);
+	r = zsock_setsockopt(client_fd, ZSOCK_SOL_TLS, ZSOCK_TLS_HOSTNAME, hostname,
+			     strlen(hostname) + 1);
 	zassert_not_equal(r, -1, "failed to set TLS_HOSTNAME (%d)", errno);
 
-	sa->sin_family = AF_INET;
+	sa->sin_family = NET_PF_INET;
 	sa->sin_port = net_htons(PORT);
-	r = inet_pton(AF_INET, MY_IPV4_ADDR, &sa->sin_addr.s_addr);
+	r = zsock_inet_pton(NET_PF_INET, MY_IPV4_ADDR, &sa->sin_addr.s_addr);
 	zassert_not_equal(-1, r, "inet_pton() failed (%d)", errno);
 	zassert_not_equal(0, r, "%s is not a valid IPv4 address", MY_IPV4_ADDR);
 	zassert_equal(1, r, "inet_pton() failed to convert %s", MY_IPV4_ADDR);
 
 	memset(addrstr, '\0', sizeof(addrstr));
-	addrstrp = (char *)inet_ntop(AF_INET, &sa->sin_addr,
-				     addrstr, sizeof(addrstr));
+	addrstrp = (char *)zsock_inet_ntop(NET_PF_INET, &sa->sin_addr,
+					   addrstr, sizeof(addrstr));
 	zassert_not_equal(addrstrp, NULL, "inet_ntop() failed (%d)", errno);
 
 	NET_DBG("connecting to [%s]:%d with fd %d",
@@ -364,11 +362,11 @@ static void test_shutdown(int client_fd, int server_fd, k_tid_t server_thread_id
 	int r;
 
 	NET_DBG("closing client fd");
-	r = close(client_fd);
+	r = zsock_close(client_fd);
 	zassert_not_equal(-1, r, "close() failed on the client fd (%d)", errno);
 
 	NET_DBG("closing server fd");
-	r = close(server_fd);
+	r = zsock_close(server_fd);
 	zassert_not_equal(-1, r, "close() failed on the server fd (%d)", errno);
 
 	r = k_thread_join(&server_thread, K_FOREVER);
@@ -395,24 +393,24 @@ static void test_common(int peer_verify)
 	/*
 	 * Client socket setup
 	 */
-	client_fd = test_configure_client(&sa, peer_verify != TLS_PEER_VERIFY_NONE,
+	client_fd = test_configure_client(&sa, peer_verify != ZSOCK_TLS_PEER_VERIFY_NONE,
 					  "localhost");
 
 	/*
 	 * The main part of the test
 	 */
 
-	r = connect(client_fd, (struct net_sockaddr *)&sa, sizeof(sa));
+	r = zsock_connect(client_fd, (struct net_sockaddr *)&sa, sizeof(sa));
 	zassert_not_equal(r, -1, "failed to connect (%d)", errno);
 
 	NET_DBG("Calling send()");
-	r = send(client_fd, SECRET, SECRET_SIZE, 0);
+	r = zsock_send(client_fd, SECRET, SECRET_SIZE, 0);
 	zassert_not_equal(r, -1, "send() failed (%d)", errno);
 	zassert_equal(SECRET_SIZE, r, "expected: %zu actual: %d", SECRET_SIZE, r);
 
 	NET_DBG("Calling recv()");
 	memset(rx_buf, 0, sizeof(rx_buf));
-	r = recv(client_fd, rx_buf, sizeof(rx_buf), 0);
+	r = zsock_recv(client_fd, rx_buf, sizeof(rx_buf), 0);
 	zassert_not_equal(r, -1, "recv() failed (%d)", errno);
 	zassert_equal(SECRET_SIZE, r, "expected: %zu actual: %d", SECRET_SIZE, r);
 	zassert_mem_equal(SECRET, rx_buf, SECRET_SIZE,
@@ -426,17 +424,17 @@ static void test_common(int peer_verify)
 
 ZTEST(net_socket_tls_api_extension, test_tls_peer_verify_none)
 {
-	test_common(TLS_PEER_VERIFY_NONE);
+	test_common(ZSOCK_TLS_PEER_VERIFY_NONE);
 }
 
 ZTEST(net_socket_tls_api_extension, test_tls_peer_verify_optional)
 {
-	test_common(TLS_PEER_VERIFY_OPTIONAL);
+	test_common(ZSOCK_TLS_PEER_VERIFY_OPTIONAL);
 }
 
 ZTEST(net_socket_tls_api_extension, test_tls_peer_verify_required)
 {
-	test_common(TLS_PEER_VERIFY_REQUIRED);
+	test_common(ZSOCK_TLS_PEER_VERIFY_REQUIRED);
 }
 
 static void test_tls_cert_verify_result_opt_common(uint32_t expect)
@@ -447,24 +445,24 @@ static void test_tls_cert_verify_result_opt_common(uint32_t expect)
 	uint32_t optval;
 	net_socklen_t optlen = sizeof(optval);
 	const char *hostname = "localhost";
-	int peer_verify = TLS_PEER_VERIFY_OPTIONAL;
+	int peer_verify = ZSOCK_TLS_PEER_VERIFY_OPTIONAL;
 
 	if (expect == MBEDTLS_X509_BADCERT_CN_MISMATCH) {
 		hostname = "dummy";
 	}
 
-	server_fd = test_configure_server(&server_thread_id, TLS_PEER_VERIFY_NONE,
+	server_fd = test_configure_server(&server_thread_id, ZSOCK_TLS_PEER_VERIFY_NONE,
 					  false, false);
 	client_fd = test_configure_client(&sa, false, hostname);
 
-	ret = zsock_setsockopt(client_fd, SOL_TLS, TLS_PEER_VERIFY,
+	ret = zsock_setsockopt(client_fd, ZSOCK_SOL_TLS, ZSOCK_TLS_PEER_VERIFY,
 			       &peer_verify, sizeof(peer_verify));
 	zassert_ok(ret, "failed to set TLS_PEER_VERIFY (%d)", errno);
 
 	ret = zsock_connect(client_fd, (struct net_sockaddr *)&sa, sizeof(sa));
 	zassert_not_equal(ret, -1, "failed to connect (%d)", errno);
 
-	ret = zsock_getsockopt(client_fd, SOL_TLS, TLS_CERT_VERIFY_RESULT,
+	ret = zsock_getsockopt(client_fd, ZSOCK_SOL_TLS, ZSOCK_TLS_CERT_VERIFY_RESULT,
 			       &optval, &optlen);
 	zassert_equal(ret, 0, "getsockopt failed (%d)", errno);
 	zassert_equal(optval, expect, "getsockopt got invalid verify result %d",
@@ -513,16 +511,16 @@ static void test_tls_cert_verify_cb_opt_common(int result)
 		.cb_called = false,
 		.result = result,
 	};
-	struct tls_cert_verify_cb cb = {
+	struct zsock_tls_cert_verify_cb cb = {
 		.cb = cert_verify_cb,
 		.ctx = &ctx,
 	};
 
-	server_fd = test_configure_server(&server_thread_id, TLS_PEER_VERIFY_NONE,
+	server_fd = test_configure_server(&server_thread_id, ZSOCK_TLS_PEER_VERIFY_NONE,
 					  false, result == 0 ? false : true);
 	client_fd = test_configure_client(&sa, false, "localhost");
 
-	ret = zsock_setsockopt(client_fd, SOL_TLS, TLS_CERT_VERIFY_CALLBACK,
+	ret = zsock_setsockopt(client_fd, ZSOCK_SOL_TLS, ZSOCK_TLS_CERT_VERIFY_CALLBACK,
 			       &cb, sizeof(cb));
 	zassert_ok(ret, "failed to set TLS_CERT_VERIFY_CALLBACK (%d)", errno);
 
@@ -546,6 +544,256 @@ ZTEST(net_socket_tls_api_extension, test_tls_cert_verify_cb_opt_ok)
 ZTEST(net_socket_tls_api_extension, test_tls_cert_verify_cb_opt_bad_cert)
 {
 	test_tls_cert_verify_cb_opt_common(MBEDTLS_ERR_X509_CERT_VERIFY_FAILED);
+}
+
+/*
+ * @brief Wire-level check of the ClientHello sent by a TLS client socket.
+ *
+ * A plain TCP server socket accepts the connection started by a TLS
+ * client socket and reads the first record, which is the ClientHello.
+ * The handshake is never completed; only the server_name extension
+ * (RFC 6066) is inspected.
+ */
+
+#define SNI_TEST_PORT         4243
+#define SNI_TEST_HOSTNAME     "zephyr.example.org"
+#define CLIENT_HELLO_BUF_SIZE 1024
+
+/* Extension type for server_name, RFC 6066 section 3. */
+#define TLS_EXT_SERVER_NAME 0
+
+static uint8_t client_hello_buf[CLIENT_HELLO_BUF_SIZE];
+static size_t client_hello_len;
+static struct k_sem sni_test_sem;
+
+static K_THREAD_STACK_DEFINE(sni_test_stack, STACK_SIZE);
+static struct k_thread sni_test_thread;
+
+/* Receive exactly len bytes, as zsock_recv() may return a partial read.
+ * Returns 0 on success, -1 if the peer closed or an error occurred first.
+ */
+static int recv_all(int fd, uint8_t *buf, size_t len)
+{
+	size_t got = 0;
+
+	while (got < len) {
+		ssize_t r = zsock_recv(fd, buf + got, len - got, 0);
+
+		if (r <= 0) {
+			return -1;
+		}
+		got += (size_t)r;
+	}
+
+	return 0;
+}
+
+static void sni_server_thread_fn(void *arg0, void *arg1, void *arg2)
+{
+	ARG_UNUSED(arg1);
+	ARG_UNUSED(arg2);
+
+	const int listen_fd = POINTER_TO_INT(arg0);
+	size_t record_len;
+	int conn_fd;
+
+	client_hello_len = 0;
+
+	conn_fd = zsock_accept(listen_fd, NULL, NULL);
+	if (conn_fd < 0) {
+		k_sem_give(&sni_test_sem);
+		return;
+	}
+
+	/* Read the full first record: the 5 byte record header, then the
+	 * fragment length it announces.
+	 */
+	if (recv_all(conn_fd, client_hello_buf, 5U) == 0) {
+		record_len = ((size_t)client_hello_buf[3] << 8) | client_hello_buf[4];
+		if (5U + record_len <= sizeof(client_hello_buf) &&
+		    recv_all(conn_fd, client_hello_buf + 5U, record_len) == 0) {
+			client_hello_len = 5U + record_len;
+		}
+	}
+
+	zsock_close(conn_fd);
+	k_sem_give(&sni_test_sem);
+}
+
+/*
+ * Locate the server_name extension in a ClientHello. Returns 1 when the
+ * extension is present, with host_offset and host_len pointing to the
+ * HostName field of the first ServerName entry; 0 when it is absent; and
+ * -EINVAL when the ClientHello cannot be parsed.
+ */
+static int client_hello_get_server_name(const uint8_t *buf, size_t len, size_t *host_offset,
+					size_t *host_len)
+{
+	size_t hs_len, ext_total, pos, end, name_len;
+
+	if (len < 9U || buf[0] != 0x16U || buf[5] != 0x01U) {
+		return -EINVAL;
+	}
+
+	/* Handshake header: length in bytes 6..8. Everything below is
+	 * bounded by the handshake message, itself bounded by the record.
+	 */
+	hs_len = ((size_t)buf[6] << 16) | ((size_t)buf[7] << 8) | buf[8];
+	if (9U + hs_len > len) {
+		return -EINVAL;
+	}
+	end = 9U + hs_len;
+
+	/* ClientHello: legacy_version (2), random (32), session_id,
+	 * cipher_suites, compression_methods, extensions.
+	 */
+	pos = 9U + 2U + 32U;
+	if (pos + 1U > end) {
+		return -EINVAL;
+	}
+	pos += 1U + buf[pos]; /* session_id */
+	if (pos + 2U > end) {
+		return -EINVAL;
+	}
+	pos += 2U + (((size_t)buf[pos] << 8) | buf[pos + 1]); /* cipher_suites */
+	if (pos + 1U > end) {
+		return -EINVAL;
+	}
+	pos += 1U + buf[pos]; /* compression methods */
+	if (pos == end) {
+		return 0; /* no extensions at all */
+	}
+	if (pos + 2U > end) {
+		return -EINVAL;
+	}
+	ext_total = ((size_t)buf[pos] << 8) | buf[pos + 1];
+	pos += 2U;
+	if (pos + ext_total != end) {
+		return -EINVAL;
+	}
+
+	while (pos < end) {
+		size_t ext_type, ext_len;
+
+		if (pos + 4U > end) {
+			return -EINVAL;
+		}
+		ext_type = ((size_t)buf[pos] << 8) | buf[pos + 1];
+		ext_len = ((size_t)buf[pos + 2] << 8) | buf[pos + 3];
+		pos += 4U;
+		if (pos + ext_len > end) {
+			return -EINVAL;
+		}
+		if (ext_type != TLS_EXT_SERVER_NAME) {
+			pos += ext_len;
+			continue;
+		}
+
+		/* ServerNameList: list_length (2), then one or more entries
+		 * of name_type (1) and HostName length (2) + data.
+		 */
+		if (ext_len < 5U || buf[pos + 2] != 0U) {
+			return -EINVAL;
+		}
+		name_len = ((size_t)buf[pos + 3] << 8) | buf[pos + 4];
+		if (5U + name_len > ext_len) {
+			return -EINVAL;
+		}
+		*host_offset = pos + 5U;
+		*host_len = name_len;
+		return 1;
+	}
+
+	return 0;
+}
+
+static void test_client_hello_common(bool set_hostname)
+{
+	struct net_sockaddr_in listen_sa = {
+		.sin_family = NET_AF_INET,
+		.sin_port = net_htons(SNI_TEST_PORT),
+	};
+	struct net_sockaddr_in connect_sa;
+	size_t host_offset = 0, host_len = 0;
+	int listen_fd;
+	int client_fd;
+	int sem_r;
+	int r;
+
+	client_hello_len = 0;
+	k_sem_init(&sni_test_sem, 0, 1);
+
+	listen_fd = zsock_socket(NET_PF_INET, NET_SOCK_STREAM, NET_IPPROTO_TCP);
+	zassert_not_equal(listen_fd, -1, "failed to create listener (%d)", errno);
+
+	r = zsock_bind(listen_fd, (struct net_sockaddr *)&listen_sa, sizeof(listen_sa));
+	zassert_not_equal(r, -1, "failed to bind listener (%d)", errno);
+	r = zsock_listen(listen_fd, 1);
+	zassert_not_equal(r, -1, "failed to listen (%d)", errno);
+
+	client_fd = zsock_socket(NET_PF_INET, NET_SOCK_STREAM, NET_IPPROTO_TLS_1_2);
+	zassert_not_equal(client_fd, -1, "failed to create TLS socket (%d)", errno);
+
+	r = ZSOCK_TLS_PEER_VERIFY_NONE;
+	r = zsock_setsockopt(client_fd, ZSOCK_SOL_TLS, ZSOCK_TLS_PEER_VERIFY, &r, sizeof(r));
+	zassert_not_equal(r, -1, "failed to set TLS_PEER_VERIFY (%d)", errno);
+
+	if (set_hostname) {
+		r = zsock_setsockopt(client_fd, ZSOCK_SOL_TLS, ZSOCK_TLS_HOSTNAME,
+				     SNI_TEST_HOSTNAME, sizeof(SNI_TEST_HOSTNAME));
+		zassert_not_equal(r, -1, "failed to set TLS_HOSTNAME (%d)", errno);
+	}
+
+	/* The peer closes the connection instead of completing the
+	 * handshake, so connect() is expected to fail; only the
+	 * ClientHello matters here.
+	 */
+	connect_sa.sin_family = NET_AF_INET;
+	connect_sa.sin_port = net_htons(SNI_TEST_PORT);
+	r = zsock_inet_pton(NET_AF_INET, MY_IPV4_ADDR, &connect_sa.sin_addr.s_addr);
+	zassert_equal(r, 1, "inet_pton() failed (%d)", errno);
+
+	/* No assertions from here until the server thread is joined, so a
+	 * failure cannot leave it blocked in accept() or recv(). Closing
+	 * both sockets before the join unblocks it in any case.
+	 */
+	k_thread_create(&sni_test_thread, sni_test_stack, STACK_SIZE, sni_server_thread_fn,
+			INT_TO_POINTER(listen_fd), NULL, NULL, K_PRIO_PREEMPT(8), 0, K_NO_WAIT);
+
+	(void)zsock_connect(client_fd, (struct net_sockaddr *)&connect_sa, sizeof(connect_sa));
+
+	sem_r = k_sem_take(&sni_test_sem, K_MSEC(TIMEOUT));
+
+	zsock_close(client_fd);
+	zsock_close(listen_fd);
+	k_thread_join(&sni_test_thread, K_FOREVER);
+
+	zassert_equal(sem_r, 0, "server thread did not capture the ClientHello");
+	zassert_not_equal(client_hello_len, 0, "no ClientHello captured");
+
+	r = client_hello_get_server_name(client_hello_buf, client_hello_len, &host_offset,
+					 &host_len);
+	zassert_true(r >= 0, "failed to parse the ClientHello (%d)", r);
+
+	if (set_hostname) {
+		zassert_equal(r, 1, "server_name extension not found");
+		zassert_equal(host_len, sizeof(SNI_TEST_HOSTNAME) - 1,
+			      "unexpected hostname length");
+		zassert_mem_equal(SNI_TEST_HOSTNAME, &client_hello_buf[host_offset], host_len,
+				  "unexpected hostname");
+	} else {
+		zassert_equal(r, 0, "server_name extension sent without hostname");
+	}
+}
+
+ZTEST(net_socket_tls_api_extension, test_client_hello_no_sni)
+{
+	test_client_hello_common(false);
+}
+
+ZTEST(net_socket_tls_api_extension, test_client_hello_with_sni)
+{
+	test_client_hello_common(true);
 }
 
 static void *setup(void)

@@ -16,7 +16,7 @@
  * @brief Network Interface abstraction layer
  * @defgroup net_if Network Interface abstraction layer
  * @since 1.5
- * @version 1.0.0
+ * @version 1.1.0
  * @ingroup networking
  * @{
  */
@@ -47,6 +47,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/** @rfc{7527,section-4} Enhanced DAD nonce payload length in bytes. */
+#define NET_IF_IPV6_DAD_NONCE_LEN 6U
 
 /**
  * @brief Network Interface unicast IP addresses
@@ -105,6 +108,16 @@ struct net_if_addr {
 
 			/** How many times we have done DAD */
 			uint8_t dad_count;
+
+			/** How many times the solicitation for the current
+			 *  round has failed to go out. Non-zero means nothing
+			 *  has been asked yet, so the address has not been
+			 *  checked and must not be used.
+			 */
+			uint8_t dad_tx_failures;
+
+			/** @rfc{7527,section-4} Enhanced DAD nonce payload (6 bytes). */
+			uint8_t dad_nonce[NET_IF_IPV6_DAD_NONCE_LEN];
 		};
 #endif /* CONFIG_NET_IPV6_DAD */
 #if defined(CONFIG_NET_IPV4_ACD)
@@ -143,7 +156,7 @@ struct net_if_addr {
 	uint8_t is_mesh_local : 1;
 
 	/** Is this IP address temporary and generated for example by
-	 * IPv6 privacy extension (RFC 8981)
+	 * IPv6 privacy extension (@rfc{8981})
 	 */
 	uint8_t is_temporary : 1;
 
@@ -162,8 +175,47 @@ struct net_if_mcast_addr {
 	/** IP address */
 	struct net_addr address;
 
+	/** Reference counter. Used to track multicast group joining/leaving
+	 *  from various subsystems.
+	 */
+	atomic_t atomic_ref;
+
 	/** Rejoining multicast groups list node */
 	sys_snode_t rejoin_node;
+
+#if defined(CONFIG_NET_IPV4_IGMP)
+	/** Deadline of the pending response to an IGMP Membership Query for
+	 *  this IPv4 group, never expiring when no response is pending.
+	 */
+	k_timepoint_t igmp_resp_timeout;
+
+	/** Deadline of the next retransmission of the unsolicited IGMP report
+	 *  of a join of this IPv4 group, never expiring when none is pending.
+	 */
+	k_timepoint_t igmp_retx_timeout;
+
+	/** Retransmissions of the unsolicited IGMP report of this IPv4 group
+	 *  left.
+	 */
+	uint8_t igmp_retx_left;
+#endif
+
+#if defined(CONFIG_NET_IPV6_MLD)
+	/** Deadline of the pending response to a Multicast Listener Query for
+	 *  this IPv6 group, never expiring when no response is pending.
+	 */
+	k_timepoint_t mld_resp_timeout;
+
+	/** Deadline of the next retransmission of the unsolicited MLD report
+	 *  of a join of this IPv6 group, never expiring when none is pending.
+	 */
+	k_timepoint_t mld_retx_timeout;
+
+	/** Retransmissions of the unsolicited MLD report of this IPv6 group
+	 *  left.
+	 */
+	uint8_t mld_retx_left;
+#endif
 
 #if defined(CONFIG_NET_IPV4_IGMPV3)
 	/** Sources to filter on */
@@ -209,7 +261,10 @@ struct net_if_ipv6_prefix {
 	/** Is this prefix used or not */
 	uint8_t is_used : 1;
 
-	uint8_t _unused : 6;
+	/** Is this prefix advertised in Router Advertisements */
+	uint8_t is_advertised : 1;
+
+	uint8_t _unused : 5;
 };
 
 /**
@@ -256,11 +311,9 @@ enum net_if_flag {
 	/** Interface is in promiscuous mode */
 	NET_IF_PROMISC,
 
-	/** Do not start the interface immediately after initialization.
+	/** Do not bring the interface immediately up after initialization.
 	 * This requires that either the device driver or some other entity
 	 * will need to manually take the interface up when needed.
-	 * For example for Ethernet this will happen when the driver calls
-	 * the net_eth_carrier_on() function.
 	 */
 	NET_IF_NO_AUTO_START,
 
@@ -303,7 +356,7 @@ enum net_if_flag {
 /** @endcond */
 };
 
-/** @brief Network interface operational status (RFC 2863). */
+/** @brief Network interface operational status (@rfc{2863}). */
 enum net_if_oper_state {
 	NET_IF_OPER_UNKNOWN,        /**< Initial (unknown) value */
 	NET_IF_OPER_NOTPRESENT,     /**< Hardware missing */
@@ -341,13 +394,13 @@ struct net_if_ipv6 {
 	/** Prefixes */
 	struct net_if_ipv6_prefix prefix[NET_IF_MAX_IPV6_PREFIX];
 
-	/** Default reachable time (RFC 4861, page 52) */
+	/** Default reachable time (@rfc{4861,page-52}) */
 	uint32_t base_reachable_time;
 
-	/** Reachable time (RFC 4861, page 20) */
+	/** Reachable time (@rfc{4861,page-20}) */
 	uint32_t reachable_time;
 
-	/** Retransmit timer (RFC 4861, page 52) */
+	/** Retransmit timer (@rfc{4861,page-52}) */
 	uint32_t retrans_timer;
 
 #if defined(CONFIG_NET_IPV6_IID_STABLE)
@@ -361,12 +414,29 @@ struct net_if_ipv6 {
 #endif /* CONFIG_NET_IPV6_IID_STABLE */
 
 #if defined(CONFIG_NET_IPV6_PE)
-	/** Privacy extension DESYNC_FACTOR value from RFC 8981 ch 3.4.
+	/** Privacy extension DESYNC_FACTOR value from @rfc{8981,section-3.4}.
 	 * "DESYNC_FACTOR is a random value within the range 0 - MAX_DESYNC_FACTOR.
 	 * It is computed every time a temporary address is created.
 	 */
 	uint32_t desync_factor;
 #endif /* CONFIG_NET_IPV6_PE */
+
+#if defined(CONFIG_NET_IPV6_MLD)
+	/** Deadline of the pending response to an MLDv2 General Query, never
+	 *  expiring when no response is pending.
+	 */
+	k_timepoint_t mld_general_timeout;
+
+	/** MLDv1 Older Version Querier Present timer (@rfc{3810,section-8.2.1}),
+	 *  expired when no MLDv1 querier is present.
+	 */
+	k_timepoint_t mld_v1_querier_timeout;
+
+	/** MLD version the host last operated in on this interface (1 or 2).
+	 *  0 until the first query or timer run and stands for MLDv2.
+	 */
+	uint8_t mld_version;
+#endif
 
 #if defined(CONFIG_NET_IPV6_ND) && defined(CONFIG_NET_NATIVE_IPV6)
 	/** Router solicitation timer node */
@@ -384,6 +454,23 @@ struct net_if_ipv6 {
 
 	/** IPv6 multicast hop limit */
 	uint8_t mcast_hop_limit;
+
+#if defined(CONFIG_NET_IPV6_ND_RA_TX) && defined(CONFIG_NET_NATIVE_IPV6)
+	/** Uptime (in ms) when the latest multicast Router Advertisement was
+	 * transmitted. Used to rate limit the advertisements.
+	 */
+	int64_t ra_last_sent;
+
+	/** Uptime (in ms) when a solicited Router Advertisement is due to be
+	 * transmitted, or 0 if no advertisement is pending.
+	 */
+	int64_t ra_pending_at;
+
+	/** Is this interface acting as an IPv6 router, i.e. transmitting
+	 * Router Advertisements.
+	 */
+	uint8_t is_router : 1;
+#endif
 };
 
 #if defined(CONFIG_NET_DHCPV6) && defined(CONFIG_NET_NATIVE_IPV6)
@@ -417,7 +504,7 @@ struct net_if_dhcpv6 {
 	uint64_t t2;
 
 	/** The time when the last lease expires (terminates rebinding,
-	 *  DHCPv6 RFC8415, ch. 18.2.5). Absolute time, milliseconds.
+	 *  DHCPv6 @rfc{8415,section-18.2.5}). Absolute time, milliseconds.
 	 */
 	uint64_t expire;
 
@@ -430,11 +517,37 @@ struct net_if_dhcpv6 {
 	/** Retransmit timeout for the current message, milliseconds. */
 	uint32_t retransmit_timeout;
 
+	/** Maximum Solicit retransmit timeout, milliseconds. */
+	uint32_t sol_max_rt;
+
+	/** Maximum Information-request retransmit timeout, milliseconds. */
+	uint32_t inf_max_rt;
+
+	/** Information-request refresh interval, milliseconds; 0 means never
+	 *  refresh (infinity).
+	 */
+	uint32_t info_refresh_time;
+
 	/** Current best server preference received. */
 	int16_t server_preference;
 
 	/** Retransmission counter. */
 	uint8_t retransmissions;
+
+	/** Rebind after link recovery uses Confirm retransmission parameters. */
+	bool rebind_on_link_change : 1;
+
+	/** Client was started automatically by a Router Advertisement. */
+	bool auto_started : 1;
+
+	/** Automatic start disabled by an explicit stop. */
+	bool auto_start_disabled : 1;
+
+	/** M flag of the latest Router Advertisement. */
+	bool ra_managed : 1;
+
+	/** O flag of the latest Router Advertisement. */
+	bool ra_other : 1;
 
 	/** Transaction ID for current exchange. */
 	uint8_t tid[DHCPV6_TID_SIZE];
@@ -489,6 +602,29 @@ struct net_if_ipv4 {
 	/** IPv4 time-to-live for multicast packets */
 	uint8_t mcast_ttl;
 
+#if defined(CONFIG_NET_IPV4_IGMP)
+	/** Deadline of the pending response to an IGMPv3 General Query, never
+	 *  expiring when no response is pending.
+	 */
+	k_timepoint_t igmp_general_timeout;
+
+	/** IGMPv1 Querier Present timer (@rfc{3376,section-7.2.1}), expired
+	 *  when no IGMPv1 querier is present.
+	 */
+	k_timepoint_t igmp_v1_querier_timeout;
+
+	/** IGMPv2 Querier Present timer (@rfc{3376,section-7.2.1}), expired
+	 *  when no IGMPv2 querier is present.
+	 */
+	k_timepoint_t igmp_v2_querier_timeout;
+
+	/** IGMP version the host last operated in on this interface (1, 2 or
+	 *  3). 0 until the first query or timer run and stands for the newest
+	 *  version built in.
+	 */
+	uint8_t igmp_version;
+#endif
+
 #if defined(CONFIG_NET_IPV4_ACD)
 	/** IPv4 conflict count.  */
 	uint8_t conflict_cnt;
@@ -535,6 +671,15 @@ struct net_if_dhcpv4 {
 	/** Number of attempts made for REQUEST and RENEWAL messages */
 	uint8_t attempts;
 
+	/** Network events received and not yet acted on */
+	uint8_t pending_events;
+
+	/** Gateway the client installed, unspecified if it installed none */
+	struct net_in_addr gw;
+
+	/** Gateway the interface carried before the client installed its own */
+	struct net_in_addr gw_before;
+
 	/** The address of the server the request is sent to */
 	struct net_in_addr request_server_addr;
 
@@ -544,6 +689,16 @@ struct net_if_dhcpv4 {
 #ifdef CONFIG_NET_DHCPV4_OPTION_NTP_SERVER
 	/** NTP server address */
 	struct net_in_addr ntp_addr;
+#endif
+
+#ifdef CONFIG_NET_DHCPV4_OPTION_IPV6_ONLY_PREFERRED
+	/** The interface works with no IPv4 address (RFC 8925) */
+	bool ipv6_only_capable;
+
+	/** The last DHCPDISCOVER or DHCPREQUEST asked for option 108, and the
+	 *  interface has been IPv6-only capable since
+	 */
+	bool ipv6_only_requested;
 #endif
 };
 #endif /* CONFIG_NET_DHCPV4 */
@@ -561,11 +716,6 @@ struct net_if_ipv4_autoconf {
 	enum net_ipv4_autoconf_state state;
 };
 #endif /* CONFIG_NET_IPV4_AUTO */
-
-/** @cond INTERNAL_HIDDEN */
-/* We always need to have at least one IP config */
-#define NET_IF_MAX_CONFIGS 1
-/** @endcond */
 
 /**
  * @brief Network interface IP address configuration.
@@ -665,8 +815,13 @@ typedef int (*net_socket_create_t)(int, int, int);
  * Because of the strong relationship between a device driver and such
  * network interface, each net_if_dev should be instantiated by one of the
  * network device init macros found in net_if.h.
+ *
+ * All the members are internal and should not be accessed directly.
  */
 struct net_if_dev {
+/**
+ * @cond INTERNAL_HIDDEN
+ */
 	/** The actually device driver instance the net_if is related to */
 	const struct device *dev;
 
@@ -694,6 +849,23 @@ struct net_if_dev {
 	/** The hardware MTU */
 	uint16_t mtu;
 
+#if defined(CONFIG_NET_GSO)
+	/** Largest number of segments in a GSO block the device splits */
+	uint16_t gso_max_segs;
+
+	/** Largest GSO block the device splits, IP header included */
+	uint32_t gso_max_size;
+
+	/** GSO types the device splits, BIT(enum net_gso_type) */
+	uint8_t gso_types;
+#endif /* CONFIG_NET_GSO */
+
+	/** Number of buffers in a sent packet that costs the driver no more
+	 *  than a single buffer, 0 when the driver has not set it. A hint for
+	 *  the stack, not a limit it enforces.
+	 */
+	uint8_t tx_sg_frags;
+
 #if defined(CONFIG_NET_SOCKETS_OFFLOAD)
 	/** A function pointer to create an offloaded socket.
 	 *  If non-NULL, the interface is considered offloaded at socket level.
@@ -701,7 +873,7 @@ struct net_if_dev {
 	net_socket_create_t socket_offload;
 #endif /* CONFIG_NET_SOCKETS_OFFLOAD */
 
-	/** RFC 2863 operational status */
+	/** @rfc{2863} operational status */
 	enum net_if_oper_state oper_state;
 
 	/** Last time the operational state was changed.
@@ -714,6 +886,9 @@ struct net_if_dev {
 	 * The value is in milliseconds since boot.
 	 */
 	int64_t oper_state_change_time;
+/**
+ * INTERNAL_HIDDEN @endcond
+ */
 };
 
 /**
@@ -722,8 +897,12 @@ struct net_if_dev {
  * Used to handle a network interface on top of a net_if_dev instance.
  * There can be many net_if instance against the same net_if_dev instance.
  *
+ * All the members are internal and should not be accessed directly.
  */
 struct net_if {
+/**
+ * @cond INTERNAL_HIDDEN
+ */
 	/** The net_if_dev instance the net_if is related to */
 	struct net_if_dev *if_dev;
 
@@ -754,7 +933,7 @@ struct net_if {
 	struct k_mutex tx_lock;
 
 	/** Network interface specific flags */
-	/** Enable IPv6 privacy extension (RFC 8981), this is enabled
+	/** Enable IPv6 privacy extension (@rfc{8981}), this is enabled
 	 * by default if PE support is enabled in configuration.
 	 */
 	uint8_t pe_enabled : 1;
@@ -766,6 +945,9 @@ struct net_if {
 
 	/** Unused bit flags (ignore) */
 	uint8_t _unused : 6;
+/**
+ * INTERNAL_HIDDEN @endcond
+ */
 };
 
 /** @cond INTERNAL_HIDDEN */
@@ -820,7 +1002,7 @@ static inline void net_if_tx_unlock(struct net_if *iface)
 static inline void net_if_flag_set(struct net_if *iface,
 				   enum net_if_flag value)
 {
-	if (iface == NULL || iface->if_dev == NULL) {
+	if (iface == NULL) {
 		return;
 	}
 
@@ -838,7 +1020,7 @@ static inline void net_if_flag_set(struct net_if *iface,
 static inline bool net_if_flag_test_and_set(struct net_if *iface,
 					    enum net_if_flag value)
 {
-	if (iface == NULL || iface->if_dev == NULL) {
+	if (iface == NULL) {
 		return false;
 	}
 
@@ -854,7 +1036,7 @@ static inline bool net_if_flag_test_and_set(struct net_if *iface,
 static inline void net_if_flag_clear(struct net_if *iface,
 				     enum net_if_flag value)
 {
-	if (iface == NULL || iface->if_dev == NULL) {
+	if (iface == NULL) {
 		return;
 	}
 
@@ -872,7 +1054,7 @@ static inline void net_if_flag_clear(struct net_if *iface,
 static inline bool net_if_flag_test_and_clear(struct net_if *iface,
 					      enum net_if_flag value)
 {
-	if (iface == NULL || iface->if_dev == NULL) {
+	if (iface == NULL) {
 		return false;
 	}
 
@@ -890,7 +1072,7 @@ static inline bool net_if_flag_test_and_clear(struct net_if *iface,
 static inline bool net_if_flag_is_set(struct net_if *iface,
 				      enum net_if_flag value)
 {
-	if (iface == NULL || iface->if_dev == NULL) {
+	if (iface == NULL) {
 		return false;
 	}
 
@@ -908,7 +1090,7 @@ static inline bool net_if_flag_is_set(struct net_if *iface,
 static inline enum net_if_oper_state net_if_oper_state_set(
 	struct net_if *iface, enum net_if_oper_state oper_state)
 {
-	if (iface == NULL || iface->if_dev == NULL) {
+	if (iface == NULL) {
 		return NET_IF_OPER_UNKNOWN;
 	}
 
@@ -934,7 +1116,7 @@ static inline enum net_if_oper_state net_if_oper_state_set(
  */
 static inline enum net_if_oper_state net_if_oper_state(struct net_if *iface)
 {
-	if (iface == NULL || iface->if_dev == NULL) {
+	if (iface == NULL) {
 		return NET_IF_OPER_UNKNOWN;
 	}
 
@@ -956,7 +1138,7 @@ static inline enum net_if_oper_state net_if_oper_state(struct net_if *iface)
 static inline int net_if_oper_state_change_time(struct net_if *iface,
 						int64_t *change_time)
 {
-	if (iface == NULL || iface->if_dev == NULL || change_time == NULL) {
+	if (iface == NULL || change_time == NULL) {
 		return -EINVAL;
 	}
 
@@ -984,7 +1166,7 @@ enum net_verdict net_if_try_send_data(struct net_if *iface,
 /**
  * @brief Send a packet through a net iface
  *
- * This is equivalent to net_if_try_queue_tx with an infinite timeout
+ * This is equivalent to net_if_try_send_data with an infinite timeout
  * @param iface Pointer to a network interface structure
  * @param pkt Pointer to a net packet to send
  *
@@ -1007,7 +1189,7 @@ static inline enum net_verdict net_if_send_data(struct net_if *iface,
  */
 static inline const struct net_l2 *net_if_l2(struct net_if *iface)
 {
-	if (iface == NULL || iface->if_dev == NULL) {
+	if (iface == NULL) {
 		return NULL;
 	}
 
@@ -1033,7 +1215,7 @@ enum net_verdict net_if_recv_data(struct net_if *iface, struct net_pkt *pkt);
  */
 static inline void *net_if_l2_data(struct net_if *iface)
 {
-	if (iface == NULL || iface->if_dev == NULL) {
+	if (iface == NULL) {
 		return NULL;
 	}
 
@@ -1049,7 +1231,7 @@ static inline void *net_if_l2_data(struct net_if *iface)
  */
 static inline const struct device *net_if_get_device(struct net_if *iface)
 {
-	if (iface == NULL || iface->if_dev == NULL) {
+	if (iface == NULL) {
 		return NULL;
 	}
 
@@ -1089,8 +1271,7 @@ static inline void net_if_queue_tx(struct net_if *iface, struct net_pkt *pkt)
 static inline bool net_if_is_ip_offloaded(struct net_if *iface)
 {
 #if defined(CONFIG_NET_OFFLOAD)
-	return (iface != NULL && iface->if_dev != NULL &&
-		iface->if_dev->offload != NULL);
+	return (iface != NULL && iface->if_dev->offload != NULL);
 #else
 	ARG_UNUSED(iface);
 
@@ -1117,7 +1298,7 @@ bool net_if_is_offloaded(struct net_if *iface);
 static inline struct net_offload *net_if_offload(struct net_if *iface)
 {
 #if defined(CONFIG_NET_OFFLOAD)
-	if (iface == NULL || iface->if_dev == NULL) {
+	if (iface == NULL) {
 		return NULL;
 	}
 
@@ -1126,6 +1307,26 @@ static inline struct net_offload *net_if_offload(struct net_if *iface)
 	ARG_UNUSED(iface);
 
 	return NULL;
+#endif
+}
+
+/**
+ * @brief Set the IP offload plugin
+ *
+ * @param iface Network interface
+ * @param offload Offload plugin to set
+ */
+static inline void net_if_offload_set(struct net_if *iface, struct net_offload *offload)
+{
+#if defined(CONFIG_NET_OFFLOAD)
+	if (iface == NULL) {
+		return;
+	}
+
+	iface->if_dev->offload = offload;
+#else
+	ARG_UNUSED(iface);
+	ARG_UNUSED(offload);
 #endif
 }
 
@@ -1139,7 +1340,7 @@ static inline struct net_offload *net_if_offload(struct net_if *iface)
 static inline bool net_if_is_socket_offloaded(struct net_if *iface)
 {
 #if defined(CONFIG_NET_SOCKETS_OFFLOAD)
-	if (iface == NULL || iface->if_dev == NULL) {
+	if (iface == NULL) {
 		return false;
 	}
 
@@ -1161,7 +1362,7 @@ static inline void net_if_socket_offload_set(
 		struct net_if *iface, net_socket_create_t socket_offload)
 {
 #if defined(CONFIG_NET_SOCKETS_OFFLOAD)
-	if (iface == NULL || iface->if_dev == NULL) {
+	if (iface == NULL) {
 		return;
 	}
 
@@ -1182,7 +1383,7 @@ static inline void net_if_socket_offload_set(
 static inline net_socket_create_t net_if_socket_offload(struct net_if *iface)
 {
 #if defined(CONFIG_NET_SOCKETS_OFFLOAD)
-	if (iface == NULL || iface->if_dev == NULL) {
+	if (iface == NULL) {
 		return NULL;
 	}
 
@@ -1203,7 +1404,7 @@ static inline net_socket_create_t net_if_socket_offload(struct net_if *iface)
  */
 static inline struct net_linkaddr *net_if_get_link_addr(struct net_if *iface)
 {
-	if (iface == NULL || iface->if_dev == NULL) {
+	if (iface == NULL) {
 		return NULL;
 	}
 
@@ -1269,7 +1470,7 @@ static inline void net_if_stop_rs(struct net_if *iface)
  * Neighbor Discovery process about an active link to a specific neighbor.
  * By signaling a recent "forward progress" event, such as the reception of
  * an ACK, this function can help reduce unnecessary ND traffic as per the
- * guidelines in RFC 4861 (section 7.3).
+ * guidelines in @rfc{4861,section-7.3}.
  *
  * @param iface A pointer to the network interface.
  * @param ipv6_addr Pointer to the IPv6 address of the neighbor node.
@@ -1285,10 +1486,54 @@ static inline void net_if_nbr_reachability_hint(struct net_if *iface,
 }
 #endif
 
+/**
+ * @brief Flush the IPv6 neighbor cache of a network interface.
+ *
+ * Remove every dynamically learned neighbor so that the link layer address
+ * of each of those peers is resolved again when it is next needed. Entries
+ * that were added statically are kept; use net_if_ipv6_nbr_rm() to remove
+ * one of those.
+ *
+ * @param iface Network interface, or NULL to flush every interface.
+ */
+#if defined(CONFIG_NET_IPV6)
+void net_if_ipv6_nbr_flush(struct net_if *iface);
+#else
+static inline void net_if_ipv6_nbr_flush(struct net_if *iface)
+{
+	ARG_UNUSED(iface);
+}
+#endif
+
+/**
+ * @brief Remove one neighbor from the IPv6 neighbor cache.
+ *
+ * Unlike net_if_ipv6_nbr_flush() this also removes a neighbor that was added
+ * statically, so it is the way to take one of those back. Any packets waiting
+ * for the address to be resolved are dropped.
+ *
+ * @param iface Network interface, or NULL to match any interface.
+ * @param addr IPv6 address of the neighbor.
+ *
+ * @return True if a neighbor was removed, false if there was none.
+ */
+#if defined(CONFIG_NET_IPV6)
+bool net_if_ipv6_nbr_rm(struct net_if *iface, const struct net_in6_addr *addr);
+#else
+static inline bool net_if_ipv6_nbr_rm(struct net_if *iface,
+				      const struct net_in6_addr *addr)
+{
+	ARG_UNUSED(iface);
+	ARG_UNUSED(addr);
+
+	return false;
+}
+#endif
+
 /** @cond INTERNAL_HIDDEN */
 
 static inline int net_if_set_link_addr_unlocked(struct net_if *iface,
-						uint8_t *addr, uint8_t len,
+						const uint8_t *addr, uint8_t len,
 						enum net_link_type type)
 {
 	int ret;
@@ -1312,7 +1557,7 @@ static inline int net_if_set_link_addr_unlocked(struct net_if *iface,
 }
 
 int net_if_set_link_addr_locked(struct net_if *iface,
-				uint8_t *addr, uint8_t len,
+				const uint8_t *addr, uint8_t len,
 				enum net_link_type type);
 
 #if CONFIG_NET_IF_LOG_LEVEL >= LOG_LEVEL_DBG
@@ -1348,14 +1593,13 @@ extern struct net_if_addr *net_if_addr_ref(struct net_if *iface,
  *
  * @param iface Pointer to a network interface structure
  * @param addr A pointer to a uint8_t buffer representing the address.
- *             The buffer must remain valid throughout interface lifetime.
  * @param len length of the address buffer
  * @param type network bearer type of this link address
  *
  * @return 0 on success
  */
 static inline int net_if_set_link_addr(struct net_if *iface,
-				       uint8_t *addr, uint8_t len,
+				       const uint8_t *addr, uint8_t len,
 				       enum net_link_type type)
 {
 #if defined(CONFIG_NET_RAW_MODE)
@@ -1374,7 +1618,7 @@ static inline int net_if_set_link_addr(struct net_if *iface,
  */
 static inline uint16_t net_if_get_mtu(struct net_if *iface)
 {
-	if (iface == NULL || iface->if_dev == NULL) {
+	if (iface == NULL) {
 		return 0U;
 	}
 
@@ -1390,11 +1634,166 @@ static inline uint16_t net_if_get_mtu(struct net_if *iface)
 static inline void net_if_set_mtu(struct net_if *iface,
 				  uint16_t mtu)
 {
-	if (iface == NULL || iface->if_dev == NULL) {
+	if (iface == NULL) {
 		return;
 	}
 
 	iface->if_dev->mtu = mtu;
+}
+
+/** Value of net_if_set_tx_sg_frags() for a driver that sends any number of buffers */
+#define NET_IF_TX_SG_FRAGS_UNLIMITED UINT8_MAX
+
+/**
+ * @brief Set how many buffers a sent packet can have at no extra cost
+ *
+ * A driver sets this when a packet of several buffers costs it no more to
+ * send than a packet of one buffer, for instance because it copies every
+ * packet into a buffer of its own or gives the fragment list to a DMA engine.
+ * The count includes every buffer of the packet the driver receives, also one
+ * for the link layer header. The stack may then send data from views of
+ * buffers it already holds, within this count, instead of copying the data
+ * into new buffers. A driver that sends single buffer packets without copying
+ * them, or that needs aligned fragments, leaves it unset.
+ *
+ * This is a hint, not a limit the stack enforces. Packets whose data the
+ * stack copies, such as copied TCP segments, UDP and ICMP, are split over as
+ * many buffers as the data needs, whatever the count is. A driver that cannot
+ * send a packet of more buffers than it has DMA descriptors still has to
+ * handle such packets itself.
+ *
+ * @param iface Pointer to a network interface structure
+ * @param sg_frags Number of buffers, NET_IF_TX_SG_FRAGS_UNLIMITED for any
+ *        number, or 0 for the stack to copy data into new buffers
+ */
+static inline void net_if_set_tx_sg_frags(struct net_if *iface, uint8_t sg_frags)
+{
+	if (iface == NULL) {
+		return;
+	}
+
+	iface->if_dev->tx_sg_frags = sg_frags;
+}
+
+/**
+ * @brief Get how many buffers a sent packet can have at no extra cost
+ *
+ * @param iface Pointer to a network interface structure
+ *
+ * @return The count set with net_if_set_tx_sg_frags(), 0 when it is not set
+ */
+static inline uint8_t net_if_get_tx_sg_frags(struct net_if *iface)
+{
+	if (iface == NULL) {
+		return 0U;
+	}
+
+	return iface->if_dev->tx_sg_frags;
+}
+
+/**
+ * @brief Set the generic segmentation offload limits of a network interface
+ *
+ * A network driver that splits GSO blocks itself calls this from its
+ * interface init function. A block whose type is in @p types and that is
+ * within both limits is passed to the driver as it is, and the driver must
+ * send it as a series of packets of net_pkt_gso_size() payload bytes each,
+ * filling in the length and checksum fields of every one. Any other block
+ * is split in software before the driver sees it.
+ *
+ * The limits are 0 by default, so every block is split in software.
+ *
+ * @param iface Pointer to a network interface structure
+ * @param types Bitmask of BIT(enum net_gso_type) values the device splits,
+ *        0 if none.
+ * @param max_size Largest block in bytes the device takes, counted from the
+ *        start of the IP header.
+ * @param max_segs Largest number of segments in one block.
+ */
+static inline void net_if_set_gso_limits(struct net_if *iface, uint8_t types,
+					 uint32_t max_size, uint16_t max_segs)
+{
+#if defined(CONFIG_NET_GSO)
+	if (iface == NULL) {
+		return;
+	}
+
+	iface->if_dev->gso_types = types;
+	iface->if_dev->gso_max_size = max_size;
+	iface->if_dev->gso_max_segs = max_segs;
+#else
+	ARG_UNUSED(iface);
+	ARG_UNUSED(types);
+	ARG_UNUSED(max_size);
+	ARG_UNUSED(max_segs);
+#endif
+}
+
+/**
+ * @brief Get the GSO types a network interface splits itself
+ *
+ * @param iface Pointer to a network interface structure
+ *
+ * @return Bitmask of BIT(enum net_gso_type) values, 0 if none.
+ */
+static inline uint8_t net_if_get_gso_types(struct net_if *iface)
+{
+#if defined(CONFIG_NET_GSO)
+	if (iface == NULL) {
+		return 0U;
+	}
+
+	return iface->if_dev->gso_types;
+#else
+	ARG_UNUSED(iface);
+
+	return 0U;
+#endif
+}
+
+/**
+ * @brief Get the largest GSO block a network interface splits itself
+ *
+ * @param iface Pointer to a network interface structure
+ *
+ * @return Size in bytes counted from the start of the IP header.
+ */
+static inline uint32_t net_if_get_gso_max_size(struct net_if *iface)
+{
+#if defined(CONFIG_NET_GSO)
+	if (iface == NULL) {
+		return 0U;
+	}
+
+	return iface->if_dev->gso_max_size;
+#else
+	ARG_UNUSED(iface);
+
+	return 0U;
+#endif
+}
+
+/**
+ * @brief Get the largest number of segments a network interface splits
+ *        from one GSO block
+ *
+ * @param iface Pointer to a network interface structure
+ *
+ * @return Number of segments.
+ */
+static inline uint16_t net_if_get_gso_max_segs(struct net_if *iface)
+{
+#if defined(CONFIG_NET_GSO)
+	if (iface == NULL) {
+		return 0U;
+	}
+
+	return iface->if_dev->gso_max_segs;
+#else
+	ARG_UNUSED(iface);
+
+	return 0U;
+#endif
 }
 
 /**
@@ -1430,22 +1829,6 @@ struct net_if *net_if_get_by_link_addr(struct net_linkaddr *ll_addr);
  * @return a valid struct net_if pointer on success, NULL otherwise
  */
 struct net_if *net_if_lookup_by_dev(const struct device *dev);
-
-/**
- * @brief Get network interface IP config
- *
- * @param iface Interface to use.
- *
- * @return NULL if not found or pointer to correct config settings.
- */
-static inline struct net_if_config *net_if_config_get(struct net_if *iface)
-{
-	if (iface == NULL) {
-		return NULL;
-	}
-
-	return &iface->config;
-}
 
 /**
  * @brief Remove a router from the system
@@ -1515,6 +1898,14 @@ int net_if_config_ipv6_get(struct net_if *iface,
 /**
  * @brief Release network interface IPv6 config.
  *
+ * @details The config is returned to the pool so that it can be re-used by
+ * another interface. Any unicast and multicast addresses, prefixes and routers
+ * the interface still has are removed first, and the config is reset to its
+ * default values. The address removal is forced, i.e. it is done even if there
+ * are still references to the addresses, so the caller must make sure the
+ * addresses are no longer used. No MLD leave messages are sent, so the
+ * interface must be brought down before calling this.
+ *
  * @param iface Interface to use.
  *
  * @return 0 if ok, <0 if error
@@ -1551,8 +1942,19 @@ struct net_if_addr *net_if_ipv6_addr_lookup_by_iface_raw(struct net_if *iface,
  *
  * @return Pointer to interface address, NULL if not found.
  */
+#if defined(CONFIG_NET_IPV6)
 struct net_if_addr *net_if_ipv6_addr_lookup_by_iface(struct net_if *iface,
 						     const struct net_in6_addr *addr);
+#else
+static inline struct net_if_addr *net_if_ipv6_addr_lookup_by_iface(
+	struct net_if *iface, const struct net_in6_addr *addr)
+{
+	ARG_UNUSED(iface);
+	ARG_UNUSED(addr);
+
+	return NULL;
+}
+#endif
 
 /**
  * @brief Check if this IPv6 address belongs to one of the interface indices.
@@ -1886,6 +2288,47 @@ void net_if_ipv6_prefix_set_timer(struct net_if_ipv6_prefix *prefix,
 void net_if_ipv6_prefix_unset_timer(struct net_if_ipv6_prefix *prefix);
 
 /**
+ * @brief Mark (or unmark) an IPv6 prefix for advertisement in Router
+ * Advertisements sent on the interface.
+ *
+ * The interface must have been made a router with
+ * net_if_ipv6_router_start() for advertisements to be transmitted.
+ *
+ * @param iface Network interface
+ * @param prefix IPv6 prefix address
+ * @param len Prefix length
+ * @param advertise True to advertise the prefix, false to stop advertising it
+ *
+ * @return 0 on success, negative errno otherwise.
+ */
+int net_if_ipv6_prefix_set_advertise(struct net_if *iface,
+				     const struct net_in6_addr *prefix,
+				     uint8_t len, bool advertise);
+
+/**
+ * @brief Enable the IPv6 router role on the interface.
+ *
+ * When enabled the interface responds to received Router Solicitations and
+ * periodically transmits unsolicited Router Advertisements, including a Prefix
+ * Information Option for each prefix marked for advertisement (see
+ * net_if_ipv6_prefix_set_advertise()).
+ *
+ * @param iface Network interface
+ *
+ * @return 0 on success, negative errno otherwise.
+ */
+int net_if_ipv6_router_start(struct net_if *iface);
+
+/**
+ * @brief Disable the IPv6 router role on the interface.
+ *
+ * @param iface Network interface
+ *
+ * @return 0 on success, negative errno otherwise.
+ */
+int net_if_ipv6_router_stop(struct net_if *iface);
+
+/**
  * @brief Check if this IPv6 address is part of the subnet of our
  * network interface.
  *
@@ -1961,12 +2404,14 @@ void net_if_ipv6_router_update_lifetime(struct net_if_router *router,
  *
  * @param iface Network interface
  * @param addr IPv6 address
- * @param router_lifetime Lifetime of the router
+ * @param is_default Is this router the default one
+ * @param router_lifetime Lifetime of the router. 0 if the router never expire.
  *
  * @return Pointer to router information, NULL if could not be added
  */
 struct net_if_router *net_if_ipv6_router_add(struct net_if *iface,
 					     const struct net_in6_addr *addr,
+					     bool is_default,
 					     uint16_t router_lifetime);
 
 /**
@@ -2014,21 +2459,6 @@ static inline void net_if_ipv6_set_hop_limit(struct net_if *iface,
 }
 #endif /* CONFIG_NET_NATIVE_IPV6 */
 
-/** @cond INTERNAL_HIDDEN */
-
-/* The old hop limit setter function is deprecated because the naming
- * of it was incorrect. The API name was missing "_if_" so this function
- * should not be used.
- */
-__deprecated
-static inline void net_ipv6_set_hop_limit(struct net_if *iface,
-					  uint8_t hop_limit)
-{
-	net_if_ipv6_set_hop_limit(iface, hop_limit);
-}
-
-/** @endcond */
-
 /**
  * @brief Get IPv6 multicast hop limit specified for a given interface. This is the
  * default value but can be overridden by the user.
@@ -2066,10 +2496,22 @@ static inline void net_if_ipv6_set_mcast_hop_limit(struct net_if *iface,
 #endif /* CONFIG_NET_NATIVE_IPV6 */
 
 /**
+ * @brief Maximum IPv6 base reachable time in milliseconds.
+ *
+ * Upper bound for the base reachable time, matching the AdvReachableTime limit
+ * from @rfc{4861,section-6.2.1}. Values passed to
+ * @ref net_if_ipv6_set_base_reachable_time above this are clamped. This also
+ * keeps @ref net_if_ipv6_calc_reachable_time from overflowing when it scales
+ * the value by the @rfc{4861} random factor.
+ */
+#define NET_IPV6_MAX_REACHABLE_TIME 3600000U
+
+/**
  * @brief Set IPv6 reachable time for a given interface
  *
  * @param iface Network interface
- * @param reachable_time New reachable time
+ * @param reachable_time New reachable time. Values above
+ *                       @ref NET_IPV6_MAX_REACHABLE_TIME are clamped.
  */
 static inline void net_if_ipv6_set_base_reachable_time(struct net_if *iface,
 						       uint32_t reachable_time)
@@ -2083,11 +2525,40 @@ static inline void net_if_ipv6_set_base_reachable_time(struct net_if *iface,
 		return;
 	}
 
+	if (reachable_time > NET_IPV6_MAX_REACHABLE_TIME) {
+		reachable_time = NET_IPV6_MAX_REACHABLE_TIME;
+	}
+
 	iface->config.ip.ipv6->base_reachable_time = reachable_time;
 #else
 	ARG_UNUSED(iface);
 	ARG_UNUSED(reachable_time);
 
+#endif
+}
+
+/**
+ * @brief Get IPv6 base reachable time for a given interface
+ *
+ * @param iface Network interface
+ *
+ * @return Base reachable time in milliseconds
+ */
+static inline uint32_t net_if_ipv6_get_base_reachable_time(struct net_if *iface)
+{
+#if defined(CONFIG_NET_NATIVE_IPV6)
+	if (iface == NULL) {
+		return 0;
+	}
+
+	if (iface->config.ip.ipv6 == NULL) {
+		return 0;
+	}
+
+	return iface->config.ip.ipv6->base_reachable_time;
+#else
+	ARG_UNUSED(iface);
+	return 0;
 #endif
 }
 
@@ -2227,7 +2698,7 @@ static inline const struct net_in6_addr *net_if_ipv6_select_src_addr(
  * @param iface Interface that was used when packet was received.
  * If the interface is not known, then NULL can be given.
  * @param dst IPv6 destination address
- * @param flags Hint from the related socket. See RFC 5014 for value details.
+ * @param flags Hint from the related socket. See @rfc{5014} for value details.
  *
  * @return Pointer to IPv6 address to use, NULL if no IPv6 address
  * could be found.
@@ -2358,6 +2829,14 @@ int net_if_config_ipv4_get(struct net_if *iface,
 /**
  * @brief Release network interface IPv4 config.
  *
+ * @details The config is returned to the pool so that it can be re-used by
+ * another interface. Any unicast and multicast addresses and routers the
+ * interface still has are removed first, and the config is reset to its
+ * default values. The address removal is forced, i.e. it is done even if there
+ * are still references to the addresses, so the caller must make sure the
+ * addresses are no longer used. No IGMP leave messages are sent, so the
+ * interface must be brought down before calling this.
+ *
  * @param iface Interface to use.
  *
  * @return 0 if ok, <0 if error
@@ -2399,6 +2878,18 @@ uint8_t net_if_ipv4_get_mcast_ttl(struct net_if *iface);
 void net_if_ipv4_set_mcast_ttl(struct net_if *iface, uint8_t ttl);
 
 /**
+ * @brief Check if this IPv4 address is part of the subnet of our
+ * network interface.
+ *
+ * @param iface Network interface. This is returned to the caller.
+ * The iface can be NULL in which case we check all the interfaces.
+ * @param addr IPv4 address
+ *
+ * @return True if address is part of our subnet, false otherwise
+ */
+bool net_if_ipv4_addr_onlink(struct net_if **iface, const struct net_in_addr *addr);
+
+/**
  * @brief Check if this IPv4 address belongs to one of the interfaces.
  *
  * @param addr IPv4 address
@@ -2408,6 +2899,33 @@ void net_if_ipv4_set_mcast_ttl(struct net_if *iface, uint8_t ttl);
  */
 struct net_if_addr *net_if_ipv4_addr_lookup(const struct net_in_addr *addr,
 					    struct net_if **iface);
+
+/** @cond INTERNAL_HIDDEN */
+struct net_if_addr *net_if_ipv4_addr_lookup_by_iface_raw(struct net_if *iface,
+							 const uint8_t *addr);
+/** @endcond */
+
+/**
+ * @brief Check if this IPv4 address belongs to this specific interfaces.
+ *
+ * @param iface Network interface
+ * @param addr IPv4 address
+ *
+ * @return Pointer to interface address, NULL if not found.
+ */
+#if defined(CONFIG_NET_IPV4)
+struct net_if_addr *net_if_ipv4_addr_lookup_by_iface(struct net_if *iface,
+						     const struct net_in_addr *addr);
+#else
+static inline struct net_if_addr *net_if_ipv4_addr_lookup_by_iface(
+	struct net_if *iface, const struct net_in_addr *addr)
+{
+	ARG_UNUSED(iface);
+	ARG_UNUSED(addr);
+
+	return NULL;
+}
+#endif
 
 /**
  * @brief Add a IPv4 address to an interface
@@ -2561,6 +3079,51 @@ void net_if_ipv4_maddr_leave(struct net_if *iface,
 			     struct net_if_mcast_addr *addr);
 
 /**
+ * @brief Flush the IPv4 neighbor cache of a network interface.
+ *
+ * Remove every dynamically learned neighbor so that the link layer address
+ * of each of those peers is resolved again when it is next needed. Entries
+ * that were added statically are kept; use net_if_ipv4_nbr_rm() to remove
+ * one of those. On Ethernet links this cache is the ARP cache; a link layer
+ * that does not resolve IPv4 addresses has nothing to flush.
+ *
+ * @param iface Network interface, or NULL to flush every interface.
+ */
+#if defined(CONFIG_NET_IPV4)
+void net_if_ipv4_nbr_flush(struct net_if *iface);
+#else
+static inline void net_if_ipv4_nbr_flush(struct net_if *iface)
+{
+	ARG_UNUSED(iface);
+}
+#endif
+
+/**
+ * @brief Remove one neighbor from the IPv4 neighbor cache.
+ *
+ * Unlike net_if_ipv4_nbr_flush() this also removes a neighbor that was added
+ * statically, so it is the way to take one of those back. Any packets waiting
+ * for the address to be resolved are dropped.
+ *
+ * @param iface Network interface, or NULL to match any interface.
+ * @param addr IPv4 address of the neighbor.
+ *
+ * @return True if a neighbor was removed, false if there was none.
+ */
+#if defined(CONFIG_NET_IPV4)
+bool net_if_ipv4_nbr_rm(struct net_if *iface, const struct net_in_addr *addr);
+#else
+static inline bool net_if_ipv4_nbr_rm(struct net_if *iface,
+				      const struct net_in_addr *addr)
+{
+	ARG_UNUSED(iface);
+	ARG_UNUSED(addr);
+
+	return false;
+}
+#endif
+
+/**
  * @brief Get the IPv4 address of the given router
  * @param router a network router
  *
@@ -2615,7 +3178,7 @@ struct net_if_router *net_if_ipv4_router_find_default(struct net_if *iface,
  * @param iface Network interface
  * @param addr IPv4 address
  * @param is_default Is this router the default one
- * @param router_lifetime Lifetime of the router
+ * @param router_lifetime Lifetime of the router. 0 if the router never expire.
  *
  * @return Pointer to router information, NULL if could not be added
  */
@@ -2632,6 +3195,22 @@ struct net_if_router *net_if_ipv4_router_add(struct net_if *iface,
  * @return True if successfully removed, false otherwise
  */
 bool net_if_ipv4_router_rm(struct net_if_router *router);
+
+/**
+ * @brief Add an IPv4 route to the system routing table.
+ *
+ * @param iface Network interface this route is tied to.
+ * @param addr Destination IPv4 address of the route.
+ * @param mask_len Destination netmask length.
+ * @param nexthop IPv4 address of the next hop, or NULL for an on-link
+ *                (directly connected) route.
+ * @param lifetime Route lifetime in seconds (UINT32_MAX for a route that
+ *                 never expires).
+ *
+ * @return 0 on success, negative errno otherwise.
+ */
+int net_if_ipv4_route_add(struct net_if *iface, const struct net_in_addr *addr, uint8_t mask_len,
+			  const struct net_in_addr *nexthop, uint32_t lifetime);
 
 /**
  * @brief Check if the given IPv4 address belongs to local subnet.
@@ -2740,12 +3319,14 @@ struct net_in_addr *net_if_ipv4_get_ll(struct net_if *iface,
 				   enum net_addr_state addr_state);
 
 /**
- * @brief Get a IPv4 global address in a given state.
+ * @brief Get an IPv4 global address in a given state.
+ *
+ * Loopback and link-local addresses are excluded.
  *
  * @param iface Interface to use. Must be a valid pointer to an interface.
  * @param addr_state IPv4 address state (preferred, tentative, deprecated)
  *
- * @return Pointer to link local IPv4 address, NULL if no proper IPv4 address
+ * @return Pointer to global IPv4 address, NULL if no proper IPv4 address
  * could be found.
  */
 struct net_in_addr *net_if_ipv4_get_global_addr(struct net_if *iface,
@@ -2762,41 +3343,6 @@ struct net_in_addr *net_if_ipv4_get_global_addr(struct net_if *iface,
  */
 struct net_in_addr net_if_ipv4_get_netmask_by_addr(struct net_if *iface,
 					       const struct net_in_addr *addr);
-
-/**
- * @brief Get IPv4 netmask of an interface.
- *
- * @deprecated Use net_if_ipv4_get_netmask_by_addr() instead.
- *
- * @param iface Interface to use.
- *
- * @return The netmask set on the interface, unspecified address if not found.
- */
-__deprecated struct net_in_addr net_if_ipv4_get_netmask(struct net_if *iface);
-
-/**
- * @brief Set IPv4 netmask for an interface.
- *
- * @deprecated Use net_if_ipv4_set_netmask_by_addr() instead.
- *
- * @param iface Interface to use.
- * @param netmask IPv4 netmask
- */
-__deprecated void net_if_ipv4_set_netmask(struct net_if *iface,
-					  const struct net_in_addr *netmask);
-
-/**
- * @brief Set IPv4 netmask for an interface index.
- *
- * @deprecated Use net_if_ipv4_set_netmask_by_addr() instead.
- *
- * @param index Network interface index
- * @param netmask IPv4 netmask
- *
- * @return True if netmask was added, false otherwise.
- */
-__deprecated __syscall bool net_if_ipv4_set_netmask_by_index(int index,
-							     const struct net_in_addr *netmask);
 
 /**
  * @brief Set IPv4 netmask for an interface index for a given address.
@@ -2925,12 +3471,13 @@ void net_if_call_link_cb(struct net_if *iface, struct net_linkaddr *lladdr,
 #define NET_IF_CHECKSUM_NONE_BIT			0
 #define NET_IF_CHECKSUM_IPV4_HEADER_BIT			BIT(0)
 #define NET_IF_CHECKSUM_IPV4_ICMP_BIT			BIT(1)
+#define NET_IF_CHECKSUM_IPV4_TCP_BIT			BIT(2)
+#define NET_IF_CHECKSUM_IPV4_UDP_BIT			BIT(3)
 /* Space for future protocols and restrictions for IPV4 */
-#define NET_IF_CHECKSUM_IPV6_HEADER_BIT			BIT(10)
 #define NET_IF_CHECKSUM_IPV6_ICMP_BIT			BIT(11)
+#define NET_IF_CHECKSUM_IPV6_TCP_BIT			BIT(12)
+#define NET_IF_CHECKSUM_IPV6_UDP_BIT			BIT(13)
 /* Space for future protocols and restrictions for IPV6 */
-#define NET_IF_CHECKSUM_TCP_BIT				BIT(21)
-#define NET_IF_CHECKSUM_UDP_BIT				BIT(22)
 
 /** @endcond */
 
@@ -2941,21 +3488,17 @@ enum net_if_checksum_type {
 	/** Interface supports IP version 4 header checksum calculation */
 	NET_IF_CHECKSUM_IPV4_HEADER = NET_IF_CHECKSUM_IPV4_HEADER_BIT,
 	/** Interface supports checksum calculation for TCP payload in IPv4 */
-	NET_IF_CHECKSUM_IPV4_TCP    = NET_IF_CHECKSUM_IPV4_HEADER_BIT |
-				      NET_IF_CHECKSUM_TCP_BIT,
+	NET_IF_CHECKSUM_IPV4_TCP    = NET_IF_CHECKSUM_IPV4_TCP_BIT,
 	/** Interface supports checksum calculation for UDP payload in IPv4 */
-	NET_IF_CHECKSUM_IPV4_UDP    = NET_IF_CHECKSUM_IPV4_HEADER_BIT |
-				      NET_IF_CHECKSUM_UDP_BIT,
+	NET_IF_CHECKSUM_IPV4_UDP    = NET_IF_CHECKSUM_IPV4_UDP_BIT,
 	/** Interface supports checksum calculation for ICMP4 payload in IPv4 */
 	NET_IF_CHECKSUM_IPV4_ICMP   = NET_IF_CHECKSUM_IPV4_ICMP_BIT,
-	/** Interface supports IP version 6 header checksum calculation */
-	NET_IF_CHECKSUM_IPV6_HEADER = NET_IF_CHECKSUM_IPV6_HEADER_BIT,
+	/** @deprecated IPv6 has no header checksum. No interface advertises this. */
+	NET_IF_CHECKSUM_IPV6_HEADER __deprecated = BIT(10),
 	/** Interface supports checksum calculation for TCP payload in IPv6 */
-	NET_IF_CHECKSUM_IPV6_TCP    = NET_IF_CHECKSUM_IPV6_HEADER_BIT |
-				      NET_IF_CHECKSUM_TCP_BIT,
+	NET_IF_CHECKSUM_IPV6_TCP    = NET_IF_CHECKSUM_IPV6_TCP_BIT,
 	/** Interface supports checksum calculation for UDP payload in IPv6 */
-	NET_IF_CHECKSUM_IPV6_UDP    = NET_IF_CHECKSUM_IPV6_HEADER_BIT |
-				      NET_IF_CHECKSUM_UDP_BIT,
+	NET_IF_CHECKSUM_IPV6_UDP    = NET_IF_CHECKSUM_IPV6_UDP_BIT,
 	/** Interface supports checksum calculation for ICMP6 payload in IPv6 */
 	NET_IF_CHECKSUM_IPV6_ICMP   = NET_IF_CHECKSUM_IPV6_ICMP_BIT
 };
@@ -2970,8 +3513,18 @@ enum net_if_checksum_type {
  *
  * @return True if checksum needs to be calculated, false otherwise.
  */
+#if defined(CONFIG_NET_CHECKSUM_OFFLOAD)
 bool net_if_need_calc_rx_checksum(struct net_if *iface,
 				  enum net_if_checksum_type chksum_type);
+#else /* CONFIG_NET_CHECKSUM_OFFLOAD */
+static inline bool net_if_need_calc_rx_checksum(struct net_if *iface,
+						enum net_if_checksum_type chksum_type)
+{
+	ARG_UNUSED(iface);
+	ARG_UNUSED(chksum_type);
+	return true;
+}
+#endif /* CONFIG_NET_CHECKSUM_OFFLOAD */
 
 /**
  * @brief Check if network packet checksum calculation can be avoided or not
@@ -2984,8 +3537,18 @@ bool net_if_need_calc_rx_checksum(struct net_if *iface,
  *
  * @return True if checksum needs to be calculated, false otherwise.
  */
+#if defined(CONFIG_NET_CHECKSUM_OFFLOAD)
 bool net_if_need_calc_tx_checksum(struct net_if *iface,
 				  enum net_if_checksum_type chksum_type);
+#else /* CONFIG_NET_CHECKSUM_OFFLOAD */
+static inline bool net_if_need_calc_tx_checksum(struct net_if *iface,
+						enum net_if_checksum_type chksum_type)
+{
+	ARG_UNUSED(iface);
+	ARG_UNUSED(chksum_type);
+	return true;
+}
+#endif /* CONFIG_NET_CHECKSUM_OFFLOAD */
 
 /**
  * @brief Get interface according to index
@@ -3327,6 +3890,22 @@ bool net_if_is_suspended(struct net_if *iface);
 #endif /* CONFIG_NET_POWER_MANAGEMENT */
 
 /**
+ * @brief Check if the network interface is cabled ethernet
+ *
+ * @param iface Pointer to network interface
+ *
+ * @return True if interface is cabled ethernet, False otherwise.
+ */
+bool net_if_is_ethernet(struct net_if *iface);
+
+/**
+ * @brief Get first Cabled Ethernet network interface.
+ *
+ * @return Pointer to network interface, NULL if not found.
+ */
+struct net_if *net_if_get_first_ethernet(void);
+
+/**
  * @brief Check if the network interface supports Wi-Fi.
  *
  * @param iface Pointer to network interface
@@ -3355,6 +3934,13 @@ struct net_if *net_if_get_wifi_sta(void);
  * @return Pointer to network interface, NULL if not found.
  */
 struct net_if *net_if_get_wifi_sap(void);
+
+/**
+ * @brief Get Wi-Fi NAN (Neighbor Awareness Networking) management interface.
+ *
+ * @return Pointer to network interface, NULL if not found.
+ */
+struct net_if *net_if_get_wifi_nan(void);
 
 /**
  * @brief Get network interface name.
@@ -3398,19 +3984,23 @@ int net_if_set_name(struct net_if *iface, const char *buf);
 int net_if_get_by_name(const char *name);
 
 /** @cond INTERNAL_HIDDEN */
-struct net_if_api {
+__subsystem struct net_if_driver_api {
 	void (*init)(struct net_if *iface);
 };
 
 #define NET_IF_DHCPV4_INIT						\
 	IF_ENABLED(UTIL_AND(IS_ENABLED(CONFIG_NET_DHCPV4),		\
 			    IS_ENABLED(CONFIG_NET_NATIVE_IPV4)),	\
-		   (.dhcpv4.state = NET_DHCPV4_DISABLED,))
+		   (.dhcpv4 = {						\
+			.state = NET_DHCPV4_DISABLED,			\
+			IF_ENABLED(CONFIG_NET_DHCPV4_OPTION_IPV6_ONLY_PREFERRED, \
+				   (.ipv6_only_capable = true,))	\
+		   },))
 
 #define NET_IF_DHCPV6_INIT						\
 	IF_ENABLED(UTIL_AND(IS_ENABLED(CONFIG_NET_DHCPV6),		\
 			    IS_ENABLED(CONFIG_NET_NATIVE_IPV6)),	\
-		   (.dhcpv6.state = NET_DHCPV6_DISABLED,))
+		   (.dhcpv6 = { .state = NET_DHCPV6_DISABLED },))
 
 #define NET_IF_CONFIG_INIT				\
 	.config = {					\
@@ -3437,23 +4027,19 @@ extern int net_stats_prometheus_scrape(struct prometheus_collector *collector,
 				       void *user_data);
 #endif /* CONFIG_NET_STATISTICS_VIA_PROMETHEUS */
 
-#define NET_IF_INIT(dev_id, sfx, _l2, _mtu, _num_configs)		\
+#define NET_IF_INIT(dev_id, sfx, _l2, _mtu)				\
 	static STRUCT_SECTION_ITERABLE(net_if_dev,			\
 				NET_IF_DEV_GET_NAME(dev_id, sfx)) = {	\
 		.dev = &(DEVICE_NAME_GET(dev_id)),			\
 		.l2 = &(NET_L2_GET_NAME(_l2)),				\
 		.l2_data = &(NET_L2_GET_DATA(dev_id, sfx)),		\
-		.mtu = _mtu,						\
 		.flags = {BIT(NET_IF_LOWER_UP)},			\
+		.mtu = _mtu,						\
 	};								\
-	static Z_DECL_ALIGN(struct net_if)				\
-		       NET_IF_GET_NAME(dev_id, sfx)[_num_configs]	\
-		       __used __noasan __in_section(_net_if, static,	\
-					   dev_id) = {			\
-		[0 ... (_num_configs - 1)] = {				\
-			.if_dev = &(NET_IF_DEV_GET_NAME(dev_id, sfx)),	\
-			NET_IF_CONFIG_INIT				\
-		}							\
+	static STRUCT_SECTION_ITERABLE(net_if,				\
+				NET_IF_GET_NAME(dev_id, sfx)) = {	\
+		.if_dev = &(NET_IF_DEV_GET_NAME(dev_id, sfx)),		\
+		NET_IF_CONFIG_INIT					\
 	};								\
 	IF_ENABLED(CONFIG_NET_STATISTICS_VIA_PROMETHEUS,		\
 		   (static PROMETHEUS_COLLECTOR_DEFINE(			\
@@ -3468,18 +4054,14 @@ extern int net_stats_prometheus_scrape(struct prometheus_collector *collector,
 	static STRUCT_SECTION_ITERABLE(net_if_dev,			\
 				NET_IF_DEV_GET_NAME(dev_id, sfx)) = {	\
 		.dev = &(DEVICE_NAME_GET(dev_id)),			\
-		.mtu = _mtu,						\
 		.l2 = &(NET_L2_GET_NAME(OFFLOADED_NETDEV)),		\
 		.flags = {BIT(NET_IF_LOWER_UP)},			\
+		.mtu = _mtu,						\
 	};								\
-	static Z_DECL_ALIGN(struct net_if)				\
-		NET_IF_GET_NAME(dev_id, sfx)[NET_IF_MAX_CONFIGS]	\
-		       __used __noasan __in_section(_net_if, static,	\
-					   dev_id) = {			\
-		[0 ... (NET_IF_MAX_CONFIGS - 1)] = {			\
-			.if_dev = &(NET_IF_DEV_GET_NAME(dev_id, sfx)),	\
-			NET_IF_CONFIG_INIT				\
-		}							\
+	static STRUCT_SECTION_ITERABLE(net_if,				\
+				NET_IF_GET_NAME(dev_id, sfx)) = {	\
+		.if_dev = &(NET_IF_DEV_GET_NAME(dev_id, sfx)),		\
+		NET_IF_CONFIG_INIT					\
 	};								\
 	IF_ENABLED(CONFIG_NET_STATISTICS_VIA_PROMETHEUS,		\
 		   (static PROMETHEUS_COLLECTOR_DEFINE(			\
@@ -3501,9 +4083,15 @@ extern int net_stats_prometheus_scrape(struct prometheus_collector *collector,
  * Enables to use of `NET_IF_GET` above the instantiation macro.
  *
  * @param dev_id Device ID provided to `NET_IF_INIT` or `NET_IF_OFFLOAD_INIT`
+ * @param inst Instance identifier
  */
 #define NET_IF_DECLARE(dev_id, inst) \
-	static struct net_if NET_IF_GET_NAME(dev_id, inst)[NET_IF_MAX_CONFIGS]
+	static struct net_if NET_IF_GET_NAME(dev_id, inst)
+
+#define Z_NET_DEVICE_IF_INIT_INSTANCE(dev_id, instance, l2,		\
+				      l2_ctx_type, mtu)			\
+	NET_L2_DATA_INIT(dev_id, instance, l2_ctx_type);		\
+	NET_IF_INIT(dev_id, instance, l2, mtu)
 
 #define Z_NET_DEVICE_INIT_INSTANCE(node_id, dev_id, name, instance,	\
 				   init_fn, pm, data, config, prio,	\
@@ -3513,14 +4101,51 @@ extern int net_stats_prometheus_scrape(struct prometheus_collector *collector,
 			Z_DEVICE_DT_FLAGS(node_id), pm, data,		\
 			config, POST_KERNEL, prio, api,			\
 			&Z_DEVICE_STATE_NAME(dev_id));			\
-	NET_L2_DATA_INIT(dev_id, instance, l2_ctx_type);		\
-	NET_IF_INIT(dev_id, instance, l2, mtu, NET_IF_MAX_CONFIGS)
+	Z_NET_DEVICE_IF_INIT_INSTANCE(dev_id, instance, l2,		\
+				      l2_ctx_type, mtu)
 
 #define Z_NET_DEVICE_INIT(node_id, dev_id, name, init_fn, pm, data,	\
 			  config, prio, api, l2, l2_ctx_type, mtu)	\
 	Z_NET_DEVICE_INIT_INSTANCE(node_id, dev_id, name, 0, init_fn,	\
 				   pm, data, config, prio, api, l2,	\
 				   l2_ctx_type, mtu)
+
+/**
+ * @brief Forward declaration of a network interface
+ *
+ * @param node_id Device node identifier
+ * @param instance Instance identifier
+ */
+#define NET_IF_DT_DECLARE(node_id, instance) \
+	NET_IF_DECLARE(Z_DEVICE_DT_DEV_ID(node_id), instance)
+
+/**
+ * @brief Forward declaration of a network interface
+ *
+ * @param inst instance number.  This is replaced by
+ * <tt>DT_DRV_INST(inst)</tt> in the call to NET_DEVICE_DT_ADD_IFACE.
+ * @param ... other parameters as expected by NET_DEVICE_DT_ADD_IFACE.
+ */
+#define NET_IF_DT_INST_DECLARE(inst, ...) NET_IF_DT_DECLARE(DT_DRV_INST(inst), __VA_ARGS__)
+
+/**
+ * @brief Get a network interface that was created with NET_DEVICE_DT_DEFINE or
+ * NET_DEVICE_DT_ADD_IFACE.
+ *
+ * @param node_id Device node identifier
+ * @param instance Instance identifier
+ */
+#define NET_IF_DT_GET(node_id, instance) NET_IF_GET(Z_DEVICE_DT_DEV_ID(node_id), instance)
+
+/**
+ * @brief Get a network interface that was created with NET_DEVICE_DT_DEFINE or
+ * NET_DEVICE_DT_ADD_IFACE.
+ *
+ * @param inst instance number.  This is replaced by
+ * <tt>DT_DRV_INST(inst)</tt> in the call to NET_IF_DT_GET.
+ * @param ... other parameters as expected by NET_DEVICE_DT_ADD_IFACE.
+ */
+#define NET_IF_DT_INST_GET(inst, ...) NET_IF_DT_GET(DT_DRV_INST(inst), __VA_ARGS__)
 
 /**
  * @brief Create a network interface and bind it to network device.
@@ -3545,6 +4170,31 @@ extern int net_stats_prometheus_scrape(struct prometheus_collector *collector,
 			api, l2, l2_ctx_type, mtu)			\
 	Z_NET_DEVICE_INIT(DT_INVALID_NODE, dev_id, name, init_fn, pm,	\
 			  data, config, prio, api, l2, l2_ctx_type, mtu)
+
+/**
+ * @brief Adds a second (or more) network interface(s) to a network device created with
+ * NET_DEVICE_DT_DEFINE.
+ *
+ * @param node_id The devicetree node identifier.
+ * @param l2 Network L2 layer for this network interface.
+ * @param l2_ctx_type Type of L2 context data.
+ * @param mtu Maximum transfer unit in bytes for this network interface.
+ * @param instance Instance identifier (0 is reserved for the first interface, created with
+ * NET_DEVICE_DT_DEFINE, start from 1 for additional interfaces).
+ */
+#define NET_DEVICE_DT_ADD_IFACE(node_id, l2, l2_ctx_type, mtu, instance)                           \
+	Z_NET_DEVICE_IF_INIT_INSTANCE(Z_DEVICE_DT_DEV_ID(node_id), instance, l2, l2_ctx_type, mtu)
+
+/**
+ * @brief Like NET_DEVICE_DT_ADD_IFACE for an instance of a DT_DRV_COMPAT compatible
+ *
+ * @param inst instance number.  This is replaced by
+ * <tt>DT_DRV_INST(inst)</tt> in the call to NET_DEVICE_DT_ADD_IFACE.
+ *
+ * @param ... other parameters as expected by NET_DEVICE_DT_ADD_IFACE.
+ */
+#define NET_DEVICE_DT_INST_ADD_IFACE(inst, ...) \
+	NET_DEVICE_DT_ADD_IFACE(DT_DRV_INST(inst), __VA_ARGS__)
 
 /**
  * @brief Like NET_DEVICE_INIT but taking metadata from a devicetree node.
@@ -3574,7 +4224,7 @@ extern int net_stats_prometheus_scrape(struct prometheus_collector *collector,
  * @brief Like NET_DEVICE_DT_DEFINE for an instance of a DT_DRV_COMPAT compatible
  *
  * @param inst instance number.  This is replaced by
- * <tt>DT_DRV_COMPAT(inst)</tt> in the call to NET_DEVICE_DT_DEFINE.
+ * <tt>DT_DRV_INST(inst)</tt> in the call to NET_DEVICE_DT_DEFINE.
  *
  * @param ... other parameters as expected by NET_DEVICE_DT_DEFINE.
  */
@@ -3647,7 +4297,7 @@ extern int net_stats_prometheus_scrape(struct prometheus_collector *collector,
  * compatible
  *
  * @param inst instance number.  This is replaced by
- * <tt>DT_DRV_COMPAT(inst)</tt> in the call to NET_DEVICE_DT_DEFINE_INSTANCE.
+ * <tt>DT_DRV_INST(inst)</tt> in the call to NET_DEVICE_DT_DEFINE_INSTANCE.
  *
  * @param ... other parameters as expected by NET_DEVICE_DT_DEFINE_INSTANCE.
  */
@@ -3717,7 +4367,7 @@ extern int net_stats_prometheus_scrape(struct prometheus_collector *collector,
  * compatible
  *
  * @param inst instance number.  This is replaced by
- * <tt>DT_DRV_COMPAT(inst)</tt> in the call to NET_DEVICE_DT_OFFLOAD_DEFINE.
+ * <tt>DT_DRV_INST(inst)</tt> in the call to NET_DEVICE_DT_OFFLOAD_DEFINE.
  *
  * @param ... other parameters as expected by NET_DEVICE_DT_OFFLOAD_DEFINE.
  */

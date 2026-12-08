@@ -18,7 +18,6 @@ K_HEAP_DEFINE(k_heap_test, HEAP_SIZE);
 
 #define ALLOC_SIZE_1 1024
 #define ALLOC_SIZE_2 1536
-#define ALLOC_SIZE_3 2049
 #define CALLOC_NUM   256
 #define CALLOC_SIZE  sizeof(uint32_t)
 
@@ -42,9 +41,10 @@ static void thread_alloc_heap(void *p1, void *p2, void *p3)
 
 	zassert_is_null(p, "k_heap_alloc should fail but did not");
 
-	p = (char *)k_heap_alloc(&k_heap_test, ALLOC_SIZE_2, timeout);
+	/* The aligned allocator takes the same timeout */
+	p = (char *)k_heap_aligned_alloc(&k_heap_test, 8, ALLOC_SIZE_2, timeout);
 
-	zassert_not_null(p, "k_heap_alloc failed to allocate memory");
+	zassert_not_null(p, "k_heap_aligned_alloc failed to allocate memory");
 
 	k_heap_free(&k_heap_test, p);
 }
@@ -66,6 +66,72 @@ static void thread_alloc_heap_null(void *p1, void *p2, void *p3)
 	k_heap_free(&k_heap_test, p);
 }
 
+#define DEADLINE_TICKS 5
+
+static int64_t deadline_elapsed;
+
+static void thread_alloc_heap_deadline(void *p1, void *p2, void *p3)
+{
+	int64_t deadline = k_uptime_ticks() + DEADLINE_TICKS;
+	char *p;
+
+	p = (char *)k_heap_alloc(&k_heap_test, ALLOC_SIZE_2, K_TIMEOUT_ABS_TICKS(deadline));
+	deadline_elapsed = k_uptime_ticks() - deadline;
+
+	zassert_is_null(p, "k_heap_alloc should fail but did not");
+}
+
+static void thread_alloc_heap_size(void *p1, void *p2, void *p3)
+{
+	ARG_UNUSED(p2);
+	ARG_UNUSED(p3);
+
+	size_t bytes = (size_t)(uintptr_t)p1;
+	char *p;
+
+	p = (char *)k_heap_alloc(&k_heap_test, bytes, Z_TIMEOUT_MS(200));
+
+	zassert_not_null(p, "k_heap_alloc failed to allocate memory");
+
+	k_heap_free(&k_heap_test, p);
+}
+
+/* Largest block k_heap_test can give right now */
+static size_t heap_max_alloc(void)
+{
+	size_t lo = 0, hi = HEAP_SIZE;
+
+	while (lo < hi) {
+		size_t mid = (lo + hi + 1) / 2;
+		void *p = k_heap_alloc(&k_heap_test, mid, K_NO_WAIT);
+
+		if (p != NULL) {
+			k_heap_free(&k_heap_test, p);
+			lo = mid;
+		} else {
+			hi = mid - 1;
+		}
+	}
+
+	return lo;
+}
+
+/* Start a thread waiting for a block that does not fit yet */
+static k_tid_t start_heap_waiter(size_t bytes)
+{
+	zassert_is_null(k_heap_alloc(&k_heap_test, bytes, K_NO_WAIT),
+			"%zu bytes fit already", bytes);
+
+	k_tid_t tid = k_thread_create(&tdata, tstack, STACK_SIZE,
+				      thread_alloc_heap_size, (void *)(uintptr_t)bytes, NULL, NULL,
+				      K_PRIO_PREEMPT(5), 0, K_NO_WAIT);
+
+	/* Sleep long enough for child thread to go into pending */
+	k_msleep(5);
+
+	return tid;
+}
+
 /*test cases*/
 
 /* These need to be adjacent in BSS */
@@ -73,12 +139,17 @@ volatile uint32_t heap_guard0;
 K_HEAP_DEFINE(tiny_heap, 1);
 volatile uint32_t heap_guard1;
 
-/** @brief Test a minimum-size static k_heap
- *  @ingroup k_heap_api_tests
+/**
+ * @brief Test a minimum-size static k_heap
+ *
+ * @ingroup k_heap_api_tests
  *
  * @details Create a minimum size (1-byte) static heap, verify that it
  * works to allocate that byte at runtime and that it doesn't overflow
  * its memory bounds.
+ *
+ * @see K_HEAP_DEFINE()
+ * @see k_heap_alloc()
  */
 ZTEST(k_heap_api, test_k_heap_min_size)
 {
@@ -102,51 +173,6 @@ ZTEST(k_heap_api, test_k_heap_min_size)
 
 	zassert_equal(heap_guard0, guard_bits, "heap overran buffer");
 	zassert_equal(heap_guard1, guard_bits, "heap overran buffer");
-}
-
-/**
- * @brief Test k_heap_alloc() and k_heap_free() API usage
- *
- * @ingroup k_heap_api_tests
- *
- * @details The test allocates 1024 bytes from 2048 byte heap,
- * and checks if allocation is successful or not
- *
- * @see k_heap_malloc(), k_heap_Free()
- */
-ZTEST(k_heap_api, test_k_heap_alloc)
-{
-	k_timeout_t timeout = Z_TIMEOUT_US(TIMEOUT);
-	char *p = (char *)k_heap_alloc(&k_heap_test, ALLOC_SIZE_1, timeout);
-
-	zassert_not_null(p, "k_heap_alloc operation failed");
-
-	for (int i = 0; i < ALLOC_SIZE_1; i++) {
-		p[i] = '0';
-	}
-	k_heap_free(&k_heap_test, p);
-}
-
-
-/**
- * @brief Test k_heap_alloc() and k_heap_free() API usage
- *
- * @ingroup k_heap_api_tests
- *
- * @details The test allocates 2049 bytes, which is greater than the heap
- * size(2048 bytes), and checks for NULL return from k_heap_alloc
- *
- * @see k_heap_malloc(), k_heap_Free()
- */
-ZTEST(k_heap_api, test_k_heap_alloc_fail)
-{
-
-	k_timeout_t timeout = Z_TIMEOUT_US(TIMEOUT);
-	char *p = (char *)k_heap_alloc(&k_heap_test, ALLOC_SIZE_3, timeout);
-
-	zassert_is_null(p, NULL);
-
-	k_heap_free(&k_heap_test, p);
 }
 
 /**
@@ -189,6 +215,9 @@ ZTEST(k_heap_api, test_k_heap_free)
  * param should be K_NO_WAIT, because this situation isn't allow to wait.
  *
  * @ingroup k_heap_api_tests
+ *
+ * @see k_heap_alloc()
+ * @see k_heap_free()
  */
 ZTEST(k_heap_api, test_kheap_alloc_in_isr_nowait)
 {
@@ -200,9 +229,15 @@ ZTEST(k_heap_api, test_kheap_alloc_in_isr_nowait)
  *
  * @details In main thread alloc a buffer from the heap, then run the
  * child thread. If there isn't enough space in the heap, the child thread
- * will wait timeout long until main thread free the buffer to heap.
+ * will wait timeout long until main thread free the buffer to heap. The
+ * child thread waits through k_heap_aligned_alloc(), which accepts the
+ * same timeout as k_heap_alloc().
  *
  * @ingroup k_heap_api_tests
+ *
+ * @see k_heap_alloc()
+ * @see k_heap_aligned_alloc()
+ * @see k_heap_free()
  */
 ZTEST(k_heap_api, test_k_heap_alloc_pending)
 {
@@ -240,6 +275,9 @@ ZTEST(k_heap_api, test_k_heap_alloc_pending)
  * the heap is still not enough and then return null after timeout.
  *
  * @ingroup k_heap_api_tests
+ *
+ * @see k_heap_alloc()
+ * @see k_heap_free()
  */
 ZTEST(k_heap_api, test_k_heap_alloc_pending_null)
 {
@@ -270,6 +308,40 @@ ZTEST(k_heap_api, test_k_heap_alloc_pending_null)
 	k_thread_join(tid, K_FOREVER);
 
 	k_heap_free(&k_heap_test, p);
+}
+
+/**
+ * @brief Validate that a blocked k_heap_alloc() returns at its deadline.
+ *
+ * @details A thread pends on an allocation that cannot be satisfied. When the
+ * deadline expires it must return instead of pending again. The wait uses an
+ * absolute deadline, so a second pend shows up as a second tick past it.
+ *
+ * @ingroup k_heap_api_tests
+ *
+ * @see k_heap_alloc()
+ */
+ZTEST(k_heap_api, test_k_heap_alloc_pending_deadline)
+{
+	char *p = (char *)k_heap_alloc(&k_heap_test, ALLOC_SIZE_2, K_NO_WAIT);
+
+	zassert_not_null(p, "k_heap_alloc operation failed");
+
+	k_tid_t tid = k_thread_create(&tdata, tstack, STACK_SIZE,
+				      thread_alloc_heap_deadline, NULL, NULL, NULL,
+				      K_PRIO_PREEMPT(5), 0, K_NO_WAIT);
+
+	int ret = k_thread_join(tid, K_TICKS(DEADLINE_TICKS * 4));
+
+	if (ret != 0) {
+		k_thread_abort(tid);
+	}
+	k_heap_free(&k_heap_test, p);
+
+	zassert_equal(ret, 0, "k_heap_alloc did not return");
+	zassert_true(deadline_elapsed <= 1,
+		     "k_heap_alloc returned %lld ticks past its deadline",
+		     (long long)deadline_elapsed);
 }
 
 /**
@@ -308,7 +380,7 @@ ZTEST(k_heap_api, test_k_heap_calloc)
 /**
  * @brief Test k_heap_array_get()
  *
- * @ingroup kernel_kheap_api_tests
+ * @ingroup k_heap_api_tests
  *
  * @details The test ensures that valid values are returned
  *
@@ -421,6 +493,133 @@ ZTEST(k_heap_api, test_k_heap_realloc_zero)
 }
 
 /**
+ * @brief Test k_heap_realloc() with size 0 and a timeout.
+ *
+ * @ingroup k_heap_api_tests
+ *
+ * @details The block is freed once and the call returns without waiting.
+ *
+ * @see k_heap_realloc()
+ */
+ZTEST(k_heap_api, test_k_heap_realloc_zero_timeout)
+{
+	char *p, *p2;
+	int64_t start;
+
+	p = (char *)k_heap_alloc(&k_heap_test, ALLOC_SIZE_1, K_NO_WAIT);
+	zassert_not_null(p, "k_heap_alloc operation failed");
+
+	start = k_uptime_ticks();
+	p2 = (char *)k_heap_realloc(&k_heap_test, p, 0, K_TICKS(10));
+	zassert_is_null(p2, "k_heap_realloc with size 0 should return NULL");
+	zassert_true(k_uptime_ticks() - start < 10, "k_heap_realloc with size 0 waited");
+
+	p = (char *)k_heap_alloc(&k_heap_test, HEAP_SIZE / 2, K_NO_WAIT);
+	p2 = (char *)k_heap_alloc(&k_heap_test, HEAP_SIZE / 4, K_NO_WAIT);
+	zassert_not_null(p, "k_heap_alloc operation failed");
+	zassert_not_null(p2, "k_heap_alloc operation failed");
+	k_heap_free(&k_heap_test, p2);
+	k_heap_free(&k_heap_test, p);
+}
+
+/**
+ * @brief Test that k_heap_realloc() with size 0 wakes a blocked allocation.
+ *
+ * @ingroup k_heap_api_tests
+ *
+ * @see k_heap_realloc()
+ */
+ZTEST(k_heap_api, test_k_heap_realloc_zero_wakes_waiter)
+{
+	char *p = (char *)k_heap_alloc(&k_heap_test, ALLOC_SIZE_2, K_NO_WAIT);
+
+	zassert_not_null(p, "k_heap_alloc operation failed");
+
+	k_tid_t tid = k_thread_create(&tdata, tstack, STACK_SIZE,
+				      thread_alloc_heap, NULL, NULL, NULL,
+				      K_PRIO_PREEMPT(5), 0, K_NO_WAIT);
+
+	/* Sleep long enough for child thread to go into pending */
+	k_msleep(5);
+
+	zassert_is_null(k_heap_realloc(&k_heap_test, p, 0, K_NO_WAIT),
+			"k_heap_realloc with size 0 should return NULL");
+
+	int ret = k_thread_join(tid, K_MSEC(100));
+
+	k_thread_join(tid, K_FOREVER);
+
+	zassert_equal(ret, 0, "waiter was not woken by k_heap_realloc with size 0");
+}
+
+/**
+ * @brief Test that shrinking a block with k_heap_realloc() wakes a blocked allocation.
+ *
+ * @ingroup k_heap_api_tests
+ *
+ * @see k_heap_realloc()
+ */
+ZTEST(k_heap_api, test_k_heap_realloc_shrink_wakes_waiter)
+{
+	char *p = (char *)k_heap_alloc(&k_heap_test, ALLOC_SIZE_2, K_NO_WAIT);
+
+	zassert_not_null(p, "k_heap_alloc operation failed");
+
+	k_tid_t tid = start_heap_waiter(ALLOC_SIZE_2);
+	char *p2 = (char *)k_heap_realloc(&k_heap_test, p, 16, K_NO_WAIT);
+
+	zassert_equal(p2, p, "shrinking moved the block");
+
+	int ret = k_thread_join(tid, K_MSEC(100));
+
+	k_thread_join(tid, K_FOREVER);
+	k_heap_free(&k_heap_test, p2);
+
+	zassert_equal(ret, 0, "waiter was not woken by shrinking k_heap_realloc");
+}
+
+/**
+ * @brief Test that moving a block with k_heap_realloc() wakes a blocked allocation.
+ *
+ * @ingroup k_heap_api_tests
+ *
+ * @details The block moves to the free tail of the heap, and its old place
+ * joins the free block before it, which is then large enough for the waiter.
+ *
+ * @see k_heap_realloc()
+ */
+ZTEST(k_heap_api, test_k_heap_realloc_move_wakes_waiter)
+{
+	/* Layout: [g (freed)][a][b][filler][free tail of about 280 bytes] */
+	char *g = (char *)k_heap_alloc(&k_heap_test, 240, K_NO_WAIT);
+	char *a = (char *)k_heap_alloc(&k_heap_test, 160, K_NO_WAIT);
+	char *b = (char *)k_heap_alloc(&k_heap_test, 16, K_NO_WAIT);
+	char *filler = (char *)k_heap_alloc(&k_heap_test, heap_max_alloc() - 280, K_NO_WAIT);
+
+	zassert_true((g != NULL) && (a != NULL) && (b != NULL) && (filler != NULL),
+		     "k_heap_alloc operation failed");
+	k_heap_free(&k_heap_test, g);
+
+	/* 300 bytes fit neither before a nor in the tail */
+	k_tid_t tid = start_heap_waiter(300);
+
+	/* b keeps a from growing in place, so a moves to the tail */
+	char *a2 = (char *)k_heap_realloc(&k_heap_test, a, 250, K_NO_WAIT);
+
+	zassert_not_null(a2, "k_heap_realloc operation failed");
+	zassert_not_equal(a2, a, "k_heap_realloc did not move the block");
+
+	int ret = k_thread_join(tid, K_MSEC(100));
+
+	k_thread_join(tid, K_FOREVER);
+	k_heap_free(&k_heap_test, a2);
+	k_heap_free(&k_heap_test, b);
+	k_heap_free(&k_heap_test, filler);
+
+	zassert_equal(ret, 0, "waiter was not woken by moving k_heap_realloc");
+}
+
+/**
  * @brief Test k_heap_realloc() failure case.
  *
  * @ingroup k_heap_api_tests
@@ -511,3 +710,113 @@ ZTEST(k_heap_api, test_z_k_heap_double_free)
 	 */
 	ztest_test_fail();
 }
+
+/**
+ * @brief Test initializing a memory heap at run time over a provided region
+ *
+ * @ingroup k_heap_api_tests
+ *
+ * @details Initialize a k_heap at run time over a caller-provided memory buffer
+ * with k_heap_init(), then confirm the heap is usable: a block can be allocated
+ * (and the returned memory lies within the provided region and is writable),
+ * an allocation larger than the region fails, and the block can be freed.
+ *
+ * @see k_heap_init()
+ */
+ZTEST(k_heap_api, test_k_heap_init)
+{
+	static char __aligned(8) heap_mem[1024];
+	struct k_heap runtime_heap;
+	char *p;
+
+	k_heap_init(&runtime_heap, heap_mem, sizeof(heap_mem));
+
+	/* The heap is usable: allocate a modest block from the provided region. */
+	p = k_heap_alloc(&runtime_heap, 64, K_NO_WAIT);
+	zassert_not_null(p, "allocation from a run-time initialized heap failed");
+	zassert_true(p >= heap_mem && (p + 64) <= (heap_mem + sizeof(heap_mem)),
+		     "allocated block is outside the provided memory region");
+
+	/* The memory is writable. */
+	memset(p, 0xa5, 64);
+
+	/* The heap is bounded by the provided region. */
+	zassert_is_null(k_heap_alloc(&runtime_heap, sizeof(heap_mem) * 2, K_NO_WAIT),
+			"allocation larger than the heap region should fail");
+
+	k_heap_free(&runtime_heap, p);
+}
+
+/* One (size, expectation) pair driving the parameterized alloc-size test. */
+struct heap_alloc_case {
+	size_t alloc_size;
+	bool   expect_success;
+};
+
+/**
+ * @brief Verify k_heap_alloc() succeeds within capacity and fails beyond it.
+ *
+ * @ingroup k_heap_api_tests
+ *
+ * @details
+ * Parameterized over a range of block sizes: sizes within HEAP_SIZE must
+ * allocate successfully and survive a write/read-back of a fill pattern;
+ * sizes beyond heap capacity must return NULL. Each (size, expectation) pair
+ * is reported as a separate named Twister case, so a failure pinpoints the
+ * exact size rather than a single aggregate result.
+ *
+ * Test steps:
+ * - Read the current (size, expect_success) parameter pair.
+ * - Call k_heap_alloc() for that size.
+ * - On a success case: assert non-NULL, write a per-byte pattern, read it back
+ *   to confirm no corruption, then free the block.
+ * - On a failure case: assert the call returned NULL.
+ *
+ * Expected result:
+ * - In-capacity sizes allocate, preserve data, and free cleanly.
+ * - Over-capacity sizes return NULL.
+ *
+ * @see k_heap_alloc()
+ * @see k_heap_free()
+ */
+ZTEST_P(k_heap_api, test_k_heap_alloc_size)
+{
+	const struct heap_alloc_case *tc =
+		ZTEST_GET_PARAM_PTR(struct heap_alloc_case);
+	k_timeout_t timeout = Z_TIMEOUT_US(TIMEOUT);
+	char *p = (char *)k_heap_alloc(&k_heap_test, tc->alloc_size, timeout);
+
+	if (tc->expect_success) {
+		zassert_not_null(p, "k_heap_alloc(%zu) failed unexpectedly",
+				 tc->alloc_size);
+		for (size_t i = 0; i < tc->alloc_size; i++) {
+			p[i] = (char)(i & 0xFFU);
+		}
+		for (size_t i = 0; i < tc->alloc_size; i++) {
+			zassert_equal((uint8_t)p[i], (uint8_t)(i & 0xFFU),
+				      "data corruption at offset %zu", i);
+		}
+		k_heap_free(&k_heap_test, p);
+	} else {
+		zassert_is_null(p, "k_heap_alloc(%zu) succeeded unexpectedly",
+				tc->alloc_size);
+	}
+}
+
+static const struct heap_alloc_case heap_size_cases[] = {
+	/* --- sizes that must succeed (well within HEAP_SIZE=2048) --- */
+	{1U,    true},
+	{16U,   true},
+	{64U,   true},
+	{256U,  true},
+	{512U,  true},
+	{1024U, true},
+	{1536U, true},
+	/* --- sizes that must fail (exceed heap capacity) --- */
+	{2049U, false},
+	{4096U, false},
+};
+
+ZTEST_DEFINE_PARAM_VALUES_ARRAY(heap_alloc_sizes, heap_size_cases);
+ZTEST_INSTANTIATE_TEST_SUITE_P(sizes, k_heap_api,
+			       test_k_heap_alloc_size, heap_alloc_sizes);

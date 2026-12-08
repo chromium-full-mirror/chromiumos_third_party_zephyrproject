@@ -10,8 +10,8 @@
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 
 / {
-	model = "MXChip AZ3166 IoT Developer Kit";
 	compatible = "mxchip,az3166_iotdevkit";
+	model = "MXChip AZ3166 IoT Developer Kit";
 
 	aliases {
 		led0 = &user_led;
@@ -91,13 +91,13 @@
 		compatible = "gpio-keys";
 
 		button_a: button_a {
-			gpios = <&gpioa 4 (GPIO_ACTIVE_LOW | GPIO_PULL_DOWN)>;
+			gpios = <&gpioa 4 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
 			label = "Button A";
 			zephyr,code = <INPUT_KEY_A>;
 		};
 
 		button_b: button_b {
-			gpios = <&gpioa 10 (GPIO_ACTIVE_LOW | GPIO_PULL_DOWN)>;
+			gpios = <&gpioa 10 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
 			label = "Button B";
 			zephyr,code = <INPUT_KEY_B>;
 		};
@@ -147,31 +147,18 @@
 &i2c1 {
 	pinctrl-0 = <&i2c1_scl_pb8 &i2c1_sda_pb9>;
 	pinctrl-names = "default";
+	scl-gpios = <&gpiob 8 GPIO_ACTIVE_HIGH>;
+	sda-gpios = <&gpiob 9 GPIO_ACTIVE_HIGH>;
 	clock-frequency = <I2C_BITRATE_FAST>;
 	status = "okay";
-
-	lsm6dsl: lsm6dsl@6a {
-		compatible = "st,lsm6dsl";
-		reg = <0x6a>;
-	};
-
-	hts221@5f {
-		compatible = "st,hts221";
-		reg = <0x5f>;
-	};
 
 	lis2mdl@1e {
 		compatible = "st,lis2mdl";
 		reg = <0x1e>;
 	};
 
-	lps22hb-press@5c {
-		compatible = "st,lps22hb-press";
-		reg = <0x5c>;
-	};
-
 	ssd1306: ssd1306@3c {
-		compatible = "solomon,ssd1306fb";
+		compatible = "solomon,ssd1306";
 		reg = <0x3c>;
 		width = <128>;
 		height = <64>;
@@ -186,6 +173,21 @@
 
 		reset-gpios = <&gpioa 8 GPIO_ACTIVE_HIGH>;
 	};
+
+	lps22hb-press@5c {
+		compatible = "st,lps22hb-press";
+		reg = <0x5c>;
+	};
+
+	hts221@5f {
+		compatible = "st,hts221";
+		reg = <0x5f>;
+	};
+
+	lsm6dsl: lsm6dsl@6a {
+		compatible = "st,lsm6dsl";
+		reg = <0x6a>;
+	};
 };
 
 &spi1 {
@@ -199,9 +201,9 @@
 	status = "okay";
 
 	pwm2: pwm {
-		status = "okay";
 		pinctrl-0 = <&tim2_ch2_pb3>;
 		pinctrl-names = "default";
+		status = "okay";
 	};
 };
 
@@ -210,9 +212,9 @@
 	status = "okay";
 
 	pwm3: pwm {
-		status = "okay";
 		pinctrl-0 = <&tim3_ch1_pb4 &tim3_ch2_pc7>;
 		pinctrl-names = "default";
+		status = "okay";
 	};
 };
 

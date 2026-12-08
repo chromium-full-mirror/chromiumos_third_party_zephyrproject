@@ -440,7 +440,6 @@ static void provisioner_setup(void)
 		.node_added = prov_node_added,
 	};
 	uint8_t primary_netkey[16] = { 0xad, 0xde, 0xfa, 0x32 };
-	struct bt_mesh_cdb_subnet *subnet;
 	uint8_t status;
 	int err;
 
@@ -451,15 +450,6 @@ static void provisioner_setup(void)
 	ASSERT_OK(bt_mesh_cdb_create(primary_netkey));
 	ASSERT_OK(bt_mesh_provision(primary_netkey, 0, test_flags, test_ividx, TEST_PROV_ADDR,
 				    test_prov_devkey));
-
-	/* Adding a subnet for test_netkey as it is not primary. */
-	subnet = bt_mesh_cdb_subnet_alloc(test_netkey_idx);
-	ASSERT_TRUE(subnet != NULL);
-	err = bt_mesh_cdb_subnet_key_import(subnet, 0, test_netkey);
-	if (err) {
-		FAIL("Unable to import test_netkey (err: %d)", err);
-	}
-	bt_mesh_cdb_subnet_store(subnet);
 
 	err = bt_mesh_cfg_cli_net_key_add(0, TEST_PROV_ADDR, test_netkey_idx, test_netkey, &status);
 	if (err || status) {
@@ -777,6 +767,9 @@ static void node_configuration_check(const struct access_cfg (*cfg)[2])
 			ASSERT_EQUAL((*cfg)[m].appkeys[i], appkeys[i]);
 		}
 
+		/* Sleep here to avoid packet collision. */
+		k_sleep(K_MSEC(100));
+
 		if (!vnd) {
 			err = bt_mesh_cfg_cli_mod_sub_get(test_netkey_idx, TEST_ADDR, TEST_ADDR,
 						      TEST_MOD_ID, &status, subs, &subs_count);
@@ -794,6 +787,9 @@ static void node_configuration_check(const struct access_cfg (*cfg)[2])
 			ASSERT_EQUAL((*cfg)[m].subs[i], subs[i]);
 		}
 
+		/* Sleep here to avoid packet collision. */
+		k_sleep(K_MSEC(100));
+
 		struct bt_mesh_cfg_cli_mod_pub pub_params = {};
 
 		if (!vnd) {
@@ -809,6 +805,9 @@ static void node_configuration_check(const struct access_cfg (*cfg)[2])
 		}
 
 		check_mod_pub_params(&(*cfg)[m].pub_params, &pub_params);
+
+		/* Sleep here to avoid packet collision. */
+		k_sleep(K_MSEC(100));
 	}
 }
 

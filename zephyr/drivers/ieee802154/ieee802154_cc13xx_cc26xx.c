@@ -133,6 +133,8 @@ ieee802154_cc13xx_cc26xx_get_capabilities(const struct device *dev)
 
 static int ieee802154_cc13xx_cc26xx_cca(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct ieee802154_cc13xx_cc26xx_data *drv_data = dev->data;
 	RF_Stat status;
 
@@ -172,14 +174,19 @@ static inline int ieee802154_cc13xx_cc26xx_channel_to_frequency(
 	}
 }
 
-static int ieee802154_cc13xx_cc26xx_set_channel(const struct device *dev,
-						uint16_t channel)
+static int ieee802154_cc13xx_cc26xx_do_set_channel(const struct device *dev,
+						uint16_t channel, bool force)
 {
 	int ret;
 	RF_CmdHandle cmd_handle;
 	RF_EventMask reason;
 	uint16_t freq, fract;
 	struct ieee802154_cc13xx_cc26xx_data *drv_data = dev->data;
+
+	/* Only stop radio operations and setup RX operations if really needed */
+	if (channel == drv_data->cmd_ieee_rx.channel && !force) {
+		return 0;
+	}
 
 	ret = ieee802154_cc13xx_cc26xx_channel_to_frequency(channel, &freq, &fract);
 	if (ret < 0) {
@@ -218,12 +225,21 @@ static int ieee802154_cc13xx_cc26xx_set_channel(const struct device *dev,
 		ret = -EIO;
 		goto out;
 	}
+	drv_data->rx_handle = cmd_handle;
 
 	ret = 0;
 
 out:
 	k_mutex_unlock(&drv_data->tx_mutex);
 	return ret;
+}
+
+static int ieee802154_cc13xx_cc26xx_set_channel(const struct device *dev,
+						uint16_t channel)
+{
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
+	return ieee802154_cc13xx_cc26xx_do_set_channel(dev, channel, false);
 }
 
 /* TODO remove when rf driver bugfix is pulled in */
@@ -240,7 +256,7 @@ static int ieee802154_cc13xx_cc26xx_reset_channel(
 
 	LOG_DBG("re-setting channel to %u", channel);
 
-	return ieee802154_cc13xx_cc26xx_set_channel(dev, channel);
+	return ieee802154_cc13xx_cc26xx_do_set_channel(dev, channel, true);
 }
 
 static int
@@ -248,11 +264,17 @@ ieee802154_cc13xx_cc26xx_filter(const struct device *dev, bool set,
 				enum ieee802154_filter_type type,
 				const struct ieee802154_filter *filter)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct ieee802154_cc13xx_cc26xx_data *drv_data = dev->data;
+	RF_CmdHandle cmd_handle;
+	int ret = 0;
 
 	if (!set) {
 		return -ENOTSUP;
 	}
+
+	RF_cancelCmd(drv_data->rf_handle, drv_data->rx_handle, 0);
 
 	if (type == IEEE802154_FILTER_TYPE_IEEE_ADDR) {
 		memcpy((uint8_t *)&drv_data->cmd_ieee_rx.localExtAddr,
@@ -263,15 +285,28 @@ ieee802154_cc13xx_cc26xx_filter(const struct device *dev, bool set,
 	} else if (type == IEEE802154_FILTER_TYPE_PAN_ID) {
 		drv_data->cmd_ieee_rx.localPanID = filter->pan_id;
 	} else {
-		return -ENOTSUP;
+		ret = -ENOTSUP;
 	}
 
-	return 0;
+	/* Run BG receive process with requested filter updated */
+	drv_data->cmd_ieee_rx.status = IDLE;
+	cmd_handle = RF_scheduleCmd(drv_data->rf_handle,
+		(RF_Op *)&drv_data->cmd_ieee_rx, RF_PriorityNormal,
+		cmd_ieee_rx_callback, RF_EventRxEntryDone);
+	if (cmd_handle < 0) {
+		LOG_ERR("Failed to post RX command (%d)", cmd_handle);
+		return -EIO;
+	}
+	drv_data->rx_handle = cmd_handle;
+
+	return ret;
 }
 
 static int ieee802154_cc13xx_cc26xx_set_txpower(const struct device *dev,
 						int16_t dbm)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	RF_Stat status;
 	const RF_TxPowerTable_Entry *table;
 	struct ieee802154_cc13xx_cc26xx_data *drv_data = dev->data;
@@ -301,6 +336,8 @@ static int ieee802154_cc13xx_cc26xx_tx(const struct device *dev,
 				       struct net_pkt *pkt,
 				       struct net_buf *frag)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	int r;
 	RF_EventMask reason;
 	RF_ScheduleCmdParams sched_params = {
@@ -311,7 +348,7 @@ static int ieee802154_cc13xx_cc26xx_tx(const struct device *dev,
 	int retry = CONFIG_IEEE802154_CC13XX_CC26XX_RADIO_TX_RETRIES;
 
 	if (mode != IEEE802154_TX_MODE_CSMA_CA) {
-		NET_ERR("TX mode %d not supported", mode);
+		LOG_ERR("TX mode %d not supported", mode);
 		return -ENOTSUP;
 	}
 
@@ -406,8 +443,16 @@ static void ieee802154_cc13xx_cc26xx_rx_done(
 
 	for (int i = 0; i < CC13XX_CC26XX_NUM_RX_BUF; i++) {
 		if (drv_data->rx_entry[i].status == DATA_ENTRY_FINISHED) {
-			/* rx_data contains length, psdu, fcs, rssi, corr */
+			/* rx_data contains length, psdu, fcs, rssi, corr.
+			 * The two trailing len-- post-decrements and optional
+			 * len -= 2 underflow uint8_t when len < 4; reject early.
+			 */
 			len = drv_data->rx_data[i][0];
+			if (len < 4U) {
+				LOG_WRN("Frame too short");
+				drv_data->rx_entry[i].status = DATA_ENTRY_PENDING;
+				continue;
+			}
 			sdu = drv_data->rx_data[i] + 1;
 			seq = drv_data->rx_data[i][3];
 			corr = drv_data->rx_data[i][len--] & 0x3F;
@@ -488,6 +533,8 @@ static int ieee802154_cc13xx_cc26xx_stop(const struct device *dev)
  */
 static int ieee802154_cc13xx_cc26xx_stop_if(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct ieee802154_cc13xx_cc26xx_data *drv_data = dev->data;
 	int ret;
 
@@ -543,6 +590,8 @@ int ieee802154_cc13xx_cc26xx_ed_scan(const struct device *dev,
 				     uint16_t duration,
 				     energy_scan_done_cb_t done_cb)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	int ret = 0;
 	int channel;
 	RF_EventMask reason;
@@ -619,6 +668,9 @@ static void ieee802154_cc13xx_cc26xx_data_init(const struct device *dev)
 static void ieee802154_cc13xx_cc26xx_iface_init(struct net_if *iface)
 {
 	const struct device *dev = net_if_get_device(iface);
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct ieee802154_cc13xx_cc26xx_data *drv_data = dev->data;
 
 	net_if_set_link_addr(iface, drv_data->mac, sizeof(drv_data->mac),
@@ -629,7 +681,7 @@ static void ieee802154_cc13xx_cc26xx_iface_init(struct net_if *iface)
 	ieee802154_init(iface);
 }
 
-static const struct ieee802154_radio_api ieee802154_cc13xx_cc26xx_radio_api = {
+static DEVICE_API(ieee802154_radio, ieee802154_cc13xx_cc26xx_radio_api) = {
 	.iface_api.init = ieee802154_cc13xx_cc26xx_iface_init,
 
 	.get_capabilities = ieee802154_cc13xx_cc26xx_get_capabilities,
@@ -653,6 +705,8 @@ static RF_Mode rf_mode = {
 
 static int ieee802154_cc13xx_cc26xx_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	RF_Params rf_params;
 	RF_EventMask reason;
 	struct ieee802154_cc13xx_cc26xx_data *drv_data = dev->data;

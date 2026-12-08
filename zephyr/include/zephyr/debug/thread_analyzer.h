@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef __STACK_SIZE_ANALYZER_H
-#define __STACK_SIZE_ANALYZER_H
+#ifndef ZEPHYR_INCLUDE_DEBUG_THREAD_ANALYZER_H_
+#define ZEPHYR_INCLUDE_DEBUG_THREAD_ANALYZER_H_
 
 #include <stddef.h>
 #include <zephyr/kernel/thread.h>
@@ -50,6 +50,9 @@ struct thread_analyzer_info {
 
 	/** Privileged stack size in used */
 	size_t priv_stack_used;
+#endif
+#ifdef CONFIG_THREAD_ANALYZER_PRINT_THREAD_PRIORITY
+	int8_t prio;
 #endif
 };
 
@@ -99,6 +102,15 @@ void thread_analyzer_stack_safety_handler_set(thread_analyzer_stack_safety_handl
  */
 typedef void (*thread_analyzer_cb)(struct thread_analyzer_info *info);
 
+/** @brief Thread analyzer stack size callback function
+ *
+ *  Callback function with thread analysis information and user data pointer.
+ *
+ *  @param info Thread analysis information.
+ *  @param user_data User provided context
+ */
+typedef void (*thread_analyzer_cb_user_data)(struct thread_analyzer_info *info, void *user_data);
+
 /** @brief Run the thread analyzer and provide information to the callback
  *
  *  This function analyzes the current state for all threads and calls
@@ -110,6 +122,18 @@ typedef void (*thread_analyzer_cb)(struct thread_analyzer_info *info);
  *  @param cpu cpu to analyze, ignored if THREAD_ANALYZER_AUTO_SEPARATE_CORES=n
  */
 void thread_analyzer_run(thread_analyzer_cb cb, unsigned int cpu);
+
+/** @brief Run the thread analyzer and provide information to the callback
+ *
+ *  Same behaviour as @ref thread_analyzer_run with the addition of an arbitrary
+ *  user data pointer.
+ *
+ *  @param cb The callback function handler
+ *  @param cpu cpu to analyze, ignored if THREAD_ANALYZER_AUTO_SEPARATE_CORES=n
+ *  @param user_data User provided callback context
+ */
+void thread_analyzer_run_with_user_data(thread_analyzer_cb_user_data cb, unsigned int cpu,
+					void *user_data);
 
 /** @brief Run the thread analyzer and print stack size statistics.
  *
@@ -128,4 +152,4 @@ void thread_analyzer_print(unsigned int cpu);
 }
 #endif
 
-#endif /* __STACK_SIZE_ANALYZER_H */
+#endif /* ZEPHYR_INCLUDE_DEBUG_THREAD_ANALYZER_H_ */

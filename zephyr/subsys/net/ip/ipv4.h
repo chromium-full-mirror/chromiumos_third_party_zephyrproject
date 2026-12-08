@@ -388,6 +388,36 @@ void net_ipv4_frag_foreach(net_ipv4_frag_cb_t cb, void *user_data);
  */
 enum net_verdict net_ipv4_prepare_for_send(struct net_pkt *pkt);
 
+/**
+ * @brief Check if an IPv4 packet has a next hop on the interface.
+ *
+ * An interface that resolves the next hop with ARP sends a packet off-link
+ * only through a route or the gateway, and drops it when it has neither.
+ * Other interfaces hand off-link packets to the link as is.
+ *
+ * @param iface Interface the packet is sent on
+ * @param src Source address of the packet, or NULL if not known yet
+ * @param dst Destination address of the packet
+ *
+ * @return False if the packet would be dropped for want of a next hop,
+ *         true otherwise.
+ */
+#if defined(CONFIG_NET_NATIVE_IPV4)
+bool net_ipv4_has_next_hop(struct net_if *iface, const struct net_in_addr *src,
+			   const struct net_in_addr *dst);
+#else
+static inline bool net_ipv4_has_next_hop(struct net_if *iface,
+					 const struct net_in_addr *src,
+					 const struct net_in_addr *dst)
+{
+	ARG_UNUSED(iface);
+	ARG_UNUSED(src);
+	ARG_UNUSED(dst);
+
+	return true;
+}
+#endif
+
 #if defined(CONFIG_NET_NATIVE_IPV4)
 /**
  * @brief Initialises IPv4
@@ -450,7 +480,16 @@ int net_ipv4_acd_start(struct net_if *iface, struct net_if_addr *ifaddr);
  * @param iface Network interface the address belongs to.
  * @param ifaddr IPv4 address to probe.
  */
+#if defined(CONFIG_NET_IPV4_ACD)
 void net_ipv4_acd_cancel(struct net_if *iface, struct net_if_addr *ifaddr);
+#else
+static inline void net_ipv4_acd_cancel(struct net_if *iface,
+				       struct net_if_addr *ifaddr)
+{
+	ARG_UNUSED(iface);
+	ARG_UNUSED(ifaddr);
+}
+#endif /* CONFIG_NET_IPV4_ACD */
 
 /**
  * @brief Notify no conflict was detected for an IPv4 address.
@@ -467,11 +506,6 @@ void net_if_ipv4_acd_succeeded(struct net_if *iface, struct net_if_addr *ifaddr)
  * @param ifaddr IPv4 address.
  */
 void net_if_ipv4_acd_failed(struct net_if *iface, struct net_if_addr *ifaddr);
-
-/**
- * @brief Initialize IPv4 address conflict detection module.
- */
-void net_ipv4_acd_init(void);
 
 /**
  * @brief Process ARP packet in terms of conflict detection.

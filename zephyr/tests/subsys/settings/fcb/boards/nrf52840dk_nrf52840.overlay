@@ -8,13 +8,10 @@
 
 &flash0 {
 	partitions {
-		compatible = "fixed-partitions";
-		#address-cells = <1>;
-		#size-cells = <1>;
-
 		storage_partition: partition@de000 {
-			label = "storage";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x000de000 0x00010000>;
+			label = "storage";
 		};
 	};
 };

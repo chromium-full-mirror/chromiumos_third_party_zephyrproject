@@ -5,7 +5,7 @@
  *****************************************************************************
  * @attention
  *
- * Copyright (c) 2018-2025 STMicroelectronics.
+ * Copyright (c) 2018-2026 STMicroelectronics.
  * All rights reserved.
  *
  * This software is licensed under terms that can be found in the LICENSE file
@@ -2877,6 +2877,31 @@ typedef __PACKED_STRUCT
 
 typedef __PACKED_STRUCT
 {
+  uint8_t Enable;
+} aci_hal_pta_enable_cp0;
+
+typedef __PACKED_STRUCT
+{
+  uint8_t Status;
+} aci_hal_pta_enable_rp0;
+
+typedef __PACKED_STRUCT
+{
+  uint8_t Mode;
+  uint16_t Handle;
+  uint32_t Priority;
+  uint32_t Priority_Mask;
+  uint8_t Slots_Number;
+  uint8_t Limit_Timeout;
+} aci_hal_pta_set_priority_cp0;
+
+typedef __PACKED_STRUCT
+{
+  uint8_t Status;
+} aci_hal_pta_set_priority_rp0;
+
+typedef __PACKED_STRUCT
+{
   uint8_t Status;
 } aci_gap_set_non_discoverable_rp0;
 
@@ -3106,11 +3131,6 @@ typedef __PACKED_STRUCT
 
 typedef __PACKED_STRUCT
 {
-  uint8_t Status;
-} aci_gap_configure_filter_accept_list_rp0;
-
-typedef __PACKED_STRUCT
-{
   uint16_t Connection_Handle;
   uint8_t Reason;
 } aci_gap_terminate_cp0;
@@ -3140,32 +3160,6 @@ typedef __PACKED_STRUCT
   uint16_t LE_Scan_Interval;
   uint16_t LE_Scan_Window;
   uint8_t Own_Address_Type;
-  uint8_t Filter_Duplicates;
-} aci_gap_start_limited_discovery_proc_cp0;
-
-typedef __PACKED_STRUCT
-{
-  uint8_t Status;
-} aci_gap_start_limited_discovery_proc_rp0;
-
-typedef __PACKED_STRUCT
-{
-  uint16_t LE_Scan_Interval;
-  uint16_t LE_Scan_Window;
-  uint8_t Own_Address_Type;
-  uint8_t Filter_Duplicates;
-} aci_gap_start_general_discovery_proc_cp0;
-
-typedef __PACKED_STRUCT
-{
-  uint8_t Status;
-} aci_gap_start_general_discovery_proc_rp0;
-
-typedef __PACKED_STRUCT
-{
-  uint16_t LE_Scan_Interval;
-  uint16_t LE_Scan_Window;
-  uint8_t Own_Address_Type;
   uint16_t Conn_Interval_Min;
   uint16_t Conn_Interval_Max;
   uint16_t Conn_Latency;
@@ -3180,38 +3174,6 @@ typedef __PACKED_STRUCT
 {
   uint8_t Status;
 } aci_gap_start_auto_connection_establish_proc_rp0;
-
-typedef __PACKED_STRUCT
-{
-  uint8_t LE_Scan_Type;
-  uint16_t LE_Scan_Interval;
-  uint16_t LE_Scan_Window;
-  uint8_t Own_Address_Type;
-  uint8_t Scanning_Filter_Policy;
-  uint8_t Filter_Duplicates;
-} aci_gap_start_general_connection_establish_proc_cp0;
-
-typedef __PACKED_STRUCT
-{
-  uint8_t Status;
-} aci_gap_start_general_connection_establish_proc_rp0;
-
-typedef __PACKED_STRUCT
-{
-  uint8_t LE_Scan_Type;
-  uint16_t LE_Scan_Interval;
-  uint16_t LE_Scan_Window;
-  uint8_t Own_Address_Type;
-  uint8_t Scanning_Filter_Policy;
-  uint8_t Filter_Duplicates;
-  uint8_t Num_of_Peer_Entries;
-  Peer_Entry_t Peer_Entry[(BLE_CMD_MAX_PARAM_LEN - 9)/sizeof(Peer_Entry_t)];
-} aci_gap_start_selective_connection_establish_proc_cp0;
-
-typedef __PACKED_STRUCT
-{
-  uint8_t Status;
-} aci_gap_start_selective_connection_establish_proc_rp0;
 
 typedef __PACKED_STRUCT
 {
@@ -3290,21 +3252,6 @@ typedef __PACKED_STRUCT
 {
   uint8_t Status;
 } aci_gap_set_broadcast_mode_rp0;
-
-typedef __PACKED_STRUCT
-{
-  uint16_t LE_Scan_Interval;
-  uint16_t LE_Scan_Window;
-  uint8_t LE_Scan_Type;
-  uint8_t Own_Address_Type;
-  uint8_t Filter_Duplicates;
-  uint8_t Scanning_Filter_Policy;
-} aci_gap_start_observation_proc_cp0;
-
-typedef __PACKED_STRUCT
-{
-  uint8_t Status;
-} aci_gap_start_observation_proc_rp0;
 
 typedef __PACKED_STRUCT
 {
@@ -3586,12 +3533,12 @@ typedef __PACKED_STRUCT
   uint8_t Scanning_Filter_Policy;
   uint8_t Scanning_PHYs;
   Scan_Param_Phy_t Scan_Param_Phy[2];
-} aci_gap_ext_start_scan_cp0;
+} aci_gap_start_scan_cp0;
 
 typedef __PACKED_STRUCT
 {
   uint8_t Status;
-} aci_gap_ext_start_scan_rp0;
+} aci_gap_start_scan_rp0;
 
 typedef __PACKED_STRUCT
 {
@@ -4015,56 +3962,6 @@ typedef __PACKED_STRUCT
 {
   uint16_t Connection_Handle;
   uint16_t Attr_Handle;
-  uint16_t Val_Offset;
-  uint8_t Attribute_Val_Length;
-  uint8_t Attribute_Val[BLE_CMD_MAX_PARAM_LEN - 7];
-} aci_gatt_write_long_char_desc_cp0;
-
-typedef __PACKED_STRUCT
-{
-  uint8_t Status;
-} aci_gatt_write_long_char_desc_rp0;
-
-typedef __PACKED_STRUCT
-{
-  uint16_t Connection_Handle;
-  uint16_t Attr_Handle;
-  uint16_t Val_Offset;
-} aci_gatt_read_long_char_desc_cp0;
-
-typedef __PACKED_STRUCT
-{
-  uint8_t Status;
-} aci_gatt_read_long_char_desc_rp0;
-
-typedef __PACKED_STRUCT
-{
-  uint16_t Connection_Handle;
-  uint16_t Attr_Handle;
-  uint8_t Attribute_Val_Length;
-  uint8_t Attribute_Val[BLE_CMD_MAX_PARAM_LEN - 5];
-} aci_gatt_write_char_desc_cp0;
-
-typedef __PACKED_STRUCT
-{
-  uint8_t Status;
-} aci_gatt_write_char_desc_rp0;
-
-typedef __PACKED_STRUCT
-{
-  uint16_t Connection_Handle;
-  uint16_t Attr_Handle;
-} aci_gatt_read_char_desc_cp0;
-
-typedef __PACKED_STRUCT
-{
-  uint8_t Status;
-} aci_gatt_read_char_desc_rp0;
-
-typedef __PACKED_STRUCT
-{
-  uint16_t Connection_Handle;
-  uint16_t Attr_Handle;
   uint8_t Attribute_Val_Length;
   uint8_t Attribute_Val[BLE_CMD_MAX_PARAM_LEN - 5];
 } aci_gatt_write_without_resp_cp0;
@@ -4073,19 +3970,6 @@ typedef __PACKED_STRUCT
 {
   uint8_t Status;
 } aci_gatt_write_without_resp_rp0;
-
-typedef __PACKED_STRUCT
-{
-  uint16_t Connection_Handle;
-  uint16_t Attr_Handle;
-  uint8_t Attribute_Val_Length;
-  uint8_t Attribute_Val[BLE_CMD_MAX_PARAM_LEN - 5];
-} aci_gatt_signed_write_without_resp_cp0;
-
-typedef __PACKED_STRUCT
-{
-  uint8_t Status;
-} aci_gatt_signed_write_without_resp_rp0;
 
 typedef __PACKED_STRUCT
 {
@@ -4105,22 +3989,25 @@ typedef __PACKED_STRUCT
   uint8_t Error_Code;
   uint8_t Attribute_Val_Length;
   uint8_t Attribute_Val[BLE_CMD_MAX_PARAM_LEN - 7];
-} aci_gatt_write_resp_cp0;
+} aci_gatt_permit_write_cp0;
 
 typedef __PACKED_STRUCT
 {
   uint8_t Status;
-} aci_gatt_write_resp_rp0;
+} aci_gatt_permit_write_rp0;
 
 typedef __PACKED_STRUCT
 {
   uint16_t Connection_Handle;
-} aci_gatt_allow_read_cp0;
+  uint8_t Read_status;
+  uint8_t Error_Code;
+  uint16_t Attr_Handle;
+} aci_gatt_permit_read_cp0;
 
 typedef __PACKED_STRUCT
 {
   uint8_t Status;
-} aci_gatt_allow_read_rp0;
+} aci_gatt_permit_read_rp0;
 
 typedef __PACKED_STRUCT
 {
@@ -4166,6 +4053,22 @@ typedef __PACKED_STRUCT
 
 typedef __PACKED_STRUCT
 {
+  uint16_t Connection_Handle;
+  uint16_t Attr_Handle;
+  uint16_t Offset;
+  uint16_t Value_Length_Requested;
+} aci_gatt_get_attribute_value_cp0;
+
+typedef __PACKED_STRUCT
+{
+  uint8_t Status;
+  uint16_t Length;
+  uint16_t Value_Length;
+  uint8_t Value[(BLE_EVT_MAX_PARAM_LEN - 3) - 5];
+} aci_gatt_get_attribute_value_rp0;
+
+typedef __PACKED_STRUCT
+{
   uint16_t Conn_Handle_To_Notify;
   uint16_t Service_Handle;
   uint16_t Char_Handle;
@@ -4180,17 +4083,6 @@ typedef __PACKED_STRUCT
 {
   uint8_t Status;
 } aci_gatt_update_char_value_ext_rp0;
-
-typedef __PACKED_STRUCT
-{
-  uint16_t Connection_Handle;
-  uint8_t Error_Code;
-} aci_gatt_deny_read_cp0;
-
-typedef __PACKED_STRUCT
-{
-  uint8_t Status;
-} aci_gatt_deny_read_rp0;
 
 typedef __PACKED_STRUCT
 {
@@ -4232,6 +4124,35 @@ typedef __PACKED_STRUCT
 {
   uint8_t Status;
 } aci_gatt_read_multiple_var_char_value_rp0;
+
+typedef __PACKED_STRUCT
+{
+  uint16_t Connection_Handle;
+  uint16_t Attr_Handle;
+  uint8_t Signed_Mode;
+  uint16_t Data_Length;
+  uint32_t Data_Pointer;
+} aci_gatt_write_without_resp_ext_cp0;
+
+typedef __PACKED_STRUCT
+{
+  uint8_t Status;
+} aci_gatt_write_without_resp_ext_rp0;
+
+typedef __PACKED_STRUCT
+{
+  uint16_t Connection_Handle;
+  uint16_t Attr_Handle;
+  uint8_t Write_Mode;
+  uint16_t Val_Offset;
+  uint16_t Data_Length;
+  uint32_t Data_Pointer;
+} aci_gatt_write_with_resp_ext_cp0;
+
+typedef __PACKED_STRUCT
+{
+  uint8_t Status;
+} aci_gatt_write_with_resp_ext_rp0;
 
 typedef __PACKED_STRUCT
 {
@@ -5039,27 +4960,10 @@ typedef __PACKED_STRUCT
 
 typedef __PACKED_STRUCT
 {
-  uint8_t Last_State;
-  uint8_t Next_State;
-  uint32_t Next_State_SysTime;
-  uint8_t Last_State_Slot;
-  uint8_t Next_State_Slot;
-} aci_hal_end_of_radio_activity_event_rp0;
-
-typedef __PACKED_STRUCT
-{
   uint8_t Warning_Type;
   uint8_t Data_Length;
   uint8_t Data[(BLE_EVT_MAX_PARAM_LEN - 2) - 2];
 } aci_warning_event_rp0;
-
-typedef __PACKED_STRUCT
-{
-  uint8_t Group_Id;
-  uint32_t Next_Anchor_Point;
-  uint32_t Time_Stamp;
-  uint32_t Next_Sdu_Delivery_Timeout;
-} aci_hal_sync_event_rp0;
 
 typedef __PACKED_STRUCT
 {
@@ -5071,6 +4975,7 @@ typedef __PACKED_STRUCT
 typedef __PACKED_STRUCT
 {
   uint16_t Connection_Handle;
+  uint8_t IO_Capability;
 } aci_gap_pass_key_req_event_rp0;
 
 typedef __PACKED_STRUCT
@@ -5414,6 +5319,23 @@ typedef __PACKED_STRUCT
   uint16_t Attribute_Value_Length;
   uint8_t Attribute_Value[(BLE_EVT_MAX_PARAM_LEN - 2) - 8];
 } aci_gatt_notification_ext_event_rp0;
+
+typedef __PACKED_STRUCT
+{
+  uint8_t Last_State;
+  uint8_t Next_State;
+  uint32_t Next_State_SysTime;
+  uint8_t Last_State_Slot;
+  uint8_t Next_State_Slot;
+} aci_hal_end_of_radio_activity_event_rp0;
+
+typedef __PACKED_STRUCT
+{
+  uint8_t Group_Id;
+  uint32_t Next_Anchor_Point;
+  uint32_t Time_Stamp;
+  uint32_t Next_Sdu_Delivery_Timeout;
+} aci_hal_sync_event_rp0;
 
 
 #endif /* BLE_TYPES_H__ */

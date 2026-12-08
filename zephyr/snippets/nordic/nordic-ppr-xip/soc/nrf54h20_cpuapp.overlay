@@ -9,5 +9,6 @@
 };
 
 &uart135 {
+	interrupt-parent = <&cpuppr_clic>;
 	status = "reserved";
 };

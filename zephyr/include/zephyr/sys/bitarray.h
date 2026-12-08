@@ -19,8 +19,12 @@ extern "C" {
 
 /**
  * @file
+ * @brief Header file for the bit array API.
+ * @ingroup bitarray_apis
  *
  * @defgroup bitarray_apis Bit array
+ * @since 2.6
+ * @version 1.0.0
  * @ingroup datastructure_apis
  *
  * @brief Store and manipulate bits in a bit array.
@@ -172,6 +176,7 @@ int sys_bitarray_alloc(sys_bitarray_t *bitarray, size_t num_bits,
  * Calculates the bit-wise XOR of two bitarrays in a region.
  * The result is stored in the first bitarray passed in (@p dst).
  * Both bitarrays must be of the same size.
+ * If @p dst and @p other refer to the same bitarray, the specified region is cleared.
  *
  * @param dst      Bitarray struct
  * @param other    Bitarray struct
@@ -187,11 +192,11 @@ int sys_bitarray_xor(sys_bitarray_t *dst, sys_bitarray_t *other, size_t num_bits
 /**
  * Find nth bit set in region
  *
- * This counts the number of bits set (@p count) in a
- * region (@p offset, @p num_bits) and returns the index (@p found_at)
- * of the nth set bit, if it exists, as long with a zero return value.
+ * This searches the region (@p offset, @p num_bits) and returns the index
+ * (@p found_at) of the nth set bit, if it exists, along with a zero return
+ * value.
  *
- * If it does not exist, @p found_at is not updated and the method returns
+ * If it does not exist, @p found_at is not updated and the method returns 1.
  *
  * @param[in]  bitarray Bitarray struct
  * @param[in]  n        Nth bit set to look for

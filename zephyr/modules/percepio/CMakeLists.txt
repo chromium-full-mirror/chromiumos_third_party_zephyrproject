@@ -35,10 +35,11 @@ if(CONFIG_PERCEPIO_TRACERECORDER)
     ${TRACERECORDER_DIR}/trcStreamingRecorder.c
     ${TRACERECORDER_DIR}/trcString.c
     ${TRACERECORDER_DIR}/trcTask.c
+    ${TRACERECORDER_DIR}/trcTaskMonitor.c
     ${TRACERECORDER_DIR}/trcTimestamp.c
     ${TRACERECORDER_DIR}/trcDependency.c
     ${TRACERECORDER_DIR}/trcRunnable.c
-    )
+  )
 
   if(CONFIG_PERCEPIO_TRC_CFG_STREAM_PORT_RTT)
     zephyr_library_sources(
@@ -103,28 +104,41 @@ if(CONFIG_PERCEPIO_TRACERECORDER)
     ${TRACERECORDER_DIR}/include
     )
 
-  set_property(GLOBAL APPEND PROPERTY extra_post_build_commands
+  if(CONFIG_PERCEPIO_TRC_CFG_USE_SYSCALL_EXTENSION)
+    set_property(GLOBAL APPEND PROPERTY extra_post_build_commands
       COMMAND ${PYTHON_EXECUTABLE} ${TRACERECORDER_DIR}/kernelports/Zephyr/scripts/tz_parse_syscalls.py ${CMAKE_BINARY_DIR} ${ZEPHYR_BASE}
     )
+  endif()
+
+  if(CONFIG_PERCEPIO_TRC_CFG_AUTOISR)
+    set_property(GLOBAL APPEND PROPERTY extra_post_build_commands
+      COMMAND ${PYTHON_EXECUTABLE} ${TRACERECORDER_DIR}/kernelports/Zephyr/scripts/tz_parse_irqs.py --xml-out ${CMAKE_BINARY_DIR}/AutoISR-v1.1.0.xml --edt-pickle ${EDT_PICKLE}
+    )
+  endif()
 
 endif()
 
-if(CONFIG_PERCEPIO_DFM)
+if(CONFIG_PERCEPIO_DFM OR CONFIG_PERCEPIO_DFM_STUB_INCLUDED)
 
   set(DFM_DIR ${ZEPHYR_CURRENT_MODULE_DIR}/DFM)
 
-  zephyr_library_sources(
+  zephyr_library_sources_ifdef(
+    CONFIG_PERCEPIO_DFM
     ${DFM_DIR}/dfm.c
     ${DFM_DIR}/dfmAlert.c
     ${DFM_DIR}/dfmCloud.c
     ${DFM_DIR}/dfmEntry.c
-    ${DFM_DIR}/dfmSession.c
-    ${DFM_DIR}/dfmStorage.c
     ${DFM_DIR}/dfmRetainedMemory.c
+    ${DFM_DIR}/dfmSession.c
+    ${DFM_DIR}/dfmStopwatch.c
+    ${DFM_DIR}/dfmStorage.c
+    ${DFM_DIR}/dfmTaskMonitor.c
+    ${DFM_DIR}/dfmUtility.c
     ${DFM_DIR}/kernelports/Zephyr/dfmKernelPort.c
-    )
+  )
 
-  if(CONFIG_PERCEPIO_DFM_CFG_STORAGEPORT_NONE)
+  # This part is also included if the stub api is selected
+  if(CONFIG_PERCEPIO_DFM_CFG_STORAGEPORT_NONE OR CONFIG_PERCEPIO_DFM_STUB_INCLUDED)
     zephyr_library_sources(
       ${DFM_DIR}/storageports/Dummy/dfmStoragePort.c
     )
@@ -154,7 +168,8 @@ if(CONFIG_PERCEPIO_DFM)
     )
   endif()
 
-  if(CONFIG_PERCEPIO_DFM_CFG_CLOUDPORT_NONE)
+  # This part is also included if the stub api is selected
+  if(CONFIG_PERCEPIO_DFM_CFG_CLOUDPORT_NONE OR CONFIG_PERCEPIO_DFM_STUB_INCLUDED)
     zephyr_library_sources(
       ${DFM_DIR}/cloudports/Dummy/dfmCloudPort.c
     )
@@ -175,11 +190,10 @@ if(CONFIG_PERCEPIO_DFM)
     )
   endif()
 
-  if(CONFIG_PERCEPIO_DFM_CFG_RETAINED_MEMORY)
-    zephyr_library_sources(
-      ${DFM_DIR}/kernelports/Zephyr/dfmRetainedMemoryPort.c
-    )
-  endif()
+  zephyr_library_sources_ifdef(
+    CONFIG_PERCEPIO_DFM_CFG_RETAINED_MEMORY
+    ${DFM_DIR}/kernelports/Zephyr/dfmRetainedMemoryPort.c
+  )
 
   zephyr_include_directories(
     ${DFM_DIR}/kernelports/Zephyr/config

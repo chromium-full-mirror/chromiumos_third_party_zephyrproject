@@ -6,6 +6,7 @@
 
 #define DT_DRV_COMPAT ambiq_watchdog
 
+#include <zephyr/irq.h>
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/watchdog.h>
 
@@ -40,6 +41,9 @@ uint32_t wdt_ambiq_clk_select[] =
 static void wdt_ambiq_isr(void *arg)
 {
 	const struct device *dev = (const struct device *)arg;
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct wdt_ambiq_data *data = dev->data;
 
 #if defined(CONFIG_SOC_SERIES_APOLLO3X)
@@ -57,6 +61,8 @@ static void wdt_ambiq_isr(void *arg)
 
 static int wdt_ambiq_setup(const struct device *dev, uint8_t options)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_ambiq_config *dev_cfg = dev->config;
 	struct wdt_ambiq_data *data = dev->data;
 	am_hal_wdt_config_t cfg;
@@ -124,6 +130,8 @@ static int wdt_ambiq_disable(const struct device *dev)
 
 static int wdt_ambiq_install_timeout(const struct device *dev, const struct wdt_timeout_cfg *cfg)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_ambiq_config *dev_cfg = dev->config;
 	struct wdt_ambiq_data *data = dev->data;
 
@@ -166,6 +174,8 @@ static int wdt_ambiq_feed(const struct device *dev, int channel_id)
 
 static int wdt_ambiq_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct wdt_ambiq_config *dev_cfg = dev->config;
 	uint8_t clk_index = sizeof(wdt_ambiq_clk_select) / sizeof(uint32_t);
 
@@ -178,7 +188,7 @@ static int wdt_ambiq_init(const struct device *dev)
 		}
 	}
 
-	NVIC_ClearPendingIRQ(dev_cfg->irq_num);
+	k_irq_clear_pending(dev_cfg->irq_num);
 
 	dev_cfg->cfg_func();
 

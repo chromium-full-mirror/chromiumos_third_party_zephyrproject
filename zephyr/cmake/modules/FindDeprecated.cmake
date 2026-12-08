@@ -37,51 +37,38 @@ if("${Deprecated_FIND_COMPONENTS}" STREQUAL "")
   message(WARNING "find_package(Deprecated) missing required COMPONENTS keyword")
 endif()
 
-if("toolchain_ld_base" IN_LIST Deprecated_FIND_COMPONENTS)
-  # This code was deprecated after Zephyr v4.0.0
-  list(REMOVE_ITEM Deprecated_FIND_COMPONENTS toolchain_ld_base)
+if("soc_vars" IN_LIST Deprecated_FIND_COMPONENTS)
+  # This code has been deprecated after Zephyr 4.4
+  list(REMOVE_ITEM Deprecated_FIND_COMPONENTS soc_vars)
+  set(SOC_NAME   ${CONFIG_SOC})
+  set(SOC_SERIES ${CONFIG_SOC_SERIES})
+  set(SOC_FAMILY ${CONFIG_SOC_FAMILY})
+  set(SOC_V2_DIR ${SOC_FULL_DIR})
 
-  if(COMMAND toolchain_ld_base)
-    message(DEPRECATION
-      "The macro/function 'toolchain_ld_base' is deprecated. "
-      "Please use '${LINKER}/linker_flags.cmake' and define the appropriate "
-      "linker flags as properties instead. "
-      "See '${ZEPHYR_BASE}/cmake/linker/linker_flags_template.cmake' for "
-      "known linker properties."
-    )
-    toolchain_ld_base()
+  # Adds a watch for these deprecated variables to emit a warning
+  variable_watch(SOC_NAME deprecated_soc_var)
+  variable_watch(SOC_SERIES deprecated_soc_var)
+  variable_watch(SOC_FAMILY deprecated_soc_var)
+  variable_watch(SOC_V2_DIR deprecated_soc_var)
+endif()
+
+if("ENV_CLANG_ROOT_DIR" IN_LIST Deprecated_FIND_COMPONENTS)
+  # This code has been deprecated after Zephyr 4.5
+  list(REMOVE_ITEM Deprecated_FIND_COMPONENTS ENV_CLANG_ROOT_DIR)
+
+  if(DEFINED ENV{CLANG_ROOT_DIR})
+    message(DEPRECATION "CLANG_ROOT_DIR is deprecated, set LLVM_TOOLCHAIN_PATH instead.")
+    set_ifndef(LLVM_TOOLCHAIN_PATH "$ENV{CLANG_ROOT_DIR}")
   endif()
 endif()
 
-if("toolchain_ld_baremetal" IN_LIST Deprecated_FIND_COMPONENTS)
-  # This code was deprecated after Zephyr v4.0.0
-  list(REMOVE_ITEM Deprecated_FIND_COMPONENTS toolchain_ld_baremetal)
+if("CLANG_ROOT_DIR" IN_LIST Deprecated_FIND_COMPONENTS)
+  # This code has been deprecated after Zephyr 4.5
+  list(REMOVE_ITEM Deprecated_FIND_COMPONENTS CLANG_ROOT_DIR)
 
-  if(COMMAND toolchain_ld_baremetal)
-    message(DEPRECATION
-      "The macro/function 'toolchain_ld_baremetal' is deprecated. "
-      "Please use '${LINKER}/linker_flags.cmake' and define the appropriate "
-      "linker flags as properties instead. "
-      "See '${ZEPHYR_BASE}/cmake/linker/linker_flags_template.cmake' for "
-      "known linker properties."
-    )
-    toolchain_ld_baremetal()
-  endif()
-endif()
-
-if("toolchain_ld_cpp" IN_LIST Deprecated_FIND_COMPONENTS)
-  # This code was deprecated after Zephyr v4.0.0
-  list(REMOVE_ITEM Deprecated_FIND_COMPONENTS toolchain_ld_cpp)
-
-  if(COMMAND toolchain_ld_cpp)
-    message(DEPRECATION
-      "The macro/function 'toolchain_ld_cpp' is deprecated. "
-      "Please use '${LINKER}/linker_flags.cmake' and define the appropriate "
-      "linker flags as properties instead. "
-      "See '${ZEPHYR_BASE}/cmake/linker/linker_flags_template.cmake' for "
-      "known linker properties."
-    )
-    toolchain_ld_cpp()
+  if(DEFINED CLANG_ROOT_DIR)
+    message(DEPRECATION "CLANG_ROOT_DIR is deprecated, set LLVM_TOOLCHAIN_PATH instead.")
+    set(LLVM_TOOLCHAIN_PATH ${CLANG_ROOT_DIR} CACHE PATH "clang install directory")
   endif()
 endif()
 

@@ -6,21 +6,21 @@
 
 /dts-v1/;
 
-#include <nxp/nxp_rt1060.dtsi>
+#include <nxp/imxrt/imxrt10xx/nxp_rt1060.dtsi>
 #include "teensy4-pinctrl.dtsi"
 #include <freq.h>
 #include <mem.h>
 
 / {
-	model = "PJRC TEENSY 4.0 board";
 	compatible = "nxp,mimxrt1062";
+	model = "PJRC TEENSY 4.0 board";
 
 	aliases {
 		led0 = &board_led;
 	};
 
 	chosen {
-		zephyr,flash-controller = &w25q16jvuxim;
+		zephyr,flash-controller = &ext_flash_ctrl;
 		zephyr,flash = &w25q16jvuxim;
 		zephyr,sram = &ocram;
 		zephyr,itcm = &itcm;
@@ -41,21 +41,29 @@
 };
 
 &flexspi {
-	status = "okay";
 
 	reg = <0x402a8000 0x4000>, <0x60000000 DT_SIZE_M(2)>;
+	status = "okay";
 
 	/* WINBOND flash memory*/
-	w25q16jvuxim: w25q16jvuxim@0 {
+	ext_flash_ctrl: flash-controller@0 {
 		compatible = "nxp,imx-flexspi-nor";
-		size = <DT_SIZE_M(2 * 8)>;
 		reg = <0>;
+		ranges = <0x0 0x60000000 DT_SIZE_M(2)>;
+		size = <DT_SIZE_M(2 * 8)>;
 		spi-max-frequency = <DT_FREQ_M(133)>;
-		status = "okay";
 		jedec-id = [ef 40 15];
 
-		erase-block-size = <4096>;
-		write-block-size = <1>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		status = "okay";
+
+		w25q16jvuxim: flash@0 {
+			compatible = "soc-nv-flash";
+			reg = <0x0 DT_SIZE_M(2)>;
+			erase-block-size = <4096>;
+			write-block-size = <1>;
+		};
 	};
 };
 
@@ -64,11 +72,7 @@ zephyr_udc0: &usb1 {
 };
 
 &lpuart6 {
-	status = "okay";
 	current-speed = <115200>;
-};
-
-&edma0 {
 	status = "okay";
 };
 
@@ -175,4 +179,14 @@ zephyr_udc0: &usb1 {
 
 &systick {
 	status = "okay";
+};
+
+&sai1 {
+	pinctrl-0 = <&pinmux_sai1>;
+	pinctrl-names = "default";
+};
+
+&sai2 {
+	pinctrl-0 = <&pinmux_sai2>;
+	pinctrl-names = "default";
 };

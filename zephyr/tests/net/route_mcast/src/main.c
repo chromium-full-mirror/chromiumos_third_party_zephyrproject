@@ -7,7 +7,7 @@
  */
 
 #include <zephyr/logging/log.h>
-LOG_MODULE_REGISTER(net_test, CONFIG_NET_ROUTE_LOG_LEVEL);
+LOG_MODULE_REGISTER(net_test, CONFIG_NET_IPV6_ROUTE_LOG_LEVEL);
 
 #include <zephyr/types.h>
 #include <zephyr/ztest.h>
@@ -35,9 +35,9 @@ LOG_MODULE_REGISTER(net_test, CONFIG_NET_ROUTE_LOG_LEVEL);
 #include <zephyr/net/udp.h>
 #include "udp_internal.h"
 #include "nbr.h"
-#include "route.h"
+#include "route_ipv6.h"
 
-#if defined(CONFIG_NET_ROUTE_LOG_LEVEL_DBG)
+#if defined(CONFIG_NET_IPV6_ROUTE_LOG_LEVEL_DBG)
 #define DBG(fmt, ...) printk(fmt, ##__VA_ARGS__)
 #else
 #define DBG(fmt, ...)
@@ -71,6 +71,7 @@ static struct net_in6_addr in6addr_mcast = { { { 0xff, 0x02, 0, 0, 0, 0, 0, 0,
 static struct net_if *iface_1;
 static struct net_if *iface_2;
 static struct net_if *iface_3;
+static struct net_if *iface_eth;
 
 #define WAIT_TIME K_MSEC(50)
 
@@ -79,9 +80,9 @@ struct net_route_mcast_iface_cfg {
 	struct net_linkaddr ll_addr;
 };
 
-#define MAX_MCAST_ROUTES CONFIG_NET_MAX_MCAST_ROUTES
+#define MAX_MCAST_ROUTES CONFIG_NET_IPV6_MAX_MCAST_ROUTES
 
-static struct net_route_entry_mcast *test_mcast_routes[MAX_MCAST_ROUTES];
+static struct net_route_ipv6_entry_mcast *test_mcast_routes[MAX_MCAST_ROUTES];
 
 static struct net_in6_addr mcast_prefix_iflocal = { { {
 					0xFF, 0x01, 0, 0,
@@ -129,6 +130,8 @@ static uint8_t forwarding_counter;
 static bool iface_1_forwarded;
 static bool iface_2_forwarded;
 static bool iface_3_forwarded;
+static bool iface_eth_forwarded;
+static bool iface_eth_hdr_in_first_frag;
 
 struct net_route_mcast_scenario_cfg {
 	struct net_in6_addr src;
@@ -206,6 +209,16 @@ static void net_route_mcast_iface_init3(struct net_if *iface)
 	net_route_mcast_add_addresses(iface, &iface_3_addr, &ll_addr_3);
 }
 
+static void net_route_mcast_iface_init_eth(struct net_if *iface)
+{
+	uint8_t *mac = net_route_mcast_get_mac(net_if_get_device(iface));
+
+	iface_eth = iface;
+	net_if_set_link_addr(iface, mac, sizeof(struct net_eth_addr), NET_LINK_ETHERNET);
+	ethernet_init(iface);
+	net_if_flag_set(iface, NET_IF_FORWARD_MULTICASTS);
+}
+
 static bool check_packet_addresses(struct net_pkt *pkt)
 {
 	struct net_ipv6_hdr *ipv6_hdr = NET_IPV6_HDR(pkt);
@@ -244,23 +257,56 @@ static int iface_send(const struct device *dev, struct net_pkt *pkt)
 	return 0;
 }
 
+static int iface_eth_send(const struct device *dev, struct net_pkt *pkt)
+{
+	struct net_ipv6_hdr ipv6_hdr;
+
+	if (!active_scenario.is_active) {
+		return 0;
+	}
+
+	net_pkt_cursor_init(pkt);
+	net_pkt_set_overwrite(pkt, true);
+
+	if (net_pkt_skip(pkt, sizeof(struct net_eth_hdr)) != 0 ||
+	    net_pkt_read(pkt, &ipv6_hdr, sizeof(ipv6_hdr)) != 0) {
+		return 0;
+	}
+
+	if (memcmp(&active_scenario.src, ipv6_hdr.src, sizeof(struct net_in6_addr)) != 0 ||
+	    memcmp(&active_scenario.mcast, ipv6_hdr.dst, sizeof(struct net_in6_addr)) != 0) {
+		return 0;
+	}
+
+	iface_eth_forwarded = true;
+	iface_eth_hdr_in_first_frag = pkt->buffer->len > sizeof(struct net_eth_hdr);
+
+	return 0;
+}
+
 struct net_route_mcast_iface_cfg net_route_data_if1;
 struct net_route_mcast_iface_cfg net_route_data_if2;
 struct net_route_mcast_iface_cfg net_route_data_if3;
+struct net_route_mcast_iface_cfg net_route_data_if_eth;
 
-static struct dummy_api net_route_mcast_if_api_1 = {
+static DEVICE_API(dummy, net_route_mcast_if_api_1) = {
 	.iface_api.init = net_route_mcast_iface_init1,
 	.send = iface_send,
 };
 
-static struct dummy_api net_route_mcast_if_api_2 = {
+static DEVICE_API(dummy, net_route_mcast_if_api_2) = {
 	.iface_api.init = net_route_mcast_iface_init2,
 	.send = iface_send,
 };
 
-static struct dummy_api net_route_mcast_if_api_3 = {
+static DEVICE_API(dummy, net_route_mcast_if_api_3) = {
 	.iface_api.init = net_route_mcast_iface_init3,
 	.send = iface_send,
+};
+
+static DEVICE_API(ethernet, net_route_mcast_if_api_eth) = {
+	.iface_api.init = net_route_mcast_iface_init_eth,
+	.send = iface_eth_send,
 };
 
 #define _ETH_L2_LAYER DUMMY_L2
@@ -286,6 +332,12 @@ NET_DEVICE_INIT_INSTANCE(mcast_iface_3, "mcast_iface_3", iface_3,
 			CONFIG_KERNEL_INIT_PRIORITY_DEFAULT,
 			&net_route_mcast_if_api_3, _ETH_L2_LAYER,
 			_ETH_L2_CTX_TYPE, 127);
+
+ETH_NET_DEVICE_INIT(mcast_iface_eth, "mcast_iface_eth",
+		    net_route_mcast_dev_init, NULL,
+		    &net_route_data_if_eth, NULL,
+		    CONFIG_KERNEL_INIT_PRIORITY_DEFAULT,
+		    &net_route_mcast_if_api_eth, NET_ETH_MTU);
 
 static struct net_pkt *setup_ipv6_udp(struct net_if *iface,
 				      struct net_in6_addr *src_addr,
@@ -334,39 +386,39 @@ static void test_route_mcast_init(void)
 static void test_route_mcast_route_add(void)
 {
 	struct net_in6_addr nw_prefix_based_all_nodes;
-	struct net_route_entry_mcast *entry;
+	struct net_route_ipv6_entry_mcast *entry;
 
-	entry = net_route_mcast_add(iface_1, &mcast_prefix_iflocal, 16);
+	entry = net_route_ipv6_mcast_add(iface_1, &mcast_prefix_iflocal, 16);
 	zassert_is_null(entry, "add iface local should fail");
 
-	entry = net_route_mcast_add(iface_1, &mcast_prefix_llocal, 16);
+	entry = net_route_ipv6_mcast_add(iface_1, &mcast_prefix_llocal, 16);
 	zassert_is_null(entry, "add link local should fail");
 
-	test_mcast_routes[0] = net_route_mcast_add(iface_1,
-				    &mcast_prefix_admin, 16);
+	test_mcast_routes[0] = net_route_ipv6_mcast_add(iface_1,
+							&mcast_prefix_admin, 16);
 	zassert_not_null(test_mcast_routes[0], "mcast route add failed");
 
-	test_mcast_routes[1] = net_route_mcast_add(iface_2,
-					      &mcast_prefix_site_local, 16);
+	test_mcast_routes[1] = net_route_ipv6_mcast_add(iface_2,
+							&mcast_prefix_site_local, 16);
 	zassert_not_null(test_mcast_routes[1], "mcast route add failed");
 
-	test_mcast_routes[2] = net_route_mcast_add(iface_1,
-						      &mcast_prefix_orga, 16);
+	test_mcast_routes[2] = net_route_ipv6_mcast_add(iface_1,
+							&mcast_prefix_orga, 16);
 	zassert_not_null(test_mcast_routes[2], "mcast route add failed");
 
-	test_mcast_routes[3] = net_route_mcast_add(iface_2,
-						      &mcast_prefix_global, 16);
+	test_mcast_routes[3] = net_route_ipv6_mcast_add(iface_2,
+							&mcast_prefix_global, 16);
 	zassert_not_null(test_mcast_routes[3], "mcast route add failed");
 
 	/* check if route can be added
 	 * if forwarding flag not set on iface
 	 */
-	test_mcast_routes[4] = net_route_mcast_add(iface_3,
-			&mcast_prefix_global, 16);
+	test_mcast_routes[4] = net_route_ipv6_mcast_add(iface_3,
+							&mcast_prefix_global, 16);
 	zassert_is_null(test_mcast_routes[4], "mcast route add should fail");
 
-	test_mcast_routes[4] = net_route_mcast_add(iface_1,
-				&mcast_prefix_nw_based, 96);
+	test_mcast_routes[4] = net_route_ipv6_mcast_add(iface_1,
+							&mcast_prefix_nw_based, 96);
 	zassert_not_null(test_mcast_routes[4],
 			"add for nw prefix based failed");
 
@@ -374,26 +426,27 @@ static void test_route_mcast_route_add(void)
 			sizeof(struct net_in6_addr));
 	nw_prefix_based_all_nodes.s6_addr[15] = 0x01;
 
-	test_mcast_routes[5] = net_route_mcast_add(iface_2,
-				&nw_prefix_based_all_nodes, 128);
+	test_mcast_routes[5] = net_route_ipv6_mcast_add(iface_2,
+							&nw_prefix_based_all_nodes, 128);
 	zassert_not_null(test_mcast_routes[5],
 			"add for nw prefix based failed");
 }
 
-static void mcast_foreach_cb(struct net_route_entry_mcast *entry,
+static void mcast_foreach_cb(struct net_route_ipv6_entry_mcast *entry,
 	     void *user_data)
 {
 	zassert_equal_ptr(user_data, &mcast_prefix_global,
-						  "foreach failed, wrong user_data");
+			  "foreach failed, wrong user_data");
 }
 
 static void test_route_mcast_foreach(void)
 {
-	int executed_first = net_route_mcast_foreach(mcast_foreach_cb,
-		NULL, &mcast_prefix_global);
+	int executed_first = net_route_ipv6_mcast_foreach(mcast_foreach_cb,
+							  NULL, &mcast_prefix_global);
 
-	int executed_skip =  net_route_mcast_foreach(mcast_foreach_cb,
-			&mcast_prefix_admin, &mcast_prefix_global);
+	int executed_skip =  net_route_ipv6_mcast_foreach(mcast_foreach_cb,
+							  &mcast_prefix_admin,
+							  &mcast_prefix_global);
 
 	zassert_true(executed_skip == (executed_first - 1),
 			"mcast foreach skip did not skip");
@@ -401,65 +454,65 @@ static void test_route_mcast_foreach(void)
 
 static void test_route_mcast_lookup(void)
 {
-	struct net_route_entry_mcast *route =
-			net_route_mcast_lookup(&mcast_prefix_admin);
+	struct net_route_ipv6_entry_mcast *route =
+			net_route_ipv6_mcast_lookup(&mcast_prefix_admin);
 
 	zassert_equal_ptr(test_mcast_routes[0], route,
-				  "mcast lookup failed");
+			  "mcast lookup failed");
 
-	route = net_route_mcast_lookup(&mcast_prefix_site_local);
+	route = net_route_ipv6_mcast_lookup(&mcast_prefix_site_local);
 
 	zassert_equal_ptr(test_mcast_routes[1], route,
-					  "mcast lookup failed");
+			  "mcast lookup failed");
 
-	route = net_route_mcast_lookup(&mcast_prefix_global);
+	route = net_route_ipv6_mcast_lookup(&mcast_prefix_global);
 
 	zassert_equal_ptr(test_mcast_routes[3], route,
-						  "mcast lookup failed");
+			  "mcast lookup failed");
 }
 
 static void test_route_mcast_lookup_by_iface(void)
 {
-	struct net_route_entry_mcast *route =
-			net_route_mcast_lookup_by_iface(&mcast_prefix_admin, iface_1);
+	struct net_route_ipv6_entry_mcast *route =
+			net_route_ipv6_mcast_lookup_by_iface(&mcast_prefix_admin, iface_1);
 
 	zassert_not_null(route, "mcast lookup by iface failed");
 
-	route = net_route_mcast_lookup_by_iface(&mcast_prefix_site_local, iface_2);
+	route = net_route_ipv6_mcast_lookup_by_iface(&mcast_prefix_site_local, iface_2);
 
 	zassert_not_null(route, "mcast lookup by iface failed");
 
-	route = net_route_mcast_lookup_by_iface(&mcast_prefix_site_local, iface_1);
+	route = net_route_ipv6_mcast_lookup_by_iface(&mcast_prefix_site_local, iface_1);
 
 	zassert_is_null(route, "mcast lookup by iface should not find a route on this interface");
 }
 
 static void test_route_mcast_route_del(void)
 {
-	struct net_route_entry_mcast *route;
-	bool success = net_route_mcast_del(test_mcast_routes[0]);
+	struct net_route_ipv6_entry_mcast *route;
+	bool success = net_route_ipv6_mcast_del(test_mcast_routes[0]);
 
 	zassert_true(success, "failed to delete mcast route");
 
-	route = net_route_mcast_lookup(&mcast_prefix_admin);
+	route = net_route_ipv6_mcast_lookup(&mcast_prefix_admin);
 	zassert_is_null(route, "lookup found deleted route");
 
-	success = net_route_mcast_del(test_mcast_routes[1]);
+	success = net_route_ipv6_mcast_del(test_mcast_routes[1]);
 	zassert_true(success, "failed to delete mcast route");
 
-	route = net_route_mcast_lookup(&mcast_prefix_site_local);
+	route = net_route_ipv6_mcast_lookup(&mcast_prefix_site_local);
 	zassert_is_null(route, "lookup found deleted route");
 
-	success = net_route_mcast_del(test_mcast_routes[2]);
+	success = net_route_ipv6_mcast_del(test_mcast_routes[2]);
 	zassert_true(success, "failed to delete mcast route");
 
-	success = net_route_mcast_del(test_mcast_routes[3]);
+	success = net_route_ipv6_mcast_del(test_mcast_routes[3]);
 	zassert_true(success, "failed to delete mcast route");
 
-	success = net_route_mcast_del(test_mcast_routes[4]);
+	success = net_route_ipv6_mcast_del(test_mcast_routes[4]);
 	zassert_true(success, "failed to delete mcast route");
 
-	success = net_route_mcast_del(test_mcast_routes[5]);
+	success = net_route_ipv6_mcast_del(test_mcast_routes[5]);
 	zassert_true(success, "failed to delete mcast route");
 }
 
@@ -496,8 +549,6 @@ static void test_route_mcast_scenario1(void)
 		zassert_true(0, "failed to receive initial packet!");
 	}
 	k_sleep(WAIT_TIME);
-	net_pkt_unref(pkt1);
-
 
 	zassert_true(iface_2_forwarded, "iface_2 did not forward");
 	zassert_false(iface_1_forwarded, "iface_1 forwarded");
@@ -517,7 +568,6 @@ static void test_route_mcast_scenario1(void)
 		zassert_true(0, "failed to receive initial packet!");
 	}
 	k_sleep(WAIT_TIME);
-	net_pkt_unref(pkt2);
 	active_scenario.is_active = false;
 	zassert_true(iface_2_forwarded, "iface_2 did not forward");
 	zassert_false(iface_1_forwarded, "iface_1 forwarded");
@@ -558,7 +608,6 @@ static void test_route_mcast_scenario2(void)
 		zassert_true(0, "failed to receive initial packet!");
 	}
 	k_sleep(WAIT_TIME);
-	net_pkt_unref(pkt);
 
 	zassert_false(iface_1_forwarded, "iface_1 forwarded");
 	zassert_false(iface_2_forwarded, "iface_2 forwarded");
@@ -577,7 +626,6 @@ static void test_route_mcast_scenario2(void)
 	}
 	k_sleep(WAIT_TIME);
 	active_scenario.is_active = false;
-	net_pkt_unref(pkt2);
 
 	zassert_true(iface_1_forwarded, "iface_1 did not forward");
 	zassert_false(iface_2_forwarded, "iface_2 forwarded");
@@ -614,7 +662,6 @@ static void test_route_mcast_scenario3(void)
 		zassert_true(0, "failed to receive initial packet!");
 	}
 	k_sleep(WAIT_TIME);
-	net_pkt_unref(pkt);
 	active_scenario.is_active = false;
 
 	zassert_true(iface_1_forwarded, "iface_1 did not forward");
@@ -634,7 +681,6 @@ static void test_route_mcast_scenario3(void)
 		zassert_true(0, "failed to receive initial packet!");
 	}
 	k_sleep(WAIT_TIME);
-	net_pkt_unref(pkt2);
 	active_scenario.is_active = false;
 
 	zassert_true(iface_1_forwarded, "iface_1 did not forward");
@@ -656,7 +702,6 @@ static void test_route_mcast_scenario3(void)
 		zassert_true(0, "failed to receive initial packet!");
 	}
 	k_sleep(WAIT_TIME);
-	net_pkt_unref(pkt3);
 	active_scenario.is_active = false;
 
 	zassert_false(iface_1_forwarded, "iface_1 forwarded");
@@ -681,7 +726,7 @@ void test_route_mcast_multiple_route_ifaces(void)
 	 *    6. Verify that packet sent to the same scope is before is now
 	 *       NOT forwarded to iface_1 as it was removed from the list.
 	 */
-	struct net_route_entry_mcast *route;
+	struct net_route_ipv6_entry_mcast *route;
 	bool res;
 
 	reset_counters();
@@ -700,7 +745,6 @@ void test_route_mcast_multiple_route_ifaces(void)
 		zassert_true(0, "failed to receive initial packet!");
 	}
 	k_sleep(WAIT_TIME);
-	net_pkt_unref(pkt);
 	active_scenario.is_active = false;
 
 	zassert_true(iface_2_forwarded, "iface_2 did not forward");
@@ -710,11 +754,11 @@ void test_route_mcast_multiple_route_ifaces(void)
 
 	reset_counters();
 
-	route = net_route_mcast_lookup(&mcast_prefix_site_local);
+	route = net_route_ipv6_mcast_lookup(&mcast_prefix_site_local);
 	zassert_not_null(route, "failed to find the route entry");
 
 	/* Add iface_1 to the entry */
-	res = net_route_mcast_iface_add(route, iface_1);
+	res = net_route_ipv6_mcast_iface_add(route, iface_1);
 	zassert_true(res, "failed to add iface_1 to the entry");
 
 	struct net_pkt *pkt2 = setup_ipv6_udp(iface_3, &active_scenario.src,
@@ -726,7 +770,6 @@ void test_route_mcast_multiple_route_ifaces(void)
 		zassert_true(0, "failed to receive initial packet!");
 	}
 	k_sleep(WAIT_TIME);
-	net_pkt_unref(pkt2);
 	active_scenario.is_active = false;
 
 	zassert_true(iface_2_forwarded, "iface_2 did not forward");
@@ -737,7 +780,7 @@ void test_route_mcast_multiple_route_ifaces(void)
 	reset_counters();
 
 	/* Remove iface_1 from the entry */
-	res = net_route_mcast_iface_del(route, iface_1);
+	res = net_route_ipv6_mcast_iface_del(route, iface_1);
 	zassert_true(res, "failed to remove iface_1 from the entry");
 
 	struct net_pkt *pkt3 = setup_ipv6_udp(iface_3, &active_scenario.src,
@@ -749,13 +792,58 @@ void test_route_mcast_multiple_route_ifaces(void)
 		zassert_true(0, "failed to receive initial packet!");
 	}
 	k_sleep(WAIT_TIME);
-	net_pkt_unref(pkt3);
 	active_scenario.is_active = false;
 
 	zassert_true(iface_2_forwarded, "iface_2 did not forward");
 	zassert_false(iface_1_forwarded, "iface_1 forwarded");
 	zassert_false(iface_3_forwarded, "iface_3 forwarded");
 	zassert_equal(forwarding_counter, 1, "unexpected forwarded packet count");
+}
+
+static void test_route_mcast_eth_egress(void)
+{
+	/*
+	 * A packet forwarded to an Ethernet interface is cloned for that
+	 * interface, so with CONFIG_NET_L2_ETHERNET_RESERVE_HEADER its
+	 * Ethernet header goes into the space reserved in front of the
+	 * IPv6 header instead of into a separate fragment.
+	 */
+	struct net_route_ipv6_entry_mcast *route;
+	bool res;
+
+	route = net_route_ipv6_mcast_lookup(&mcast_prefix_site_local);
+	zassert_not_null(route, "failed to find the route entry");
+
+	res = net_route_ipv6_mcast_iface_add(route, iface_eth);
+	zassert_true(res, "failed to add iface_eth to the entry");
+
+	reset_counters();
+	iface_eth_forwarded = false;
+	memcpy(&active_scenario.src, &iface_3_addr, sizeof(struct net_in6_addr));
+	active_scenario.src.s6_addr[15] = 0x02;
+
+	memcpy(&active_scenario.mcast, &mcast_prefix_site_local, sizeof(struct net_in6_addr));
+	active_scenario.mcast.s6_addr[15] = 0x01;
+
+	struct net_pkt *pkt = setup_ipv6_udp(iface_3, &active_scenario.src, &active_scenario.mcast,
+					     20015, 20001);
+
+	active_scenario.is_active = true;
+	if (net_recv_data(iface_3, pkt) < 0) {
+		net_pkt_unref(pkt);
+		zassert_true(0, "failed to receive initial packet!");
+	}
+	k_sleep(WAIT_TIME);
+	active_scenario.is_active = false;
+
+	res = net_route_ipv6_mcast_iface_del(route, iface_eth);
+	zassert_true(res, "failed to remove iface_eth from the entry");
+
+	zassert_true(iface_eth_forwarded, "iface_eth did not forward");
+	zassert_true(iface_2_forwarded, "iface_2 did not forward");
+	zassert_equal(iface_eth_hdr_in_first_frag,
+		      IS_ENABLED(CONFIG_NET_L2_ETHERNET_RESERVE_HEADER),
+		      "unexpected Ethernet header placement");
 }
 
 /*test case main entry*/
@@ -768,6 +856,7 @@ ZTEST(route_mcast_test_suite, test_route_mcast)
 	test_route_mcast_scenario2();
 	test_route_mcast_scenario3();
 	test_route_mcast_multiple_route_ifaces();
+	test_route_mcast_eth_egress();
 	test_route_mcast_lookup();
 	test_route_mcast_lookup_by_iface();
 	test_route_mcast_route_del();

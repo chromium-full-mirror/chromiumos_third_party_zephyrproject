@@ -10,6 +10,22 @@ LOG_MODULE_REGISTER(ocpp_rpc, CONFIG_OCPP_LOG_LEVEL);
 
 #define	OCPP_WAMP_RPC_TYPE_IDX 1
 
+int ocpp_ws_send(struct ocpp_info *ctx, const uint8_t *msg, size_t len,
+		 enum websocket_opcode opcode, int32_t timeout)
+{
+	struct ocpp_upstream_info *ui = &ctx->ui;
+	int ret = -EAGAIN;
+
+	k_mutex_lock(&ui->ws_txlock, K_FOREVER);
+	if (ui->wssock >= 0) {
+		ret = websocket_send_msg(ui->wssock, msg, len, opcode, true,
+					 true, timeout);
+	}
+	k_mutex_unlock(&ui->ws_txlock);
+
+	return ret;
+}
+
 int ocpp_send_to_server(struct ocpp_wamp_rpc_msg *snd, k_timeout_t timeout)
 {
 	int ret;
@@ -18,6 +34,13 @@ int ocpp_send_to_server(struct ocpp_wamp_rpc_msg *snd, k_timeout_t timeout)
 
 	switch (snd->msg[OCPP_WAMP_RPC_TYPE_IDX]) {
 	case OCPP_WAMP_RPC_REQ:
+		/* To make sure static analysis won't generate false positive
+		 * test to ensure sndlock and rspsig has been initialized by the
+		 * calling functions.
+		 */
+		if (snd->sndlock == NULL || snd->rspsig == NULL) {
+			return -EINVAL;
+		}
 		/* ocpp spec - allow only one active call at a time
 		 * release lock on response received from CS or timeout
 		 */
@@ -44,9 +67,8 @@ int ocpp_send_to_server(struct ocpp_wamp_rpc_msg *snd, k_timeout_t timeout)
 		goto unlock;
 	}
 
-	ret = websocket_send_msg(sock, snd->msg, snd->msg_len,
-				 WEBSOCKET_OPCODE_DATA_TEXT, true,
-				 true, 5000); /* fixme timeout */
+	ret = ocpp_ws_send(ctx, snd->msg, snd->msg_len,
+			   WEBSOCKET_OPCODE_DATA_TEXT, 5000); /* fixme timeout */
 	if (ret < 0) {
 		goto unlock;
 	}

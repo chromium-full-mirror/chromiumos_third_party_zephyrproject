@@ -1,17 +1,17 @@
 /*
- * Copyright (c) 2021, NXP
+ * Copyright (c) 2021, 2026 NXP
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 
 /dts-v1/;
 
-#include <nxp/nxp_rt1160_cm4.dtsi>
+#include <nxp/imxrt/imxrt11xx/nxp_rt1160_cm4.dtsi>
 #include "mimxrt1160_evk.dtsi"
 
 / {
-	model = "NXP MIMXRT1160-EVK board";
 	compatible = "nxp,mimxrt1166";
+	model = "NXP MIMXRT1160-EVK board";
 
 	chosen {
 		/*
@@ -23,22 +23,22 @@
 		zephyr,sram = &sram1;
 		zephyr,console = &lpuart1;
 		zephyr,shell-uart = &lpuart1;
-		zephyr,flash-controller = &is25wp128;
+		zephyr,flash-controller = &ext_flash_ctrl;
 		zephyr,flash = &ocram_m4_itcm;
 		nxp,m4-partition = &slot1_partition;
 		zephyr,ipc = &mailbox_b;
 	};
 
 	sdram0: memory@80000000 {
+		reg = <0x80000000 DT_SIZE_M(64)>;
 		/* Winbond W9825G6KH-5I */
 		device_type = "memory";
-		reg = <0x80000000 DT_SIZE_M(64)>;
 	};
 };
 
 &lpuart1 {
-	status = "okay";
 	current-speed = <115200>;
+	status = "okay";
 };
 
 &lpi2c1 {
@@ -62,5 +62,10 @@
 };
 
 &mailbox_b {
+	status = "okay";
+};
+
+&sema4 {
+	domain-id = <1>;
 	status = "okay";
 };

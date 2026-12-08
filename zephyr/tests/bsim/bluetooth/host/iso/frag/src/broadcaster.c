@@ -18,8 +18,8 @@ LOG_MODULE_REGISTER(broadcaster, LOG_LEVEL_INF);
 static struct bt_iso_chan iso_chans[CONFIG_BT_ISO_MAX_CHAN];
 static struct bt_iso_chan *default_chan = &iso_chans[0];
 
-NET_BUF_POOL_FIXED_DEFINE(tx_pool, CONFIG_BT_ISO_TX_BUF_COUNT,
-			  BT_ISO_SDU_BUF_SIZE(CONFIG_BT_ISO_TX_MTU),
+#define SDU_SIZE 5U
+NET_BUF_POOL_FIXED_DEFINE(tx_pool, CONFIG_BT_ISO_TX_BUF_COUNT, BT_ISO_SDU_BUF_SIZE(SDU_SIZE),
 			  CONFIG_BT_CONN_TX_USER_DATA_SIZE, NULL);
 
 DEFINE_FLAG_STATIC(iso_connected);
@@ -112,11 +112,6 @@ static void start_ext_adv(struct bt_le_ext_adv *adv)
 	err = bt_le_ext_adv_start(adv, BT_LE_EXT_ADV_START_DEFAULT);
 	TEST_ASSERT(err == 0, "Failed to start extended advertising: %d", err);
 
-	/* FIXME: Temporary workaround to get around an assert in the controller
-	 * Open issue: https://github.com/zephyrproject-rtos/zephyr/issues/72852
-	 */
-	k_sleep(K_MSEC(100));
-
 	/* Enable Periodic Advertising */
 	err = bt_le_per_adv_start(adv);
 	TEST_ASSERT(err == 0, "Failed to enable periodic advertising: %d", err);
@@ -162,7 +157,7 @@ static void init(void)
 		.sent = sdu_sent_cb,
 	};
 	static struct bt_iso_chan_io_qos iso_tx = {
-		.sdu = CONFIG_BT_ISO_TX_MTU,
+		.sdu = SDU_SIZE,
 		.phy = BT_GAP_LE_PHY_2M,
 		.rtn = 1,
 	};

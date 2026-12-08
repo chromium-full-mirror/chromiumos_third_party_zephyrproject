@@ -12,6 +12,8 @@
 #include <zephyr/net/mdio.h>
 #include <zephyr/drivers/mdio.h>
 
+#include "phy_oa_tc14_plca.h"
+
 #define LOG_MODULE_NAME phy_mc_t1s
 #define LOG_LEVEL       CONFIG_PHY_LOG_LEVEL
 #include <zephyr/logging/log.h>
@@ -126,14 +128,17 @@ struct mc_t1s_config {
 struct mc_t1s_data {
 	uint32_t phy_id;
 	const struct device *dev;
-	struct phy_link_state state;
+	bool link_is_up;
 	phy_callback_t cb;
 	void *cb_data;
 	struct k_work_delayable phy_monitor_work;
+	struct k_sem sem;
 };
 
 static int phy_mc_t1s_read(const struct device *dev, uint16_t reg, uint32_t *data)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct mc_t1s_config *cfg = dev->config;
 
 	/* Make sure excessive bits 16-31 are reset */
@@ -144,6 +149,8 @@ static int phy_mc_t1s_read(const struct device *dev, uint16_t reg, uint32_t *dat
 
 static int phy_mc_t1s_write(const struct device *dev, uint16_t reg, uint32_t data)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct mc_t1s_config *cfg = dev->config;
 
 	return mdio_write(cfg->mdio, cfg->phy_addr, reg, (uint16_t)data);
@@ -209,40 +216,79 @@ static int phy_mc_t1s_c45_write(const struct device *dev, uint8_t devad, uint16_
 
 static int phy_mc_t1s_get_link(const struct device *dev, struct phy_link_state *state)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
+	struct mc_t1s_data *data = dev->data;
+
+	/* Microchip’s 10BASE-T1S half-duplex PHYs are only supported here */
+	state->speed = LINK_HALF_10BASE;
+
+	k_sem_take(&data->sem, K_FOREVER);
+
+	state->is_up = data->link_is_up;
+
+	k_sem_give(&data->sem);
+
+	return 0;
+}
+
+static void phy_mc_t1s_invoke_link_cb(const struct device *dev)
+{
+	struct mc_t1s_data *data = dev->data;
+	struct phy_link_state state;
+
+	if (data->cb == NULL) {
+		return;
+	}
+
+	phy_mc_t1s_get_link(dev, &state);
+
+	data->cb(dev, &state, data->cb_data);
+}
+
+static void phy_mc_t1s_update_link_state(const struct device *dev)
+{
 	const struct mc_t1s_config *cfg = dev->config;
 	struct mc_t1s_data *data = dev->data;
-	struct phy_link_state old_state = data->state;
+	bool old_link_status = data->link_is_up;
 	uint32_t value = 0;
 	int ret;
 
 	ret = phy_mc_t1s_read(dev, MII_BMSR, &value);
 	if (ret < 0) {
 		LOG_ERR("Failed MII_BMSR register read: %d\n", ret);
-		return ret;
+		return;
 	}
 
-	state->is_up = value & MII_BMSR_LINK_STATUS;
-	state->speed = LINK_HALF_10BASE;
+	k_sem_take(&data->sem, K_FOREVER);
 
-	if (memcmp(&old_state, state, sizeof(struct phy_link_state)) != 0) {
-		if (state->is_up) {
-			LOG_INF("PHY (%d) Link speed 10 Mbps, half duplex\n", cfg->phy_addr);
-		}
+	data->link_is_up = (value & MII_BMSR_LINK_STATUS) != 0;
+
+	k_sem_give(&data->sem);
+
+	if (data->link_is_up == old_link_status) {
+		return;
 	}
 
-	return 0;
+	if (data->link_is_up) {
+		LOG_INF("PHY (%d) Link is up, speed 10 Mbps, half duplex\n", cfg->phy_addr);
+	} else {
+		LOG_INF("PHY (%d) Link is down\n", cfg->phy_addr);
+	}
+
+	phy_mc_t1s_invoke_link_cb(dev);
 }
 
 static int phy_mc_t1s_link_cb_set(const struct device *dev, phy_callback_t cb, void *user_data)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct mc_t1s_data *data = dev->data;
 
 	data->cb = cb;
 	data->cb_data = user_data;
 
-	if (data->cb) {
-		data->cb(dev, &data->state, data->cb_data);
-	}
+	phy_mc_t1s_invoke_link_cb(dev);
 
 	return 0;
 }
@@ -253,14 +299,9 @@ static void phy_monitor_work_handler(struct k_work *work)
 	struct mc_t1s_data *const data = CONTAINER_OF(dwork, struct mc_t1s_data, phy_monitor_work);
 	const struct device *dev = data->dev;
 
-	if (!data->cb) {
-		k_work_reschedule(&data->phy_monitor_work, K_MSEC(CONFIG_PHY_MONITOR_PERIOD));
-		return;
-	}
+	DEVICE_DT_INST_ASSUME_ANY(dev);
 
-	phy_mc_t1s_get_link(dev, &data->state);
-
-	data->cb(dev, &data->state, data->cb_data);
+	phy_mc_t1s_update_link_state(dev);
 
 	/* Submit delayed work */
 	k_work_reschedule(&data->phy_monitor_work, K_MSEC(CONFIG_PHY_MONITOR_PERIOD));
@@ -416,7 +457,7 @@ static int phy_mc_lan867x_revc_config_init(const struct device *dev)
 
 		/* LAN867x Rev.C1/C2 configuration settings are equal to the first 11 configuration
 		 * settings and all the sqi fixup settings from LAN865x Rev.B0/B1. So the 8
-		 * inbetween configuration settings are skipped.
+		 * in between configuration settings are skipped.
 		 */
 		if (i == 10) {
 			i += 8;
@@ -518,6 +559,8 @@ static int phy_mc_t1s_id(const struct device *dev, uint32_t *phy_id)
 
 static int phy_mc_t1s_set_plca_cfg(const struct device *dev, struct phy_plca_cfg *plca_cfg)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct mc_t1s_data *data = dev->data;
 	int ret;
 
@@ -558,8 +601,12 @@ static int phy_mc_t1s_set_dt_plca(const struct device *dev)
 
 static int phy_mc_t1s_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct mc_t1s_data *data = dev->data;
 	int ret;
+
+	k_sem_init(&data->sem, 1, 1);
 
 	data->dev = dev;
 
@@ -616,7 +663,11 @@ static DEVICE_API(ethphy, mc_t1s_phy_api) = {
 	static struct mc_t1s_plca_config mc_t1s_plca_##n##_config = {                              \
 		.enable = DT_INST_PROP(n, plca_enable),                                            \
 		.node_id = DT_INST_PROP(n, plca_node_id),                                          \
-		.node_count = DT_INST_PROP(n, plca_node_count),                                    \
+		.node_count = COND_CODE_0(                                                     \
+			DT_INST_PROP(n, plca_node_id),                                           \
+			(DT_INST_PROP(n, plca_node_count)),                                        \
+			(DT_INST_PROP_OR(n, plca_node_count, 0))                                   \
+		),                                                                            \
 		.burst_count = DT_INST_PROP(n, plca_burst_count),                                  \
 		.burst_timer = DT_INST_PROP(n, plca_burst_timer),                                  \
 		.to_timer = DT_INST_PROP(n, plca_to_timer),                                        \

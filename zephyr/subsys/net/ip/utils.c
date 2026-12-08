@@ -23,6 +23,7 @@ LOG_MODULE_REGISTER(net_utils, CONFIG_NET_UTILS_LOG_LEVEL);
 
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/net/net_ip.h>
+#include <zephyr/net/net_log.h>
 #include <zephyr/net/net_pkt.h>
 #include <zephyr/net/net_core.h>
 #include <zephyr/net/socketcan.h>
@@ -313,6 +314,7 @@ char *z_vrfy_net_addr_ntop(net_sa_family_t family, const void *src,
 	struct net_in_addr addr4;
 	char *out;
 	const void *addr;
+	size_t len;
 
 	K_OOPS(K_SYSCALL_MEMORY_WRITE(dst, size));
 
@@ -328,12 +330,17 @@ char *z_vrfy_net_addr_ntop(net_sa_family_t family, const void *src,
 		return 0;
 	}
 
-	out = z_impl_net_addr_ntop(family, addr, str, sizeof(str));
+	out = z_impl_net_addr_ntop(family, addr, str, MIN(size, sizeof(str)));
 	if (!out) {
 		return 0;
 	}
 
-	K_OOPS(k_usermode_to_copy((void *)dst, str, MIN(size, sizeof(str))));
+	/* Copy the string and its terminator only, as the rest of str is
+	 * not initialized.
+	 */
+	len = strlen(str) + 1U;
+
+	K_OOPS(k_usermode_to_copy((void *)dst, str, MIN(size, len)));
 
 	return dst;
 }
@@ -410,6 +417,7 @@ int z_impl_net_addr_pton(net_sa_family_t family, const char *src,
 		 */
 		int expected_groups = strchr(src, '.') ? 6 : 8;
 		struct net_in6_addr *addr = (struct net_in6_addr *)dst;
+		bool double_colons_found = false;
 		int i, len;
 
 		if (*src == ':') {
@@ -451,6 +459,11 @@ int z_impl_net_addr_pton(net_sa_family_t family, const char *src,
 			}
 
 			/* Two colons in a row */
+			if (double_colons_found) {
+				return -EINVAL;
+			}
+
+			double_colons_found = true;
 
 			for (; i < expected_groups; i++) {
 				UNALIGNED_PUT(0, &addr->s6_addr16[i]);
@@ -604,6 +617,51 @@ uint16_t calc_chksum(uint16_t sum_in, const uint8_t *data, size_t len)
 		sum = sum + *((uint16_t *)data);
 		data += sizeof(uint16_t);
 	}
+#if defined(CONFIG_64BIT) && defined(__SIZEOF_INT128__)
+	/* On 64-bit targets, process the bulk of the data 8 bytes at a
+	 * time, accumulating into two independent 128-bit accumulators
+	 * so that the additions can run in parallel and no carry
+	 * handling is needed in the loop.
+	 */
+	if ((((uintptr_t)data & 0x04) != 0) && (pending >= sizeof(uint32_t))) {
+		pending -= sizeof(uint32_t);
+		sum = sum + *((uint32_t *)data);
+		data += sizeof(uint32_t);
+	}
+
+	if (pending >= sizeof(uint64_t)) {
+		unsigned __int128 acc_a = 0;
+		unsigned __int128 acc_b = 0;
+		const uint64_t *p64 = (const uint64_t *)data;
+		uint64_t lo;
+		uint64_t hi;
+
+		while (pending >= sizeof(uint64_t) * 4) {
+			acc_a += p64[0];
+			acc_b += p64[1];
+			acc_a += p64[2];
+			acc_b += p64[3];
+			pending -= sizeof(uint64_t) * 4;
+			p64 += 4;
+		}
+		while (pending >= sizeof(uint64_t)) {
+			acc_a += *p64++;
+			pending -= sizeof(uint64_t);
+		}
+
+		acc_a += acc_b;
+		lo = (uint64_t)acc_a;
+		hi = (uint64_t)(acc_a >> 64);
+
+		sum += (lo & 0xffffffffULL) + (lo >> 32) + hi;
+		sum = (sum & 0xffffffffULL) + (sum >> 32);
+
+		data = (const uint8_t *)p64;
+	}
+
+	p = (uint32_t *)data;
+	i = 0;
+#else
 	p = (uint32_t *)data;
 
 	/* Do loop unrolling for the very large data sets */
@@ -617,6 +675,7 @@ uint16_t calc_chksum(uint16_t sum_in, const uint8_t *data, size_t len)
 		i += 4;
 		sum += sum_a + sum_b;
 	}
+#endif /* CONFIG_64BIT && __SIZEOF_INT128__ */
 	while (pending >= sizeof(uint32_t)) {
 		pending -= sizeof(uint32_t);
 		sum = sum + p[i++];
@@ -647,7 +706,7 @@ uint16_t calc_chksum(uint16_t sum_in, const uint8_t *data, size_t len)
 }
 
 #if defined(CONFIG_NET_NATIVE_IP)
-static inline uint16_t pkt_calc_chksum(struct net_pkt *pkt, uint16_t sum)
+static inline uint16_t pkt_calc_chksum(struct net_pkt *pkt, uint16_t sum, size_t max_len)
 {
 	struct net_pkt_cursor *cur = &pkt->cursor;
 	size_t len;
@@ -658,8 +717,15 @@ static inline uint16_t pkt_calc_chksum(struct net_pkt *pkt, uint16_t sum)
 
 	len = cur->buf->len - (cur->pos - cur->buf->data);
 
-	while (cur->buf) {
-		sum = calc_chksum(sum, cur->pos, len);
+	while (cur->buf && max_len > 0U) {
+		size_t chunk = MIN(len, max_len);
+
+		sum = calc_chksum(sum, cur->pos, chunk);
+		max_len -= chunk;
+
+		if (max_len == 0U) {
+			break;
+		}
 
 		cur->buf = cur->buf->frags;
 		if (!cur->buf || !cur->buf->len) {
@@ -676,6 +742,7 @@ static inline uint16_t pkt_calc_chksum(struct net_pkt *pkt, uint16_t sum)
 
 			cur->pos++;
 			len = cur->buf->len - 1;
+			max_len--;
 		} else {
 			len = cur->buf->len;
 		}
@@ -684,12 +751,29 @@ static inline uint16_t pkt_calc_chksum(struct net_pkt *pkt, uint16_t sum)
 	return sum;
 }
 
-uint16_t net_calc_chksum(struct net_pkt *pkt, uint8_t proto)
+/**
+ * @brief Calculate the checksum for a network packet.
+ *
+ * This function calculates the checksum for the given network packet,
+ * considering the specified protocol. It supports IPv4 and IPv6.
+ * For protocols other than ICMP and IGMP in IPv4, a pseudo-header is included
+ * in the checksum calculation.
+ *
+ * @param pkt The network packet for which to calculate the checksum.
+ * @param proto The protocol number (e.g., IPPROTO_TCP, IPPROTO_UDP).
+ * @param out_chksum Pointer to a uint16_t where the calculated checksum will be stored (in network
+ * byte order).
+ *
+ * @return 0 on success, or a negative error code on failure.
+ */
+int net_calc_chksum(struct net_pkt *pkt, uint8_t proto, uint16_t *out_chksum)
 {
 	size_t len = 0U;
 	uint16_t sum = 0U;
 	struct net_pkt_cursor backup;
 	bool ow;
+	int ret;
+	size_t max_len = SIZE_MAX;
 
 	if (IS_ENABLED(CONFIG_NET_IPV4) &&
 	    net_pkt_family(pkt) == NET_AF_INET) {
@@ -707,8 +791,25 @@ uint16_t net_calc_chksum(struct net_pkt *pkt, uint8_t proto)
 			net_pkt_ipv6_ext_len(pkt) + proto;
 	} else {
 		NET_DBG("Unknown protocol family %d", net_pkt_family(pkt));
-		return 0;
+		return -EINVAL;
 	}
+
+#if defined(CONFIG_NET_UDP_OPTIONS)
+	/* The UDP checksum covers only the UDP header and user data (the bytes
+	 * counted by the UDP Length field), never the surplus area carrying UDP
+	 * options (RFC 9868 Section 8). Exclude the surplus from both the
+	 * pseudo-header length and the summed transport bytes. At this point
+	 * @sum holds (transport_payload_len + proto).
+	 */
+	if (proto == NET_IPPROTO_UDP) {
+		uint16_t surplus = net_pkt_udp_opt_surplus_len(pkt);
+
+		if (surplus > 0U) {
+			max_len = (size_t)(uint16_t)(sum - proto) - surplus;
+			sum -= surplus;
+		}
+	}
+#endif /* CONFIG_NET_UDP_OPTIONS */
 
 	net_pkt_cursor_backup(pkt, &backup);
 	net_pkt_cursor_init(pkt);
@@ -716,12 +817,24 @@ uint16_t net_calc_chksum(struct net_pkt *pkt, uint8_t proto)
 	ow = net_pkt_is_being_overwritten(pkt);
 	net_pkt_set_overwrite(pkt, true);
 
-	net_pkt_skip(pkt, net_pkt_ip_hdr_len(pkt) - len);
+	ret = net_pkt_skip(pkt, net_pkt_ip_hdr_len(pkt) - len);
+	if (ret < 0) {
+		NET_DBG("Failed to skip IP header");
+		net_pkt_cursor_restore(pkt, &backup);
+		net_pkt_set_overwrite(pkt, ow);
+		return ret;
+	}
 
 	sum = calc_chksum(sum, pkt->cursor.pos, len);
-	net_pkt_skip(pkt, len + net_pkt_ip_opts_len(pkt));
+	ret = net_pkt_skip(pkt, len + net_pkt_ip_opts_len(pkt));
+	if (ret < 0) {
+		NET_DBG("Failed to skip options");
+		net_pkt_cursor_restore(pkt, &backup);
+		net_pkt_set_overwrite(pkt, ow);
+		return ret;
+	}
 
-	sum = pkt_calc_chksum(pkt, sum);
+	sum = pkt_calc_chksum(pkt, sum, max_len);
 
 	sum = (sum == 0U) ? 0xffff : net_htons(sum);
 
@@ -729,41 +842,82 @@ uint16_t net_calc_chksum(struct net_pkt *pkt, uint8_t proto)
 
 	net_pkt_set_overwrite(pkt, ow);
 
-	return ~sum;
+	if (out_chksum) {
+		*out_chksum = ~sum;
+	}
+
+	return 0;
 }
 #endif
 
 #if defined(CONFIG_NET_NATIVE_IPV4)
-uint16_t net_calc_chksum_ipv4(struct net_pkt *pkt)
+int net_calc_chksum_ipv4(struct net_pkt *pkt, uint16_t *out_chksum)
 {
+	size_t hdr_len = net_pkt_ip_hdr_len(pkt) + net_pkt_ipv4_opts_len(pkt);
 	uint16_t sum;
 
-	sum = calc_chksum(0, pkt->buffer->data,
-			  net_pkt_ip_hdr_len(pkt) +
-			  net_pkt_ipv4_opts_len(pkt));
+	if (pkt->buffer == NULL) {
+		return -EINVAL;
+	}
+
+	if (pkt->buffer->len >= hdr_len) {
+		sum = calc_chksum(0, pkt->buffer->data, hdr_len);
+	} else {
+		struct net_pkt_cursor backup;
+
+		/* The options continue in the next fragments */
+		if (net_pkt_get_len(pkt) < hdr_len) {
+			return -EINVAL;
+		}
+
+		net_pkt_cursor_backup(pkt, &backup);
+		net_pkt_cursor_init(pkt);
+		sum = pkt_calc_chksum(pkt, 0, hdr_len);
+		net_pkt_cursor_restore(pkt, &backup);
+	}
 
 	sum = (sum == 0U) ? 0xffff : net_htons(sum);
 
-	return ~sum;
+	if (out_chksum) {
+		*out_chksum = ~sum;
+	}
+
+	return 0;
 }
 #endif /* CONFIG_NET_NATIVE_IPV4 */
 
 #if defined(CONFIG_NET_IPV4_IGMP)
-uint16_t net_calc_chksum_igmp(struct net_pkt *pkt)
+int net_calc_chksum_igmp(struct net_pkt *pkt, uint16_t *out_chksum)
 {
-	return net_calc_chksum(pkt, NET_IPPROTO_IGMP);
+	return net_calc_chksum(pkt, NET_IPPROTO_IGMP, out_chksum);
 }
 #endif /* CONFIG_NET_IPV4_IGMP */
 
 #if defined(CONFIG_NET_IP)
-static bool convert_port(const char *buf, uint16_t *port)
+static bool convert_port(const char *buf, size_t buf_len, uint16_t *port)
 {
+	char port_buf[sizeof("65535")];
 	unsigned long tmp;
 	char *endptr;
+	size_t len = buf_len;
+	size_t i;
 
-	tmp = strtoul(buf, &endptr, 10);
-	if ((endptr == buf && tmp == 0) ||
-	    !(*buf != '\0' && *endptr == '\0') ||
+	for (i = 0U; i < buf_len; i++) {
+		if (buf[i] == '\0') {
+			len = i;
+			break;
+		}
+	}
+
+	if (len == 0U || len > (sizeof(port_buf) - 1U)) {
+		return false;
+	}
+
+	memcpy(port_buf, buf, len);
+	port_buf[len] = '\0';
+
+	tmp = strtoul(port_buf, &endptr, 10);
+	if (*endptr != '\0' ||
 	    ((unsigned long)(unsigned short)tmp != tmp)) {
 		return false;
 	}
@@ -823,25 +977,16 @@ static bool parse_ipv6(const char *str, size_t str_len,
 	}
 
 	if ((ptr + 1) < (str + str_len) && *(ptr + 1) == ':') {
+		size_t port_len;
+
 		/* -1 as end does not contain first [
 		 * -2 as pointer is advanced by 2, skipping ]:
 		 */
-		len = str_len - end - 1 - 2;
 
 		ptr += 2;
+		port_len = str_len - end - 1 - 2;
 
-		for (i = 0; i < len; i++) {
-			if (!ptr[i]) {
-				len = i;
-				break;
-			}
-		}
-
-		/* Re-use the ipaddr buf for port conversion */
-		memcpy(ipaddr, ptr, len);
-		ipaddr[len] = '\0';
-
-		ret = convert_port(ipaddr, &port);
+		ret = convert_port(ptr, port_len, &port);
 		if (!ret) {
 			return false;
 		}
@@ -875,6 +1020,7 @@ static bool parse_ipv4(const char *str, size_t str_len,
 	struct net_in_addr *addr4;
 	int end, len, ret, i;
 	uint16_t port;
+	size_t port_len;
 
 	len = MIN(NET_IPV4_ADDR_LEN, str_len);
 
@@ -913,10 +1059,9 @@ static bool parse_ipv4(const char *str, size_t str_len,
 		return true;
 	}
 
-	memcpy(ipaddr, ptr + 1, str_len - end - 1);
-	ipaddr[str_len - end - 1] = '\0';
+	port_len = str_len - end - 1;
 
-	ret = convert_port(ipaddr, &port);
+	ret = convert_port(ptr + 1, port_len, &port);
 	if (!ret) {
 		return false;
 	}
@@ -984,9 +1129,10 @@ bool net_ipaddr_parse(const char *str, size_t str_len, struct net_sockaddr *addr
 const char *net_ipaddr_parse_mask(const char *str, size_t str_len,
 				  struct net_sockaddr *addr, uint8_t *mask_len)
 {
-	const char *next = NULL, *mask_ptr = NULL;
-	int parsed_mask_len = -1;
+	const char *next = NULL, *mask_ptr = NULL, *mask_end = NULL;
+	uint8_t max_mask_len;
 	bool ret = false;
+	size_t i;
 
 	if (str == NULL || str_len == 0 || addr == NULL || mask_len == NULL) {
 		return NULL;
@@ -996,10 +1142,9 @@ const char *net_ipaddr_parse_mask(const char *str, size_t str_len,
 		return NULL;
 	}
 
-	for (int i = 0; i < str_len; i++) {
+	for (i = 0; i < str_len && str[i] != '\0'; i++) {
 		if (str[i] == ',' || str[i] == ' ') {
 			next = str + i + 1;
-			str_len = next - str - 1;
 			break;
 		}
 
@@ -1008,18 +1153,11 @@ const char *net_ipaddr_parse_mask(const char *str, size_t str_len,
 		}
 	}
 
+	str_len = i;
+
 	if (mask_ptr != NULL) {
-		char *endptr;
-
-		parsed_mask_len = strtoul(mask_ptr + 1, &endptr, 10);
-		if (*endptr != '\0') {
-			if (next == NULL) {
-				return NULL;
-			}
-		}
-
+		mask_end = str + str_len;
 		str_len = mask_ptr - str;
-		*mask_len = (uint8_t)parsed_mask_len;
 	}
 
 #if defined(CONFIG_NET_IPV4) && defined(CONFIG_NET_IPV6)
@@ -1038,12 +1176,30 @@ const char *net_ipaddr_parse_mask(const char *str, size_t str_len,
 		return NULL;
 	}
 
-	if (parsed_mask_len < 0) {
-		if (addr->sa_family == NET_AF_INET) {
-			*mask_len = 32;
-		} else if (addr->sa_family == NET_AF_INET6) {
-			*mask_len = 128;
+	max_mask_len = (addr->sa_family == NET_AF_INET) ? 32U : 128U;
+
+	if (mask_ptr != NULL) {
+		const char *ptr = mask_ptr + 1;
+		unsigned int parsed_mask_len = 0U;
+
+		for (; ptr < mask_end; ptr++) {
+			if (isdigit((unsigned char)*ptr) == 0) {
+				return NULL;
+			}
+
+			parsed_mask_len = parsed_mask_len * 10U + (unsigned int)(*ptr - '0');
+			if (parsed_mask_len > max_mask_len) {
+				return NULL;
+			}
 		}
+
+		if (ptr == mask_ptr + 1) {
+			return NULL;
+		}
+
+		*mask_len = (uint8_t)parsed_mask_len;
+	} else {
+		*mask_len = max_mask_len;
 	}
 
 	if (next != NULL) {
@@ -1067,7 +1223,7 @@ int net_mask_len_to_netmask(net_sa_family_t family, uint8_t mask_len, struct net
 
 		mask4->sin_family = NET_AF_INET;
 		mask4->sin_port = 0;
-		addr4->s_addr = net_htonl(UINT32_MAX << (32 - mask_len));
+		addr4->s_addr = (mask_len == 0U) ? 0U : net_htonl(UINT32_MAX << (32 - mask_len));
 
 	} else if (family == NET_AF_INET6) {
 		struct net_in6_addr *addr6 = &net_sin6(mask)->sin6_addr;
@@ -1137,23 +1293,49 @@ int net_netmask_to_mask_len(net_sa_family_t family, struct net_sockaddr *mask, u
 	return 0;
 }
 
-int net_port_set_default(struct net_sockaddr *addr, uint16_t default_port)
+int net_port_get(struct net_sockaddr *addr, uint16_t *port)
 {
-	if (IS_ENABLED(CONFIG_NET_IPV4) && addr->sa_family == NET_AF_INET &&
-	    net_sin(addr)->sin_port == 0) {
-		net_sin(addr)->sin_port = net_htons(default_port);
-	} else if (IS_ENABLED(CONFIG_NET_IPV6) && addr->sa_family == NET_AF_INET6 &&
-		   net_sin6(addr)->sin6_port == 0) {
-		net_sin6(addr)->sin6_port = net_htons(default_port);
-	} else if ((IS_ENABLED(CONFIG_NET_IPV4) && addr->sa_family == NET_AF_INET) ||
-		   (IS_ENABLED(CONFIG_NET_IPV6) && addr->sa_family == NET_AF_INET6)) {
-		; /* Port is already set */
-	} else {
-		LOG_ERR("Unknown address family");
+	if (addr == NULL || port == NULL) {
 		return -EINVAL;
 	}
 
-	return 0;
+	if (IS_ENABLED(CONFIG_NET_IPV6) && addr->sa_family == NET_AF_INET6) {
+		*port = net_ntohs(net_sin6(addr)->sin6_port);
+		return 0;
+	}
+
+	if (IS_ENABLED(CONFIG_NET_IPV4) && addr->sa_family == NET_AF_INET) {
+		*port = net_ntohs(net_sin(addr)->sin_port);
+		return 0;
+	}
+
+	return -ENOTSUP;
+}
+
+int net_port_set(struct net_sockaddr *addr, uint16_t port)
+{
+	if (IS_ENABLED(CONFIG_NET_IPV4) && addr->sa_family == NET_AF_INET) {
+		net_sin(addr)->sin_port = net_htons(port);
+		return 0;
+	} else if (IS_ENABLED(CONFIG_NET_IPV6) && addr->sa_family == NET_AF_INET6) {
+		net_sin6(addr)->sin6_port = net_htons(port);
+		return 0;
+	}
+
+	return -ENOTSUP;
+}
+
+int net_port_set_default(struct net_sockaddr *addr, uint16_t default_port)
+{
+	uint16_t current_port = 0U;
+	int ret;
+
+	ret = net_port_get(addr, &current_port);
+	if (ret < 0 || current_port != 0U) {
+		return ret;
+	}
+
+	return net_port_set(addr, default_port);
 }
 
 int net_bytes_from_str(uint8_t *buf, int buf_len, const char *src)

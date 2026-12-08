@@ -61,23 +61,27 @@ static void phy_link_state_changed(const struct device *pdev,
 				   void *user_data)
 {
 	const struct device *dev = (struct device *)user_data;
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct nxp_s32_eth_config *cfg = dev->config;
 	const struct nxp_s32_eth_data *ctx = dev->data;
 
 	ARG_UNUSED(pdev);
 
 	if (state->is_up) {
-		LOG_DBG("Link up");
 		nxp_s32_eth_configure_port(cfg->port_idx, state->speed);
 		net_eth_carrier_on(ctx->iface);
 	} else {
-		LOG_DBG("Link down");
 		net_eth_carrier_off(ctx->iface);
 	}
 }
 
-static const struct device *nxp_s32_eth_get_phy(const struct device *dev)
+static const struct device *nxp_s32_eth_get_phy(const struct device *dev,
+						struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct nxp_s32_eth_config *cfg = dev->config;
 
 	return cfg->phy_dev;
@@ -140,6 +144,8 @@ static int nxp_s32_eth_configure_cgm(uint8_t port_idx)
 
 static int nxp_s32_eth_initialize(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct nxp_s32_eth_config *cfg = dev->config;
 	int err;
 
@@ -160,18 +166,14 @@ static int nxp_s32_eth_initialize(const struct device *dev)
 static void nxp_s32_eth_iface_init(struct net_if *iface)
 {
 	const struct device *dev = net_if_get_device(iface);
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct nxp_s32_eth_data *ctx = dev->data;
 	const struct nxp_s32_eth_config *cfg = dev->config;
 	const struct nxp_s32_eth_msix *msix;
 
-	/*
-	 * For VLAN, this value is only used to get the correct L2 driver.
-	 * The iface pointer in context should contain the main interface
-	 * if the VLANs are enabled.
-	 */
-	if (ctx->iface == NULL) {
-		ctx->iface = iface;
-	}
+	ctx->iface = iface;
 
 	Netc_Eth_Ip_SetMacAddr(cfg->si_idx, (const uint8_t *)ctx->mac_addr);
 	net_if_set_link_addr(iface, ctx->mac_addr, sizeof(ctx->mac_addr), NET_LINK_ETHERNET);
@@ -192,10 +194,11 @@ static void nxp_s32_eth_iface_init(struct net_if *iface)
 			cfg->phy_dev);
 		return;
 	}
-	phy_link_callback_set(cfg->phy_dev, &phy_link_state_changed, (void *)dev);
 
 	/* Do not start the interface until PHY link is up */
 	net_if_carrier_off(iface);
+
+	phy_link_callback_set(cfg->phy_dev, &phy_link_state_changed, (void *)dev);
 
 	for (int i = 0; i < NETC_MSIX_EVENTS_COUNT; i++) {
 		msix = &cfg->msix[i];
@@ -208,7 +211,7 @@ static void nxp_s32_eth_iface_init(struct net_if *iface)
 	}
 }
 
-static const struct ethernet_api nxp_s32_eth_api = {
+static DEVICE_API(ethernet, nxp_s32_eth_api) = {
 	.iface_api.init = nxp_s32_eth_iface_init,
 	.get_capabilities = nxp_s32_eth_get_capabilities,
 	.get_phy = nxp_s32_eth_get_phy,

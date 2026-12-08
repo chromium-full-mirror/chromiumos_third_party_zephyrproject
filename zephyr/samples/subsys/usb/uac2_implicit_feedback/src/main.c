@@ -541,7 +541,7 @@ int main(void)
 	struct i2s_config config;
 	int ret;
 
-	main_ctx.i2s_dev = DEVICE_DT_GET(DT_NODELABEL(i2s_rxtx));
+	main_ctx.i2s_dev = DEVICE_DT_GET(DT_NODELABEL(i2s_rxtx0));
 
 	if (!device_is_ready(main_ctx.i2s_dev)) {
 		printk("%s is not ready\n", main_ctx.i2s_dev->name);
@@ -551,7 +551,7 @@ int main(void)
 	config.word_size = SAMPLE_BIT_WIDTH;
 	config.channels = NUMBER_OF_CHANNELS;
 	config.format = I2S_FMT_DATA_FORMAT_I2S;
-	config.options = I2S_OPT_BIT_CLK_MASTER | I2S_OPT_FRAME_CLK_MASTER;
+	config.options = I2S_OPT_BIT_CLK_CONTROLLER | I2S_OPT_FRAME_CLK_CONTROLLER;
 	config.frame_clk_freq = SAMPLE_FREQUENCY;
 	config.mem_slab = &i2s_tx_slab;
 	config.block_size = MAX_BLOCK_SIZE;

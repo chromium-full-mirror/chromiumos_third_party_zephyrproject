@@ -289,7 +289,7 @@ static int sdmmc_switch(struct sd_card *card, enum sd_switch_arg mode, enum sd_g
 	struct sdhc_data data = {0};
 
 	cmd.opcode = SD_SWITCH;
-	cmd.arg = ((mode & 0x1) << 31) | 0x00FFFFFF;
+	cmd.arg = ((mode & 0x1U) << 31) | 0x00FFFFFF;
 	cmd.arg &= ~(0xFU << (group * 4));
 	cmd.arg |= (value & 0xF) << (group * 4);
 	cmd.response_type = (SD_RSP_TYPE_R1 | SD_SPI_RSP_TYPE_R1);
@@ -352,8 +352,8 @@ static int sdmmc_read_switch(struct sd_card *card)
 	} else {
 		card->switch_caps.uhs_max_dtr = UHS_UNSUPPORTED;
 	}
+	card->switch_caps.bus_speed = status[13];
 	if (card->sd_version >= SD_SPEC_VER3_0) {
-		card->switch_caps.bus_speed = status[13];
 		card->switch_caps.sd_drv_type = status[9];
 		card->switch_caps.sd_current_limit = status[7];
 	}
@@ -591,14 +591,6 @@ static int sdmmc_init_hs(struct sd_card *card)
 		LOG_ERR("Failed to switch card to HS mode");
 		return ret;
 	}
-	if (card->host_props.host_caps.bus_4_bit_support && (card->flags & SD_4BITS_WIDTH)) {
-		/* Raise bus width to 4 bits */
-		ret = sdmmc_set_bus_width(card, SDHC_BUS_WIDTH4BIT);
-		if (ret) {
-			LOG_ERR("Failed to change card bus width to 4 bits");
-			return ret;
-		}
-	}
 	return 0;
 }
 
@@ -610,6 +602,7 @@ int sdmmc_card_init(struct sd_card *card)
 {
 	int ret;
 	uint32_t ocr_arg = 0U;
+	uint32_t cid[4] = {0};
 
 	/* First send a probing OCR */
 	if (IS_ENABLED(CONFIG_SDHC_SUPPORTS_SPI_MODE) && card->host_props.is_spi) {
@@ -695,7 +688,7 @@ int sdmmc_card_init(struct sd_card *card)
 		}
 	}
 	/* Read the card's CID (card identification register) */
-	ret = card_read_cid(card);
+	ret = card_read_cid(card, cid);
 	if (ret) {
 		return ret;
 	}
@@ -772,6 +765,16 @@ int sdmmc_card_init(struct sd_card *card)
 		ret = sdmmc_init_hs(card);
 		if (ret) {
 			LOG_ERR("HS card init failed");
+			return ret;
+		}
+		/* Bus width is independent of high-speed timing support. */
+		if (IS_ENABLED(CONFIG_SDHC_SUPPORTS_NATIVE_MODE) && !card->host_props.is_spi &&
+		    card->host_props.bus_4_bit_support && (card->flags & SD_4BITS_WIDTH) != 0U) {
+			ret = sdmmc_set_bus_width(card, SDHC_BUS_WIDTH4BIT);
+			if (ret != 0) {
+				LOG_ERR("Failed to change card bus width to 4 bits");
+				return ret;
+			}
 		}
 	}
 	return ret;

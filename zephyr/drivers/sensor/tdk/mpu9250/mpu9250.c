@@ -83,8 +83,12 @@ static inline void mpu9250_convert_temp(struct sensor_value *val,
 {
 	/* Temp[*C] = (raw / sensitivity) + offset */
 	val->val1 = (raw_val / MPU0259_TEMP_SENSITIVITY) + MPU9250_TEMP_OFFSET;
-	val->val2 = (((int64_t)(raw_val % MPU0259_TEMP_SENSITIVITY) * 1000000)
-				/ MPU0259_TEMP_SENSITIVITY);
+	/* (raw_val % sensitivity) * 1000000 fits in int32 (sensitivity 334),
+	 * so the fraction is computed without the software 64-bit division
+	 * helper.
+	 */
+	val->val2 = (((int32_t)(raw_val % MPU0259_TEMP_SENSITIVITY) * 1000000)
+			/ MPU0259_TEMP_SENSITIVITY);
 
 	if (val->val2 < 0) {
 		val->val1--;
@@ -175,10 +179,10 @@ static int mpu9250_channel_get(const struct device *dev,
 		return ak8963_convert_magn(val, drv_data->magn_z,
 				    drv_data->magn_scale_z,
 				    drv_data->magn_st2);
+#endif
 	case SENSOR_CHAN_DIE_TEMP:
 		mpu9250_convert_temp(val, drv_data->temp);
 		break;
-#endif
 	default:
 		return -ENOTSUP;
 	}
@@ -241,7 +245,7 @@ static int mpu9250_init(const struct device *dev)
 	int ret;
 
 	if (!device_is_ready(cfg->i2c.bus)) {
-		LOG_ERR("I2C dev %s not ready", cfg->i2c.bus->name);
+		LOG_ERR_DEVICE_NOT_READY(cfg->i2c.bus);
 		return -ENODEV;
 	}
 

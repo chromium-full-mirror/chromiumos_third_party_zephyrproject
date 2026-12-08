@@ -31,8 +31,9 @@ void pe_src_init(const struct device *dev)
 	struct usbc_port_data *data = dev->data;
 	struct policy_engine *pe = data->pe;
 
-	/* Initial role of source is DFP */
-	pe_set_data_role(dev, TC_ROLE_DFP);
+	/* Initial roles are source and DFP */
+	pe->power_role = TC_ROLE_SOURCE;
+	pe->data_role = TC_ROLE_DFP;
 
 	/* Reject Sink Request by default */
 	pe->snk_request_reply = SNK_REQUEST_REJECT;
@@ -104,12 +105,10 @@ void pe_src_startup_entry(void *obj)
 	/* Reset the protocol layer */
 	prl_reset(dev);
 
-	/* Set power role to Source */
-	pe->power_role = TC_ROLE_SOURCE;
-
 	/* Invalidate explicit contract */
 	atomic_clear_bit(pe->flags, PE_FLAGS_EXPLICIT_CONTRACT);
 
+	/* Inform Device Policy Manager that PD is not connected */
 	policy_notify(dev, NOT_PD_CONNECTED);
 }
 
@@ -356,10 +355,6 @@ void pe_src_transition_supply_exit(void *obj)
 		pe->snk_request_reply = SNK_REQUEST_REJECT;
 		/* Send PS Ready */
 		pe_send_ctrl_msg(dev, PD_PACKET_SOP, PD_CTRL_PS_RDY);
-		/* Explicit Contract is now in place */
-		atomic_set_bit(pe->flags, PE_FLAGS_EXPLICIT_CONTRACT);
-		/* Update present contract */
-		pe->present_contract = pe->snk_request;
 	}
 }
 
@@ -393,6 +388,25 @@ enum smf_state_result pe_src_ready_run(void *obj)
 	const struct device *dev = pe->dev;
 	struct usbc_port_data *data = dev->data;
 	struct protocol_layer_rx_t *prl_rx = data->prl_rx;
+	struct protocol_layer_tx_t *prl_tx = data->prl_tx;
+
+	/*
+	 * Check if PS_RDY was successfully transmitted, which establishes
+	 * the explicit contract.
+	 */
+	if (atomic_test_and_clear_bit(pe->flags, PE_FLAGS_TX_COMPLETE) &&
+	    prl_tx->msg_type == PD_CTRL_PS_RDY) {
+		/* Update present contract */
+		pe->present_contract = pe->snk_request;
+		/*
+		 * Only notify DPM PD_CONNECTED if this is the first contract
+		 * and not a renegotiation.
+		 */
+		if (!atomic_test_and_set_bit(pe->flags, PE_FLAGS_EXPLICIT_CONTRACT)) {
+			/* Inform Device Policy Manager that PD is connected */
+			policy_notify(dev, PD_CONNECTED);
+		}
+	}
 
 	/* Handle incoming messages */
 	if (atomic_test_and_clear_bit(pe->flags, PE_FLAGS_MSG_RECEIVED)) {
@@ -522,8 +536,7 @@ void pe_src_transition_to_default_entry(void *obj)
 	 *	 it receives the HARD_RESET_RECEIVED notification.
 	 */
 	policy_notify(dev, HARD_RESET_RECEIVED);
-	pe->data_role = TC_ROLE_DFP;
-	policy_notify(dev, DATA_ROLE_IS_DFP);
+	pe_set_data_role(dev, TC_ROLE_DFP);
 }
 
 enum smf_state_result pe_src_transition_to_default_run(void *obj)

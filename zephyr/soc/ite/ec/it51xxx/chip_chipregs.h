@@ -7,6 +7,7 @@
 #ifndef CHIP_CHIPREGS_H
 #define CHIP_CHIPREGS_H
 
+#include <zephyr/devicetree.h>
 #include <zephyr/sys/util.h>
 
 #define IT51XXX_EC_FREQ KHZ(9200)
@@ -95,8 +96,10 @@ struct gpio_it51xxx_regs {
 	volatile uint8_t reserved_01_c1[193];
 	/* 0xC2: General Control 35 */
 	volatile uint8_t GPIO_GCR35;
-	/* 0xC3-CF: Reserved_c3_cf */
-	volatile uint8_t reserved_c3_cf[13];
+	/* 0xC3-CE: Reserved_c3_ce */
+	volatile uint8_t reserved_c3_ce[12];
+	/* 0xCF: USB GPIO Control Register */
+	volatile uint8_t GPIO_USBGPIOCR;
 	/* 0xD0: General Control 31 */
 	volatile uint8_t GPIO_GCR31;
 	/* 0xD1: General Control 32 */
@@ -200,9 +203,15 @@ struct gpio_it51xxx_regs {
 #define ITE_EC_GPIO_LPCRSTEN              IT51XXX_GPIO_LPCRSTEN
 /* 0xC2: General Control 35 */
 #define IT51XXX_GPIO_USBPDEN              BIT(5)
+
+/* 0xCF: USB GPIO Control Register */
+#define USB_ON_GPIO_PINS_ENABLE_MSK GENMASK(3, 0)
+
 /* 0xF0: General Control 1 */
 #define IT51XXX_GPIO_U2CTRL_SIN1_SOUT1_EN BIT(2)
 #define IT51XXX_GPIO_U1CTRL_SIN0_SOUT0_EN BIT(0)
+/* 0xF7: General Control 8 */
+#define IT51XXX_GPIO_PWRSW2EN1            BIT(4)
 /* 0xE6: General Control 21 */
 #define IT51XXX_GPIO_GPH1VS               BIT(1)
 #define IT51XXX_GPIO_GPH2VS               BIT(0)
@@ -359,14 +368,12 @@ enum bram_indices {
 
 /**
  *
- * (42xxh) SMBus Interface for target (SMB) registers
+ * SMBus Interface for target (SMB) registers
  *
  */
-#define IT51XXX_SMB_BASE 0xf04200
-/* 0x0a, 0x2a, 0x4a: Slave n Dedicated FIFO Pre-defined Control Register */
-#define SMB_SADFPCTL     (IT51XXX_SMB_BASE + 0x0a)
-#define SMB_SBDFPCTL     (IT51XXX_SMB_BASE + 0x2a)
-#define SMB_SCDFPCTL     (IT51XXX_SMB_BASE + 0x4a)
+/* 0x0a: Slave Dedicated FIFO Pre-defined Control Register */
+#define SMB_SADFPCTL     (DT_REG_ADDR_BY_IDX(DT_NODELABEL(i2c0), 1) + 0x0a)
+#define SMB_SBDFPCTL     (DT_REG_ADDR_BY_IDX(DT_NODELABEL(i2c1), 1) + 0x0a)
 #define SMB_HSAPE        BIT(1)
 
 #endif /* CHIP_CHIPREGS_H */

@@ -90,7 +90,7 @@ def test_if_get_command_returns_proper_string_5(patched_which, device: HardwareA
     assert isinstance(device.command, list)
     assert device.command == [
         'west', 'flash', '--no-rebuild', '--build-dir', 'build', '--runner', 'openocd',
-        '--', '--cmd-pre-init', 'cmsis_dap_serial p_id'
+        '--', '--cmd-pre-init', 'adapter serial p_id'
     ]
 
 
@@ -128,6 +128,18 @@ def test_if_get_command_returns_proper_string_8(patched_which, device: HardwareA
     assert device.command == [
         'west', 'flash', '--no-rebuild', '--build-dir', 'build',
         '--runner', 'openocd', '--', '--cmd-pre-init', 'hla_serial p_id'
+    ]
+
+
+@mock.patch('shutil.which', return_value='west')
+def test_if_get_command_returns_proper_string_with_base_params(patched_which, device: HardwareAdapter) -> None:
+    device.device_config.build_dir = Path('build')
+    device.device_config.base_params = ['--base-param1', '--base-param2']
+    device.generate_command()
+    assert isinstance(device.command, list)
+    assert device.command == [
+        'west', 'flash', '--no-rebuild', '--build-dir', 'build',
+        '--runner', 'runner', '--base-param1', '--base-param2'
     ]
 
 
@@ -190,6 +202,18 @@ def test_if_get_command_flash_command(device: HardwareAdapter) -> None:
     device.generate_command()
     assert isinstance(device.command, list)
     assert device.command == ['flash_command', '--build-dir', 'build', '--board-id', 'p_id', '--with-arg']
+
+
+@mock.patch('twister_harness.device.hardware_adapter.subprocess.Popen')
+def test_if_custom_script_gets_device_args(patched_popen, device: HardwareAdapter) -> None:
+    process = patched_popen.return_value.__enter__.return_value
+    process.communicate.return_value = (b'', b'')
+    process.returncode = 0
+    device.device_config.build_dir = Path('build')
+    device._run_custom_script(Path('script.sh'), 5.0)
+    assert patched_popen.call_args.args[0] == [
+        'script.sh', '--build-dir', 'build', '--board-id', 'p_id'
+    ]
 
 
 def test_if_hardware_adapter_raises_exception_empty_command(device: HardwareAdapter) -> None:

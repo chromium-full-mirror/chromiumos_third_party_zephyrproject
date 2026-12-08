@@ -76,14 +76,6 @@ LOG_MODULE_REGISTER(stm32_sdmmc, CONFIG_SDMMC_LOG_LEVEL);
 typedef void (*irq_config_func_t)(const struct device *dev);
 
 #if STM32_SDMMC_USE_DMA
-
-static const uint32_t table_priority[] = {
-	DMA_PRIORITY_LOW,
-	DMA_PRIORITY_MEDIUM,
-	DMA_PRIORITY_HIGH,
-	DMA_PRIORITY_VERY_HIGH
-};
-
 struct sdmmc_dma_stream {
 	const struct device *dev;
 	uint32_t channel;
@@ -187,6 +179,11 @@ static int stm32_sdmmc_clock_enable(struct stm32_sdmmc_priv *priv)
 	if (IS_ENABLED(CONFIG_SDMMC_STM32_CLOCK_CHECK)) {
 		uint32_t sdmmc_clock_rate;
 
+		if (DT_INST_NUM_CLOCKS(0) <= 1) {
+			LOG_ERR("No domain clock provided on SDMMC DT node!");
+			return -ENOTSUP;
+		}
+
 		if (clock_control_get_rate(clock,
 					   (clock_control_subsys_t)&priv->pclken[1],
 					   &sdmmc_clock_rate) != 0) {
@@ -233,6 +230,7 @@ static void stm32_sdmmc_dma_cb(const struct device *dev, void *arg,
 static int stm32_sdmmc_configure_dma(DMA_HandleTypeDef *handle, struct sdmmc_dma_stream *dma)
 {
 	int ret;
+	struct dma_config hal_dma_cfg = dma->cfg;
 
 	if (!device_is_ready(dma->dev)) {
 		LOG_ERR("Failed to get dma dev");
@@ -246,23 +244,30 @@ static int stm32_sdmmc_configure_dma(DMA_HandleTypeDef *handle, struct sdmmc_dma
 	 */
 	ret = dma_config(dma->dev, dma->channel, &dma->cfg);
 	if (ret != 0) {
-		LOG_ERR("Failed to conig");
+		LOG_ERR("Failed to config");
+		return ret;
+	}
+
+	hal_dma_cfg.channel_direction = PERIPHERAL_TO_MEMORY;
+	hal_dma_cfg.source_data_size = 4U;
+	hal_dma_cfg.dest_data_size = 4U;
+	hal_dma_cfg.source_burst_length = 16U;
+	hal_dma_cfg.dest_burst_length = 16U;
+	ret = dma_stm32_zcfg_to_halcfg(dma->dev, &hal_dma_cfg, &handle->Init,
+				       DMA_ADDR_ADJ_NO_CHANGE, DMA_ADDR_ADJ_INCREMENT);
+	if (ret < 0) {
+		__maybe_unused int stop_ret = dma_stop(dma->dev, dma->channel);
+
+		__ASSERT(stop_ret == 0, "DMA channel index corrupted");
 		return ret;
 	}
 
 	handle->Instance                 = STM32_DMA_GET_INSTANCE(dma->reg, dma->channel_nb);
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32_dma_v1)
 	handle->Init.Channel             = dma->cfg.dma_slot * DMA_CHANNEL_1;
-	handle->Init.PeriphInc           = DMA_PINC_DISABLE;
-	handle->Init.MemInc              = DMA_MINC_ENABLE;
-	handle->Init.PeriphDataAlignment = DMA_PDATAALIGN_WORD;
-	handle->Init.MemDataAlignment    = DMA_MDATAALIGN_WORD;
 	handle->Init.Mode                = DMA_PFCTRL;
-	handle->Init.Priority            = table_priority[dma->cfg.channel_priority];
 	handle->Init.FIFOMode            = DMA_FIFOMODE_ENABLE;
 	handle->Init.FIFOThreshold       = DMA_FIFO_THRESHOLD_FULL;
-	handle->Init.MemBurst            = DMA_MBURST_INC4;
-	handle->Init.PeriphBurst         = DMA_PBURST_INC4;
 #else
 	BUILD_ASSERT(STM32_SDMMC_USE_DMA_SHARED == 1, "Only txrx is supported on this family");
 	/* handle->Init.Direction is not initialised here on purpose.
@@ -270,16 +275,12 @@ static int stm32_sdmmc_configure_dma(DMA_HandleTypeDef *handle, struct sdmmc_dma
 	 * configured before each read/write call.
 	 */
 	handle->Init.Request             = dma->cfg.dma_slot;
-	handle->Init.PeriphInc           = DMA_PINC_DISABLE;
-	handle->Init.MemInc              = DMA_MINC_ENABLE;
-	handle->Init.PeriphDataAlignment = DMA_PDATAALIGN_WORD;
-	handle->Init.MemDataAlignment    = DMA_MDATAALIGN_WORD;
-	handle->Init.Mode                = DMA_NORMAL;
-	handle->Init.Priority            = table_priority[dma->cfg.channel_priority];
 #endif
 
 	return ret;
 }
+
+static int stm32_sdmmc_dma_deinit(struct stm32_sdmmc_priv *priv);
 
 static int stm32_sdmmc_dma_init(struct stm32_sdmmc_priv *priv)
 {
@@ -303,21 +304,28 @@ static int stm32_sdmmc_dma_init(struct stm32_sdmmc_priv *priv)
 	}
 	__HAL_LINKDMA(&priv->hsd, hdmatx, priv->dma_tx_handle);
 	if (HAL_DMA_Init(&priv->dma_tx_handle) != HAL_OK) {
-		return -EIO;
+		err = -EIO;
+		goto error;
 	}
 
 	err = stm32_sdmmc_configure_dma(&priv->dma_rx_handle, &priv->dma_rx);
 	if (err) {
 		LOG_ERR("failed to init rx dma");
-		return err;
+		goto error;
 	}
 	__HAL_LINKDMA(&priv->hsd, hdmarx, priv->dma_rx_handle);
 	if (HAL_DMA_Init(&priv->dma_rx_handle) != HAL_OK) {
-		return -EIO;
+		err = -EIO;
+		goto error;
 	}
 #endif /* STM32_SDMMC_USE_DMA_SHARED */
 
 	return err;
+#if !STM32_SDMMC_USE_DMA_SHARED
+error:
+	stm32_sdmmc_dma_deinit(priv);
+	return err;
+#endif
 }
 
 static int stm32_sdmmc_dma_deinit(struct stm32_sdmmc_priv *priv)
@@ -340,15 +348,21 @@ static int stm32_sdmmc_dma_deinit(struct stm32_sdmmc_priv *priv)
 	struct sdmmc_dma_stream *dma_rx = &priv->dma_rx;
 	HAL_StatusTypeDef __maybe_unused hal_ret;
 
-	ret = dma_stop(dma_tx->dev, dma_tx->channel);
-	__ASSERT(ret == 0, "TX DMA channel index corrupted");
-	hal_ret = HAL_DMA_DeInit(&priv->dma_tx_handle);
-	__ASSERT_NO_MSG(hal_ret == HAL_OK);
+	if (priv->dma_tx_handle.Instance != NULL) {
+		ret = dma_stop(dma_tx->dev, dma_tx->channel);
+		__ASSERT(ret == 0, "TX DMA channel index corrupted");
+		hal_ret = HAL_DMA_DeInit(&priv->dma_tx_handle);
+		__ASSERT_NO_MSG(hal_ret == HAL_OK);
+		priv->dma_tx_handle.Instance = NULL;
+	}
 
-	ret = dma_stop(dma_rx->dev, dma_rx->channel);
-	__ASSERT(ret == 0, "RX DMA channel index corrupted");
-	hal_ret = HAL_DMA_DeInit(&priv->dma_rx_handle);
-	__ASSERT_NO_MSG(hal_ret == HAL_OK);
+	if (priv->dma_rx_handle.Instance != NULL) {
+		ret = dma_stop(dma_rx->dev, dma_rx->channel);
+		__ASSERT(ret == 0, "RX DMA channel index corrupted");
+		hal_ret = HAL_DMA_DeInit(&priv->dma_rx_handle);
+		__ASSERT_NO_MSG(hal_ret == HAL_OK);
+		priv->dma_rx_handle.Instance = NULL;
+	}
 #endif
 	return 0;
 }
@@ -412,13 +426,13 @@ static int stm32_sdmmc_access_init(struct disk_info *disk)
 	err = stm32_sdmmc_clock_enable(priv);
 	if (err) {
 		LOG_ERR("failed to init clocks");
-		goto error;
+		goto error_dma;
 	}
 
 	err = reset_line_toggle_dt(&priv->reset);
 	if (err) {
 		LOG_ERR("failed to reset peripheral");
-		goto error;
+		goto error_dma;
 	}
 
 #ifdef CONFIG_SDMMC_STM32_EMMC
@@ -429,7 +443,7 @@ static int stm32_sdmmc_access_init(struct disk_info *disk)
 	if (hal_ret != HAL_OK) {
 		LOG_ERR("failed to init stm32_sdmmc (ErrorCode 0x%X)", priv->hsd.ErrorCode);
 		err = -EIO;
-		goto error;
+		goto error_dma;
 	}
 
 	if (SDMMC_BUS_WIDTH != SDMMC_BUS_WIDE_1B) {
@@ -443,7 +457,7 @@ static int stm32_sdmmc_access_init(struct disk_info *disk)
 			LOG_ERR("failed to configure wide bus operation (ErrorCode 0x%X)",
 				priv->hsd.ErrorCode);
 			err = -EIO;
-			goto error;
+			goto error_dma;
 		}
 	}
 
@@ -453,6 +467,10 @@ static int stm32_sdmmc_access_init(struct disk_info *disk)
 
 	priv->status = DISK_STATUS_OK;
 	return 0;
+error_dma:
+#if STM32_SDMMC_USE_DMA
+	stm32_sdmmc_dma_deinit(priv);
+#endif
 error:
 #if !defined(CONFIG_SDMMC_STM32_EMMC)
 	stm32_sdmmc_card_detect_uninit(priv);
@@ -703,10 +721,15 @@ static int stm32_sdmmc_access_erase(struct disk_info *disk, uint32_t sector, uin
 	int err;
 
 	k_sem_take(&priv->thread_lock, K_FOREVER);
+	pm_policy_state_lock_get(PM_STATE_SUSPEND_TO_IDLE, PM_ALL_SUBSTATES);
 
+#ifdef CONFIG_SDMMC_STM32_EMMC
+	err = HAL_MMC_Erase(&priv->hsd, sector, sector + count);
+#else
 	err = HAL_SD_Erase(&priv->hsd, sector, sector + count);
+#endif
 	if (err != HAL_OK) {
-		LOG_ERR("sd erase block failed %d", err);
+		LOG_ERR("sdmmc erase block failed %d", err);
 		err = -EIO;
 		goto end;
 	}
@@ -715,6 +738,7 @@ static int stm32_sdmmc_access_erase(struct disk_info *disk, uint32_t sector, uin
 	}
 
 end:
+	pm_policy_state_lock_put(PM_STATE_SUSPEND_TO_IDLE, PM_ALL_SUBSTATES);
 	k_sem_give(&priv->thread_lock);
 	return err;
 }
@@ -919,7 +943,7 @@ static void stm32_sdmmc_pwr_off(struct stm32_sdmmc_priv *priv)
 
 	/* PINCTRL sleep mode when powered down */
 	ret = pinctrl_apply_state(priv->pcfg, PINCTRL_STATE_SLEEP);
-	if (ret != 0 && ret != ENOTSUP) {
+	if (ret != 0 && ret != -ENOENT) {
 		LOG_WRN("Failed to configure pins for sleep (%d)", ret);
 	}
 	gpio_pin_configure_dt(&priv->pe, GPIO_OUTPUT_INACTIVE);
@@ -928,12 +952,6 @@ static void stm32_sdmmc_pwr_off(struct stm32_sdmmc_priv *priv)
 static int disk_stm32_sdmmc_init(const struct device *dev)
 {
 	struct stm32_sdmmc_priv *priv = dev->data;
-	const struct device *const clk = DEVICE_DT_GET(STM32_CLOCK_CONTROL_NODE);
-
-	if (!device_is_ready(clk)) {
-		LOG_ERR("clock control device not ready");
-		return -ENODEV;
-	}
 
 	if (!device_is_ready(priv->reset.dev)) {
 		LOG_ERR("reset control device not ready");
@@ -975,30 +993,30 @@ void stm32_sdmmc_get_card_csd(const struct device *dev, uint32_t csd[4])
 
 #if STM32_SDMMC_USE_DMA
 
-#define SDMMC_DMA_CHANNEL_INIT(dir, dir_cap)				\
-	.dev = DEVICE_DT_GET(STM32_DMA_CTLR(0, dir)),			\
+#define SDMMC_DMA_CHANNEL_INIT(dir)					\
+	.dev = DEVICE_DT_GET(STM32_DT_INST_DMA_CTLR(0, dir)),		\
 	.channel = DT_INST_DMAS_CELL_BY_NAME(0, dir, channel),		\
 	.channel_nb = DT_DMAS_CELL_BY_NAME(				\
 			DT_DRV_INST(0), dir, channel),			\
 	.reg = (DMA_TypeDef *)DT_REG_ADDR(				\
 			DT_PHANDLE_BY_NAME(DT_DRV_INST(0), dmas, dir)),	\
 	.cfg = {							\
-		.dma_slot = STM32_DMA_SLOT(0, dir, slot),		\
+		.dma_slot = STM32_DT_INST_DMA_SLOT(0, dir),		\
 		.channel_priority = STM32_DMA_CONFIG_PRIORITY(		\
-				STM32_DMA_CHANNEL_CONFIG(0, dir)),	\
+			STM32_DT_INST_DMA_CHANNEL_CONFIG(0, dir)),	\
 		.dma_callback = stm32_sdmmc_dma_cb,			\
 		.linked_channel = STM32_DMA_HAL_OVERRIDE,		\
 	},
 
-#define SDMMC_DMA_CHANNEL(dir, DIR)					\
+#define SDMMC_DMA_CHANNEL(dir)						\
 	.dma_##dir = {							\
 		COND_CODE_1(DT_INST_DMAS_HAS_NAME(0, dir),		\
-			    (SDMMC_DMA_CHANNEL_INIT(dir, DIR)),		\
+			    (SDMMC_DMA_CHANNEL_INIT(dir)),		\
 			    (NULL))					\
 	},
 
 #else /* STM32_SDMMC_USE_DMA */
-#define SDMMC_DMA_CHANNEL(dir, DIR)
+#define SDMMC_DMA_CHANNEL(dir)
 #endif /* STM32_SDMMC_USE_DMA */
 
 PINCTRL_DT_INST_DEFINE(0);
@@ -1043,10 +1061,10 @@ static struct stm32_sdmmc_priv stm32_sdmmc_priv_1 = {
 	.pcfg = PINCTRL_DT_INST_DEV_CONFIG_GET(0),
 	.reset = RESET_DT_SPEC_INST_GET(0),
 #if STM32_SDMMC_USE_DMA_SHARED
-	SDMMC_DMA_CHANNEL(txrx, TXRX)
+	SDMMC_DMA_CHANNEL(txrx)
 #else
-	SDMMC_DMA_CHANNEL(rx, RX)
-	SDMMC_DMA_CHANNEL(tx, TX)
+	SDMMC_DMA_CHANNEL(rx)
+	SDMMC_DMA_CHANNEL(tx)
 #endif
 };
 

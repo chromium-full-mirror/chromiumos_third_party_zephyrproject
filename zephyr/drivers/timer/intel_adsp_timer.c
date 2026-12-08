@@ -5,8 +5,8 @@
  */
 #include <zephyr/init.h>
 #include <zephyr/drivers/timer/system_timer.h>
-#include <zephyr/sys_clock.h>
-#include <zephyr/spinlock.h>
+#include <zephyr/sys/clock.h>
+#include <zephyr/sys/sys_io.h>
 #include <zephyr/drivers/interrupt_controller/dw_ace.h>
 
 #include <cavs-idc.h>
@@ -33,26 +33,15 @@
 #define TIMER_IRQ DSP_WCT_IRQ(COMPARATOR_IDX)
 #endif
 
-#define CYC_PER_TICK	(CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC	\
-			/ CONFIG_SYS_CLOCK_TICKS_PER_SEC)
-#define MAX_CYC		0xFFFFFFFFUL
-#define MAX_TICKS	((MAX_CYC - CYC_PER_TICK) / CYC_PER_TICK)
-#define MIN_DELAY	(CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC / 100000)
-
-BUILD_ASSERT(MIN_DELAY < CYC_PER_TICK);
 BUILD_ASSERT(COMPARATOR_IDX >= 0 && COMPARATOR_IDX <= 1);
 
 #define DSP_WCT_CS_TT(x)                     BIT(4 + x)
-
-static struct k_spinlock lock;
-static uint64_t last_count;
 
 /* Not using current syscon driver due to overhead due to MMU support */
 #define SYSCON_REG_ADDR	DT_REG_ADDR(DT_INST_PHANDLE(0, syscon))
 
 #define DSPWCTCS_ADDR (SYSCON_REG_ADDR + ADSP_DSPWCTCS_OFFSET)
 #define DSPWCT0C_LO_ADDR (SYSCON_REG_ADDR + ADSP_DSPWCT0C_OFFSET)
-#define DSPWCT0C_HI_ADDR (SYSCON_REG_ADDR + ADSP_DSPWCT0C_OFFSET + 4)
 #define DSPWC_LO_ADDR (SYSCON_REG_ADDR + ADSP_DSPWC_OFFSET)
 #define DSPWC_HI_ADDR (SYSCON_REG_ADDR + ADSP_DSPWC_OFFSET + 4)
 
@@ -66,8 +55,7 @@ static void set_compare(uint64_t time)
 	sys_write32(sys_read32(DSPWCTCS_ADDR) & (~DSP_WCT_CS_TA(COMPARATOR_IDX)),
 			SYSCON_REG_ADDR + ADSP_DSPWCTCS_OFFSET);
 
-	sys_write32((uint32_t)time, DSPWCT0C_LO_ADDR);
-	sys_write32((uint32_t)(time >> 32), DSPWCT0C_HI_ADDR);
+	sys_write64(time, DSPWCT0C_LO_ADDR);
 
 	/* Arm the timer */
 	sys_write32(sys_read32(DSPWCTCS_ADDR) | (DSP_WCT_CS_TA(COMPARATOR_IDX)),
@@ -76,6 +64,12 @@ static void set_compare(uint64_t time)
 
 static uint64_t count(void)
 {
+#if defined(CONFIG_INTEL_ADSP_HIFI_64BIT_MMIO)
+	/* With HiFi instruction, it is possible to do 64-bit read
+	 * in one instruction instead of 2 32-bit reads.
+	 */
+	return sys_read64(DSPWC_LO_ADDR);
+#else
 	/* The count register is 64 bits, but we're a 32 bit CPU that
 	 * can only read four bytes at a time, so a bit of care is
 	 * needed to prevent racing against a wraparound of the low
@@ -90,6 +84,7 @@ static uint64_t count(void)
 		hi1 = sys_read32(DSPWC_HI_ADDR);
 	} while (hi0 != hi1);
 	return (((uint64_t)hi0) << 32) | lo;
+#endif /* CONFIG_INTEL_ADSP_HIFI_64BIT_MMIO */
 }
 
 static uint32_t count32(void)
@@ -100,79 +95,46 @@ static uint32_t count32(void)
 	return counter_lo;
 }
 
+/*
+ * Free-running 64-bit wall clock plus an absolute comparator.  Arming disarms
+ * the comparator, writes both halves and rearms it, so a counter that reaches
+ * the target during that sequence leaves the match unarmed, and on a 64-bit
+ * counter it never comes round again.  That is the COMPARE_EXACT backend: the
+ * core rewrites through its verify loop until the target is genuinely ahead
+ * of the counter.
+ *
+ * The wall clock is a genuine 64-bit counter on a 32-bit CPU, hence the stated
+ * width.  Both cycle getters stay the driver's own: count32() reads the low
+ * half in a single access.
+ */
+#define TIMER_CORE_BACKEND_COMPARE_EXACT
+#define TIMER_CORE_COUNTER_WIDTH 64
+#define TIMER_CORE_HAVE_CYCLE_GET_32
+#define TIMER_CORE_HAVE_CYCLE_GET_64
+
+static inline uint64_t timer_driver_cycle_get(void)
+{
+	return count();
+}
+
+static inline void timer_driver_set_compare(uint64_t cycles)
+{
+	set_compare(cycles);
+}
+
+#include "system_timer_generic.h"
+
 static void compare_isr(const void *arg)
 {
 	ARG_UNUSED(arg);
-	uint64_t curr;
-	uint64_t dticks;
 
-	k_spinlock_key_t key = k_spin_lock(&lock);
-
-	curr = count();
-	dticks = (curr - last_count) / CYC_PER_TICK;
+	k_spinlock_key_t key = sys_clock_lock();
 
 	/* Clear the triggered bit */
 	sys_write32(sys_read32(DSPWCTCS_ADDR) | DSP_WCT_CS_TT(COMPARATOR_IDX),
 			DSPWCTCS_ADDR);
 
-	last_count += dticks * CYC_PER_TICK;
-
-#ifndef CONFIG_TICKLESS_KERNEL
-	uint64_t next = last_count + CYC_PER_TICK;
-
-	if ((int64_t)(next - curr) < MIN_DELAY) {
-		next += CYC_PER_TICK;
-	}
-	set_compare(next);
-#endif
-
-	k_spin_unlock(&lock, key);
-
-	sys_clock_announce((int32_t)dticks);
-}
-
-void sys_clock_set_timeout(int32_t ticks, bool idle)
-{
-	ARG_UNUSED(idle);
-
-#ifdef CONFIG_TICKLESS_KERNEL
-	ticks = ticks == K_TICKS_FOREVER ? MAX_TICKS : ticks;
-	ticks = CLAMP(ticks - 1, 0, (int32_t)MAX_TICKS);
-
-	k_spinlock_key_t key = k_spin_lock(&lock);
-	uint64_t curr = count();
-	uint64_t next;
-	uint32_t adj, cyc = ticks * CYC_PER_TICK;
-
-	/* Round up to next tick boundary */
-	adj = (uint32_t)(curr - last_count) + (CYC_PER_TICK - 1);
-	if (cyc <= MAX_CYC - adj) {
-		cyc += adj;
-	} else {
-		cyc = MAX_CYC;
-	}
-	cyc = (cyc / CYC_PER_TICK) * CYC_PER_TICK;
-	next = last_count + cyc;
-
-	if (((uint32_t)next - (uint32_t)curr) < MIN_DELAY) {
-		next += CYC_PER_TICK;
-	}
-
-	set_compare(next);
-	k_spin_unlock(&lock, key);
-#endif
-}
-
-uint32_t sys_clock_elapsed(void)
-{
-	if (!IS_ENABLED(CONFIG_TICKLESS_KERNEL)) {
-		return 0;
-	}
-	k_spinlock_key_t key = k_spin_lock(&lock);
-	uint64_t ret = (count() - last_count) / CYC_PER_TICK;
-
-	k_spin_unlock(&lock, key);
-	return (uint32_t)ret;
+	timer_core_announce_from(key);
 }
 
 uint32_t sys_clock_cycle_get_32(void)
@@ -210,15 +172,28 @@ static void irq_init(void)
 
 void smp_timer_init(void)
 {
+#if defined(CONFIG_ZTEST) && defined(CONFIG_SOC_SERIES_INTEL_ADSP_ACE)
+	/* Some tests are restricted to running on 1 CPU only.
+	 * These tests would hold other CPUs spinning with interrupts
+	 * disabled. As sys_clock_driver_init() is only called on
+	 * core #0, if core #0 is not the one running the tests and
+	 * simply spinning with interrupts locked, we would not be
+	 * getting any timer interrupts, resulting in hung tests.
+	 * So just for testing, we enable timer interrupt for all
+	 * cores.
+	 */
+	int cpu = arch_curr_cpu()->id;
+
+	ACE_DINT[cpu].ie[ACE_INTL_TTS] |= BIT(COMPARATOR_IDX + 1);
+
+	irq_enable(TIMER_IRQ);
+#endif /* CONFIG_ZTEST && CONFIG_SOC_SERIES_INTEL_ADSP_ACE */
 }
 
 static int sys_clock_driver_init(void)
 {
-	uint64_t curr = count();
-
 	IRQ_CONNECT(TIMER_IRQ, 0, compare_isr, 0, 0);
-	set_compare(curr + CYC_PER_TICK);
-	last_count = curr;
+	timer_core_init();
 	irq_init();
 	return 0;
 }

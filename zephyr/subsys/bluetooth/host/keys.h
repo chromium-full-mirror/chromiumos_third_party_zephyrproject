@@ -25,17 +25,13 @@ enum bt_keys_type {
 	BT_KEYS_PERIPH_LTK = BIT(0),
 	BT_KEYS_IRK = BIT(1),
 	BT_KEYS_LTK = BIT(2),
-	BT_KEYS_LOCAL_CSRK = BIT(3),
-	BT_KEYS_REMOTE_CSRK = BIT(4),
 	BT_KEYS_LTK_P256 = BIT(5),
 
-	BT_KEYS_ALL = (BT_KEYS_PERIPH_LTK | BT_KEYS_IRK | BT_KEYS_LTK | BT_KEYS_LOCAL_CSRK |
-		       BT_KEYS_REMOTE_CSRK | BT_KEYS_LTK_P256),
+	BT_KEYS_ALL = (BT_KEYS_PERIPH_LTK | BT_KEYS_IRK | BT_KEYS_LTK | BT_KEYS_LTK_P256),
 };
 
 enum {
 	BT_KEYS_ID_PENDING_ADD = BIT(0),
-	BT_KEYS_ID_PENDING_DEL = BIT(1),
 	BT_KEYS_ID_ADDED = BIT(2),
 };
 
@@ -45,6 +41,22 @@ enum {
 	/* Bit 2 and 3 might accidentally exist in old stored keys */
 	BT_KEYS_SC = BIT(4),
 	BT_KEYS_OOB = BIT(5),
+	/* Whether the value of the peer's Central Address Resolution
+	 * characteristic is known, and if so, whether address resolution is
+	 * supported. Keys stored before these flags were introduced load
+	 * with both bits cleared, i.e. as unknown.
+	 */
+	BT_KEYS_CENTRAL_ADDR_RES_KNOWN = BIT(6),
+	BT_KEYS_CENTRAL_ADDR_RES_SUPPORT = BIT(7),
+};
+
+enum bt_keys_cfg_flags {
+	/* BIT(0): data signing support, which has been removed. Keys stored with
+	 * it set have a different layout, so the bit is not to be reused.
+	 */
+	BT_KEYS_CFG_SC_PAIR_ONLY = BIT(1),
+	BT_KEYS_CFG_OVERWRITE_OLDEST = BIT(2),
+	/* BIT(24) and higher: Invalid. See STORAGE_CFG_FLAGS. */
 };
 
 struct bt_ltk {
@@ -64,25 +76,19 @@ static inline bool bt_irk_eq(struct bt_irk const *a, struct bt_irk const *b)
 	return util_memeq(a->val, b->val, sizeof(a->val));
 }
 
-struct bt_csrk {
-	uint8_t val[16];
-	uint32_t cnt;
-};
-
 struct bt_keys {
 	uint8_t id;
 	bt_addr_le_t addr;
 	uint8_t state;
 	uint8_t storage_start[0] __aligned(sizeof(void *));
+	/* cfg_version and cfg_flags total 4 octets to maintain struct alignment */
+	uint8_t cfg_version;
+	uint8_t cfg_flags[3];
 	uint8_t enc_size;
 	uint8_t flags;
 	uint16_t keys;
 	struct bt_ltk ltk;
 	struct bt_irk irk;
-#if defined(CONFIG_BT_SIGNING)
-	struct bt_csrk local_csrk;
-	struct bt_csrk remote_csrk;
-#endif /* BT_SIGNING */
 #if !defined(CONFIG_BT_SMP_SC_PAIR_ONLY)
 	struct bt_ltk periph_ltk;
 #endif /* CONFIG_BT_SMP_SC_PAIR_ONLY */
@@ -98,6 +104,8 @@ struct bt_keys {
  * Keys stored in settings are not cleared.
  */
 void bt_keys_reset(void);
+
+bool bt_keys_has_bond(uint8_t id);
 
 /**
  * @brief Get a call through the callback for each key with the same type

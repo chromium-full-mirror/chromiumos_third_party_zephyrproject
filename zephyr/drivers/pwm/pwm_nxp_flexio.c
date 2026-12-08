@@ -1,9 +1,8 @@
 /*
- * Copyright 2024 NXP
+ * Copyright 2024, 2026 NXP
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-
 
 #define DT_DRV_COMPAT nxp_flexio_pwm
 
@@ -208,6 +207,17 @@ static int mcux_flexio_pwm_init(const struct device *dev)
 		return -ENODEV;
 	}
 
+	err = clock_control_configure(config->clock_dev, config->clock_subsys, NULL);
+
+	if (err < 0) {
+		/* Check if error is due to lack of support */
+		if (err != -ENOSYS) {
+			/* Real error occurred */
+			LOG_ERR("Failed to configure clock: %d", err);
+			return err;
+		}
+	}
+
 	if (clock_control_get_rate(config->clock_dev, config->clock_subsys,
 					&data->flexio_clk)) {
 		return -EINVAL;
@@ -235,10 +245,9 @@ static int mcux_flexio_pwm_init(const struct device *dev)
 		FLEXIO_SetPinLevel(flexio_base, pwm_info->pin_id, false);
 		FLEXIO_ConfigPinOverride(flexio_base, pwm_info->pin_id, false);
 #endif
-		/* Timer output is logic one and is not affected by timer reset */
-		timerConfig.timerOutput = kFLEXIO_TimerOutputOneNotAffectedByReset;
-		/* Set the timer mode to dual 8-bit counter PWM high */
-		timerConfig.timerMode = kFLEXIO_TimerModeDual8BitPWM;
+		/* Leave the timer disabled with its output parked at the inactive level. */
+		timerConfig.timerOutput = kFLEXIO_TimerOutputZeroNotAffectedByReset;
+		timerConfig.timerMode = kFLEXIO_TimerModeDisabled;
 
 		/* Timer scaling factor w.r.t Flexio Clock */
 		timerConfig.timerDecrement = pwm_info->prescaler;

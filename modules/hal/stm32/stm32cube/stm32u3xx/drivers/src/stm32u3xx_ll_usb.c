@@ -975,6 +975,16 @@ void USB_ReadPMA(USB_DRD_TypeDef const *USBx, uint8_t *pbUsrBuf, uint16_t wPMABu
   }
 }
 
+/**
+  * @brief  Return Current Frame number
+  * @param  USBx Selected device
+  * @retval current frame number
+  */
+uint32_t USB_GetCurrentFrame(USB_DRD_TypeDef const *USBx)
+{
+  return (uint32_t)(USBx->FNR & 0x7FFU);
+}
+
 
 /*------------------------------------------------------------------------*/
 /*                                HOST API                                */
@@ -1054,16 +1064,6 @@ uint32_t USB_GetHostSpeed(USB_DRD_TypeDef const *USBx)
   }
 }
 
-/**
-  * @brief  Return Host Current Frame number
-  * @param  USBx Selected device
-  * @retval current frame number
-  */
-uint32_t USB_GetCurrentFrame(USB_DRD_TypeDef const *USBx)
-{
-  return USBx->FNR & 0x7FFU;
-}
-
 #if defined (HAL_HCD_MODULE_ENABLED)
 /**
   * @brief  Initialize a host channel
@@ -1132,7 +1132,7 @@ HAL_StatusTypeDef USB_HC_Init(USB_DRD_TypeDef *USBx, uint8_t phy_ch_num,
                  USB_CHEP_KIND |
                  USB_CHEP_ERRTX |
                  USB_CHEP_ERRRX |
-                 (0xFU << 27));
+                 (0xFUL << 27));
 
   /* Set device address and Endpoint number associated to the channel */
   wChRegVal |= (((uint32_t)dev_address << USB_CHEP_DEVADDR_Pos) |

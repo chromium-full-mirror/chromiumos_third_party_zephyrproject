@@ -15,5 +15,7 @@ Kernel
    object_cores/index.rst
    timeutil.rst
    util/index.rst
+   div64.rst
    iterable_sections/index.rst
    code-relocation.rst
+   cleanup.rst

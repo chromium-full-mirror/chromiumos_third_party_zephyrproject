@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016 Freescale Semiconductor, Inc.
- * Copyright 2019-2023, NXP
+ * Copyright 2019-2023, 2026 NXP
  * Copyright (c) 2022 Vestas Wind Systems A/S
  * Copyright (c) 2024 Intel Corporation
  *
@@ -73,6 +73,8 @@ struct mcux_lpi2c_data {
 static int mcux_lpi2c_configure(const struct device *dev,
 				uint32_t dev_config_raw)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct i2c_rtio *const ctx = ((struct mcux_lpi2c_data *)
 		dev->data)->ctx;
 
@@ -128,15 +130,11 @@ static uint32_t mcux_lpi2c_convert_flags(int msg_flags)
 		flags |= kLPI2C_TransferNoStopFlag;
 	}
 
-	if (msg_flags & I2C_MSG_RESTART) {
-		flags |= kLPI2C_TransferRepeatedStartFlag;
-	}
-
 	return flags;
 }
 
-static bool mcux_lpi2c_msg_start(const struct device *dev, uint8_t flags,
-				 uint8_t *buf, size_t buf_len, uint16_t i2c_addr)
+static int mcux_lpi2c_msg_start(const struct device *dev, uint8_t flags, uint8_t *buf,
+				size_t buf_len, uint16_t i2c_addr)
 {
 	struct mcux_lpi2c_data *data = dev->data;
 	struct i2c_rtio *ctx = data->ctx;
@@ -145,7 +143,7 @@ static bool mcux_lpi2c_msg_start(const struct device *dev, uint8_t flags,
 	status_t status;
 
 	if (I2C_MSG_ADDR_10_BITS & flags) {
-		return i2c_rtio_complete(ctx, -ENOTSUP);
+		return -ENOTSUP;
 	}
 
 	/* Initialize the transfer descriptor */
@@ -175,42 +173,51 @@ static bool mcux_lpi2c_msg_start(const struct device *dev, uint8_t flags,
 	 */
 	if (status != kStatus_Success) {
 		LPI2C_MasterTransferAbort(base, &data->handle);
-		return i2c_rtio_complete(ctx, -EIO);
+		return -EIO;
 	}
 
-	return false;
+	return 0;
 }
 
-static void mcux_lpi2c_complete(const struct device *dev, int status);
-
-static bool mcux_lpi2c_start(const struct device *dev)
+static bool mcux_lpi2c_start(const struct device *dev, int *status)
 {
 	struct mcux_lpi2c_data *data = dev->data;
 	struct i2c_rtio *ctx = data->ctx;
 	struct rtio_sqe *sqe = &ctx->txn_curr->sqe;
 	struct i2c_dt_spec *dt_spec = sqe->iodev->data;
-
-	int res = 0;
+	int error;
 
 	switch (sqe->op) {
 	case RTIO_OP_RX:
-		return mcux_lpi2c_msg_start(dev, I2C_MSG_READ | sqe->iodev_flags,
-					    sqe->rx.buf, sqe->rx.buf_len, dt_spec->addr);
+		error = mcux_lpi2c_msg_start(dev, I2C_MSG_READ | sqe->iodev_flags, sqe->rx.buf,
+					     sqe->rx.buf_len, dt_spec->addr);
+		break;
 	case RTIO_OP_TINY_TX:
-		return mcux_lpi2c_msg_start(dev, I2C_MSG_WRITE | sqe->iodev_flags,
-					    (uint8_t *)sqe->tiny_tx.buf, sqe->tiny_tx.buf_len,
-					    dt_spec->addr);
+		error = mcux_lpi2c_msg_start(dev, I2C_MSG_WRITE | sqe->iodev_flags,
+					     (uint8_t *)sqe->tiny_tx.buf, sqe->tiny_tx.buf_len,
+					     dt_spec->addr);
+		break;
 	case RTIO_OP_TX:
-		return mcux_lpi2c_msg_start(dev, I2C_MSG_WRITE | sqe->iodev_flags,
-					    (uint8_t *)sqe->tx.buf, sqe->tx.buf_len,
-					    dt_spec->addr);
+		error = mcux_lpi2c_msg_start(dev, I2C_MSG_WRITE | sqe->iodev_flags,
+					     (uint8_t *)sqe->tx.buf, sqe->tx.buf_len,
+					     dt_spec->addr);
+		break;
 	case RTIO_OP_I2C_CONFIGURE:
-		res = mcux_lpi2c_do_configure(dev, sqe->i2c_config);
-		return i2c_rtio_complete(data->ctx, res);
+		*status = mcux_lpi2c_do_configure(dev, sqe->i2c_config);
+		return false;
 	default:
-		LOG_ERR("Invalid op code %d for submission %p\n", sqe->op, (void *)sqe);
-		return i2c_rtio_complete(data->ctx, -EINVAL);
+		LOG_ERR("Invalid op code %d for submission %p", sqe->op, (void *)sqe);
+		*status = -EINVAL;
+		return false;
 	}
+
+	/* When mcux_lpi2c_msg_start() fails, no asynchronous operation is started */
+	if (error != 0) {
+		*status = error;
+		return false;
+	}
+
+	return true;
 }
 
 static void mcux_lpi2c_complete(const struct device *dev, status_t status)
@@ -242,24 +249,25 @@ static void mcux_lpi2c_complete(const struct device *dev, status_t status)
 
 out:
 	if (i2c_rtio_complete(ctx, ret)) {
-		mcux_lpi2c_start(dev);
+		(void)i2c_rtio_run_sync_start_async(dev, ctx, mcux_lpi2c_start);
 	}
 }
 
 static void mcux_lpi2c_submit(const struct device *dev, struct rtio_iodev_sqe *iodev_sqe)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct mcux_lpi2c_data *data = dev->data;
 	struct i2c_rtio *const ctx = data->ctx;
 
 	if (i2c_rtio_submit(ctx, iodev_sqe)) {
-		mcux_lpi2c_start(dev);
+		(void)i2c_rtio_run_sync_start_async(dev, ctx, mcux_lpi2c_start);
 	}
 }
 
-
-static void mcux_lpi2c_master_transfer_callback(LPI2C_Type *base,
-						lpi2c_master_handle_t *handle,
-						status_t status, void *userData)
+static void mcux_lpi2c_controller_transfer_callback(LPI2C_Type *base,
+						    lpi2c_master_handle_t *handle,
+						    status_t status, void *userData)
 {
 	ARG_UNUSED(handle);
 	ARG_UNUSED(base);
@@ -272,6 +280,8 @@ static void mcux_lpi2c_master_transfer_callback(LPI2C_Type *base,
 static int mcux_lpi2c_transfer(const struct device *dev, struct i2c_msg *msgs,
 				   uint8_t num_msgs, uint16_t addr)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct i2c_rtio *const ctx = ((struct mcux_lpi2c_data *)
 		dev->data)->ctx;
 
@@ -286,6 +296,8 @@ static int mcux_lpi2c_transfer(const struct device *dev, struct i2c_msg *msgs,
 
 static void mcux_lpi2c_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct mcux_lpi2c_data *data = dev->data;
 	LPI2C_Type *base = (LPI2C_Type *)DEVICE_MMIO_NAMED_GET(dev, reg_base);
 
@@ -294,11 +306,13 @@ static void mcux_lpi2c_isr(const struct device *dev)
 
 static int mcux_lpi2c_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct mcux_lpi2c_config *config = dev->config;
 	struct mcux_lpi2c_data *data = dev->data;
 	LPI2C_Type *base;
 	uint32_t clock_freq, bitrate_cfg;
-	lpi2c_master_config_t master_config;
+	lpi2c_master_config_t controller_config;
 	int error;
 
 	DEVICE_MMIO_NAMED_MAP(dev, reg_base, K_MEM_CACHE_NONE | K_MEM_DIRECT_MAP);
@@ -320,11 +334,11 @@ static int mcux_lpi2c_init(const struct device *dev)
 		return -EINVAL;
 	}
 
-	LPI2C_MasterGetDefaultConfig(&master_config);
-	master_config.busIdleTimeout_ns = config->bus_idle_timeout_ns;
-	LPI2C_MasterInit(base, &master_config, clock_freq);
+	LPI2C_MasterGetDefaultConfig(&controller_config);
+	controller_config.busIdleTimeout_ns = config->bus_idle_timeout_ns;
+	LPI2C_MasterInit(base, &controller_config, clock_freq);
 	LPI2C_MasterTransferCreateHandle(base, &data->handle,
-					 mcux_lpi2c_master_transfer_callback,
+					 mcux_lpi2c_controller_transfer_callback,
 					 (void *)dev);
 
 	bitrate_cfg = i2c_map_dt_bitrate(config->bitrate);

@@ -20,13 +20,13 @@ static int virtual_interface_set_config(uint64_t mgmt_request,
 	struct virtual_interface_req_params *params =
 				(struct virtual_interface_req_params *)data;
 	const struct device *dev = net_if_get_device(iface);
-	const struct virtual_interface_api *api = dev->api;
+	const struct virtual_interface_driver_api *api;
 	struct virtual_interface_config config = { 0 };
 	enum virtual_interface_config_type type;
 
-	if (!api) {
-		return -ENOENT;
-	}
+	NET_ASSERT(dev != NULL);
+
+	api = dev->api;
 
 	if (!api->set_config) {
 		return -ENOTSUP;
@@ -96,14 +96,14 @@ static int virtual_interface_get_config(uint64_t mgmt_request,
 	struct virtual_interface_req_params *params =
 				(struct virtual_interface_req_params *)data;
 	const struct device *dev = net_if_get_device(iface);
-	const struct virtual_interface_api *api = dev->api;
+	const struct virtual_interface_driver_api *api;
 	struct virtual_interface_config config = { 0 };
 	enum virtual_interface_config_type type;
 	int ret = 0;
 
-	if (!api) {
-		return -ENOENT;
-	}
+	NET_ASSERT(dev != NULL);
+
+	api = dev->api;
 
 	if (!api->get_config) {
 		return -ENOTSUP;

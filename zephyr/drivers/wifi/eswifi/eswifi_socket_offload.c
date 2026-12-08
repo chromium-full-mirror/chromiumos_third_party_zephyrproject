@@ -249,9 +249,11 @@ static int eswifi_socket_setsockopt(void *obj, int level, int optname,
 			ret = map_credentials(sd, optval, optlen);
 			break;
 		case ZSOCK_TLS_HOSTNAME:
+			LOG_ERR("eswifi offload does not support TLS_HOSTNAME");
+			return -ENOTSUP;
 		case ZSOCK_TLS_PEER_VERIFY:
-			ret = 0;
-			break;
+			LOG_ERR("eswifi offload does not support TLS_PEER_VERIFY");
+			return -ENOTSUP;
 		default:
 			return -EINVAL;
 		}
@@ -288,6 +290,23 @@ static ssize_t eswifi_socket_send(void *obj, const void *buf, size_t len,
 	snprintk(eswifi->buf, sizeof(eswifi->buf), "S3=%u\r", len);
 	offset = strlen(eswifi->buf);
 
+	/* Check for overflow */
+	if (offset + len > sizeof(eswifi->buf)) {
+		if (socket->type == ESWIFI_TRANSPORT_TCP ||
+		    socket->type == ESWIFI_TRANSPORT_TCP_SSL) {
+			/* Stream socket, just send as much as possible. */
+			len = sizeof(eswifi->buf) - offset;
+			/* Recalculate the header. */
+			snprintk(eswifi->buf, sizeof(eswifi->buf), "S3=%u\r", len);
+			offset = strlen(eswifi->buf);
+		} else {
+			/* Datagram socket, report an error. */
+			errno = EMSGSIZE;
+			ret = -1;
+			goto out;
+		}
+	}
+
 	/* copy payload */
 	memcpy(&eswifi->buf[offset], buf, len);
 	offset += len;
@@ -301,6 +320,7 @@ static ssize_t eswifi_socket_send(void *obj, const void *buf, size_t len,
 		ret = len;
 	}
 
+out:
 	eswifi_unlock(eswifi);
 	return ret;
 }
@@ -602,31 +622,41 @@ int eswifi_socket_create(int family, int type, int proto)
 	return fd;
 }
 
+static int eswifi_socket_poll_prepare(void *obj, struct zvfs_pollfd *pfd,
+			struct k_poll_event **pev, struct k_poll_event *pev_end)
+{
+	ARG_UNUSED(obj);
+	ARG_UNUSED(pfd);
+	ARG_UNUSED(pev);
+	ARG_UNUSED(pev_end);
+
+	return -EXDEV;
+}
+
+static int eswifi_socket_poll_update(void *obj, struct zvfs_pollfd *pfd, struct k_poll_event **pev)
+{
+	ARG_UNUSED(obj);
+	ARG_UNUSED(pfd);
+	ARG_UNUSED(pev);
+
+	return -EOPNOTSUPP;
+}
+
+static int eswifi_socket_poll_offload(void *obj, struct zvfs_pollfd *fds, int nfds, int timeout)
+{
+	ARG_UNUSED(obj);
+
+	return eswifi_socket_poll(fds, nfds, timeout);
+}
+
 static int eswifi_socket_ioctl(void *obj, unsigned int request, va_list args)
 {
-	switch (request) {
-	case ZFD_IOCTL_POLL_PREPARE:
-		return -EXDEV;
+	ARG_UNUSED(obj);
+	ARG_UNUSED(request);
+	ARG_UNUSED(args);
 
-	case ZFD_IOCTL_POLL_UPDATE:
-		return -EOPNOTSUPP;
-
-	case ZFD_IOCTL_POLL_OFFLOAD: {
-		struct zsock_pollfd *fds;
-		int nfds;
-		int timeout;
-
-		fds = va_arg(args, struct zsock_pollfd *);
-		nfds = va_arg(args, int);
-		timeout = va_arg(args, int);
-
-		return eswifi_socket_poll(fds, nfds, timeout);
-	}
-
-	default:
-		errno = EINVAL;
-		return -1;
-	}
+	errno = EINVAL;
+	return -1;
 }
 
 static ssize_t eswifi_socket_read(void *obj, void *buffer, size_t count)
@@ -646,6 +676,9 @@ static const struct socket_op_vtable eswifi_socket_fd_op_vtable = {
 		.write = eswifi_socket_write,
 		.close = eswifi_socket_close,
 		.ioctl = eswifi_socket_ioctl,
+		.poll_prepare = eswifi_socket_poll_prepare,
+		.poll_update = eswifi_socket_poll_update,
+		.poll_offload = eswifi_socket_poll_offload,
 	},
 	.bind = eswifi_socket_bind,
 	.connect = eswifi_socket_connect,
@@ -701,7 +734,7 @@ static int eswifi_off_getaddrinfo(const char *node, const char *service,
 	}
 
 	/* Allocate out res (addrinfo) struct.	Just one. */
-	*res = calloc(1, sizeof(struct zsock_addrinfo));
+	*res = k_calloc(1, sizeof(struct zsock_addrinfo));
 	ai = *res;
 	if (!ai) {
 		err = DNS_EAI_MEMORY;
@@ -709,9 +742,9 @@ static int eswifi_off_getaddrinfo(const char *node, const char *service,
 	}
 
 	/* Now, alloc the embedded net_sockaddr struct: */
-	ai_addr = calloc(1, sizeof(*ai_addr));
+	ai_addr = k_calloc(1, sizeof(*ai_addr));
 	if (!ai_addr) {
-		free(*res);
+		k_free(*res);
 		err = DNS_EAI_MEMORY;
 		goto done_unlock;
 	}
@@ -724,8 +757,8 @@ static int eswifi_off_getaddrinfo(const char *node, const char *service,
 	ai_addr->sin_port = net_htons(port);
 
 	if (!net_ipaddr_parse(rsp, strlen(rsp), (struct net_sockaddr *)ai_addr)) {
-		free(ai_addr);
-		free(*res);
+		k_free(ai_addr);
+		k_free(*res);
 		err = DNS_EAI_FAIL;
 		goto done_unlock;
 	}
@@ -743,8 +776,8 @@ static void eswifi_off_freeaddrinfo(struct zsock_addrinfo *res)
 {
 	__ASSERT_NO_MSG(res);
 
-	free(res->ai_addr);
-	free(res);
+	k_free(res->ai_addr);
+	k_free(res);
 }
 
 const struct socket_dns_offload eswifi_dns_ops = {

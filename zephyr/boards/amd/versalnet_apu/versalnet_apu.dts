@@ -13,6 +13,12 @@
 		zephyr,console = &uart0;
 		zephyr,shell-uart = &uart0;
 	};
+
+	adma_ref_clk: adma-ref-clk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <450000000>;
+	};
 };
 
 &cpu0 {
@@ -27,13 +33,65 @@
 };
 
 &uart1 {
-	status = "okay";
 	current-speed = <115200>;
 	clock-frequency = <100000000>;
+	status = "okay";
 };
 
 &uart0 {
-	status = "okay";
 	current-speed = <115200>;
 	clock-frequency = <100000000>;
+	status = "okay";
+};
+
+&adma0 {
+	clocks = <&adma_ref_clk>, <&adma_ref_clk>;
+	status = "okay";
+};
+
+&adma1 {
+	clocks = <&adma_ref_clk>, <&adma_ref_clk>;
+	status = "okay";
+};
+
+&adma2 {
+	clocks = <&adma_ref_clk>, <&adma_ref_clk>;
+	status = "okay";
+};
+
+&adma3 {
+	clocks = <&adma_ref_clk>, <&adma_ref_clk>;
+	status = "okay";
+};
+
+&adma4 {
+	clocks = <&adma_ref_clk>, <&adma_ref_clk>;
+	status = "okay";
+};
+
+&adma5 {
+	clocks = <&adma_ref_clk>, <&adma_ref_clk>;
+	status = "okay";
+};
+
+&adma6 {
+	clocks = <&adma_ref_clk>, <&adma_ref_clk>;
+	status = "okay";
+};
+
+&adma7 {
+	clocks = <&adma_ref_clk>, <&adma_ref_clk>;
+	status = "okay";
+};
+
+&ttc0_timer0 {
+	status = "okay";
+};
+
+&ttc0_timer1 {
+	status = "okay";
+};
+
+&ttc0_timer2 {
+	status = "okay";
 };

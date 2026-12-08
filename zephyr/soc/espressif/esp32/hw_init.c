@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include "hw_init.h"
+#include <hw_init.h>
 #include <stdint.h>
 #include <esp_cpu.h>
 #include <soc/rtc.h>
@@ -19,7 +19,6 @@
 #include <flash_init.h>
 #include <soc_flash_init.h>
 #include <soc_init.h>
-#include <soc_random.h>
 
 const static char *TAG = "hw_init";
 
@@ -33,10 +32,12 @@ int hardware_init(void)
 	WSR(MEMCTL, memctl);
 #endif /*XCHAL_ERRATUM_572*/
 
-#ifdef CONFIG_BOOTLOADER_REGION_PROTECTION_ENABLE
+	soc_hw_init();
+
+#ifdef CONFIG_SOC_FAMILY_ESPRESSIF_BOOTLOADER_REGION_PROTECTION_ENABLE
 	esp_cpu_configure_region_protection();
 #endif
-#if CONFIG_BOOTLOADER_VDDSDIO_BOOST_1_9V
+#if CONFIG_SOC_FAMILY_ESPRESSIF_BOOTLOADER_VDDSDIO_BOOST_1_9V
 	rtc_vddsdio_config_t cfg = rtc_vddsdio_get_config();
 
 	if (cfg.enable == 1 && cfg.tieh == RTC_VDDSDIO_TIEH_1_8V) {
@@ -47,15 +48,15 @@ int hardware_init(void)
 		rtc_vddsdio_set_config(cfg);
 		esp_rom_delay_us(10);
 	}
-#endif /* CONFIG_BOOTLOADER_VDDSDIO_BOOST_1_9V */
+#endif /* CONFIG_SOC_FAMILY_ESPRESSIF_BOOTLOADER_VDDSDIO_BOOST_1_9V */
 
 	bootloader_clock_configure();
 
-#ifdef CONFIG_ESP_CONSOLE
-	/* initialize console, from now on, we can log */
+#ifdef CONFIG_SOC_FAMILY_ESPRESSIF_CONSOLE
+	/* initialize console right after clock change, from now on, we can log */
 	esp_console_init();
 	print_banner();
-#endif /* CONFIG_ESP_CONSOLE */
+#endif /* CONFIG_SOC_FAMILY_ESPRESSIF_CONSOLE */
 
 	reset_mmu();
 
@@ -84,8 +85,6 @@ int hardware_init(void)
 
 	check_wdt_reset();
 	config_wdt();
-
-	soc_random_enable();
 
 	return 0;
 }

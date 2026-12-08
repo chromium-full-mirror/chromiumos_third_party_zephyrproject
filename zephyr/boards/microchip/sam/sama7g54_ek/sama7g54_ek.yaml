@@ -14,8 +14,12 @@ supported:
   - crypto
   - dma
   - entropy
+  - ethernet
+  - hwinfo
   - pwm
+  - rtc
   - sdhc
-  - shell
+  - spi
   - uart
+  - usbd
 vendor: microchip

@@ -1,8 +1,10 @@
 /*
- * Copyright 2022-2025 NXP
+ * Copyright 2022-2026 NXP
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
+#include <errno.h>
 
 #include <zephyr/arch/cpu.h>
 #include <zephyr/device.h>
@@ -20,7 +22,7 @@
 #include <fsl_io_mux.h>
 #include "soc.h"
 #include "flexspi_clock_setup.h"
-#include "fsl_ocotp.h"
+#include <fsl_ocotp.h>
 
 #define NON_AON_PINS_START      0
 #define NON_AON_PINS_BREAK      21
@@ -28,6 +30,10 @@
 #define NON_AON_PINS_END        63
 #define RF_CNTL_PINS_START      0
 #define RF_CNTL_PINS_END        3
+
+#define RW6XX_WWDT_ENABLED                                                                         \
+	(IS_ENABLED(CONFIG_WDT_MCUX_WWDT) &&                                                       \
+	 DT_NODE_HAS_COMPAT_STATUS(DT_NODELABEL(wwdt), nxp_lpc_wwdt, okay))
 
 extern void nxp_nbu_init(void);
 #ifdef CONFIG_NXP_RW6XX_BOOT_HEADER
@@ -46,6 +52,12 @@ extern void z_arm_debug_monitor(void);
 extern void z_arm_pendsv(void);
 extern void sys_clock_isr(void);
 extern void z_arm_exc_spurious(void);
+
+#ifdef CONFIG_USE_SWITCH
+#define PENDSV_VEC z_arm_exc_spurious
+#else
+#define PENDSV_VEC z_arm_pendsv
+#endif
 
 __imx_boot_ivt_section void (*const image_vector_table[])(void) = {
 	(void (*)())(z_main_stack + CONFIG_MAIN_STACK_SIZE), /* 0x00 */
@@ -66,7 +78,7 @@ __imx_boot_ivt_section void (*const image_vector_table[])(void) = {
 	z_arm_svc,                      /* 0x2C */
 	z_arm_debug_monitor,            /* 0x30 */
 	(void (*)())image_vector_table, /* 0x34, imageLoadAddress. */
-	z_arm_pendsv,                   /* 0x38 */
+	PENDSV_VEC,                     /* 0x38 */
 #if defined(CONFIG_SYS_CLOCK_EXISTS) && defined(CONFIG_CORTEX_M_SYSTICK_INSTALL_ISR)
 	sys_clock_isr, /* 0x3C */
 #else
@@ -74,6 +86,66 @@ __imx_boot_ivt_section void (*const image_vector_table[])(void) = {
 #endif
 };
 #endif /* CONFIG_NXP_RW6XX_BOOT_HEADER */
+
+static int init_svc_voltage(void)
+{
+	uint64_t svc;
+	uint32_t pack;
+	uint32_t dro;
+	status_t status;
+	status_t deinit_status;
+
+	status = OCOTP_OtpInit();
+	if (status != kStatus_Success) {
+		return -EIO;
+	}
+	status = OCOTP_ReadSVC(&svc);
+	if (status == kStatus_Success) {
+		status = OCOTP_ReadPackage(&pack);
+		deinit_status = OCOTP_OtpDeinit();
+		if (status != kStatus_Success || deinit_status != kStatus_Success) {
+			return -EIO;
+		}
+
+		dro = ((SOCCTRL->CHIP_INFO & SOCCIU_CHIP_INFO_REV_NUM_MASK) == 2U)
+			      ? (uint32_t)svc >> 16
+			      : 0U;
+		/* The HAL indexes its 19-entry voltage table with 36 - dro / 1000. */
+		if (pack > 2U || (dro != 0U && (dro / 1000U < 18U || dro / 1000U > 36U))) {
+			return -EINVAL;
+		}
+		POWER_InitVoltage(dro, pack);
+		return 0;
+	}
+
+	deinit_status = OCOTP_OtpDeinit();
+	if (status != kStatus_Fail || deinit_status != kStatus_Success) {
+		return -EIO;
+	}
+
+	/* Match the SDK's non-CES voltage policy when no SVC record is found. */
+	BUCK11->BUCK_CTRL_EIGHTEEN_REG = 0x6U;
+	PMU->PMIP_BUCK_LVL = PMU_PMIP_BUCK_LVL_SLEEP_BUCK18_SEL(0x60U) |
+			     PMU_PMIP_BUCK_LVL_SLEEP_BUCK11_SEL(0x22U) |
+			     PMU_PMIP_BUCK_LVL_NORMAL_BUCK18_SEL(0x60U) |
+			     PMU_PMIP_BUCK_LVL_NORMAL_BUCK11_SEL(0x54U);
+	SystemCoreClockUpdate();
+	/* Wait for BUCK settling before the system timer is initialized. */
+	SDK_DelayAtLeastUs(600U, SystemCoreClock);
+	return 0;
+}
+
+static void rw6xx_configure_t3_cau_power_save(void)
+{
+	if (IS_ENABLED(CONFIG_SOC_SERIES_RW6XX_T3_CAU_POWER_SAVE)) {
+		uint32_t clk32k = PMU->CLK_AON & PMU_CLK_AON_CLK_32K_AON_MASK;
+
+		/* RC32K and XTAL32K do not require the CAU NCO bias in sleep. */
+		POWER_ConfigCauInSleep(clk32k <= 1U);
+		CLOCK_DisableClock(kCLOCK_T3PllMci256mClk);
+		CLOCK_DeinitT3RefClk();
+	}
+}
 
 /**
  * @brief Initialize the system clocks and peripheral clocks
@@ -109,6 +181,11 @@ __weak __ramfunc void clock_init(void)
 	CLOCK_AttachClk(kSYSOSC_to_MAIN_CLK);
 	CLOCK_SetClkDiv(kCLOCK_DivSysCpuAhbClk, 1);
 
+	/* Apply chip voltage and sensor thresholds before switching to 260 MHz. */
+	if (init_svc_voltage() != 0) {
+		k_panic();
+	}
+
 	/* tcpu_mci_clk configured to 260MHz, tcpu_mci_flexspi_clk 312MHz. */
 	CLOCK_InitTcpuRefClk(3120000000UL, kCLOCK_TcpuFlexspiDiv10);
 	/* Enable tcpu_mci_clk 260MHz. Keep tcpu_mci_flexspi_clk gated. */
@@ -134,11 +211,11 @@ __weak __ramfunc void clock_init(void)
 	/* Call function set_flexspi_clock() to set flexspi clock source to aux0_pll_clk in XIP. */
 	set_flexspi_clock(FLEXSPI, 2U, 2U);
 
-#if DT_NODE_HAS_COMPAT_STATUS(DT_NODELABEL(os_timer), nxp_os_timer, okay)
+#if DT_NODE_HAS_COMPAT_STATUS(DT_NODELABEL(ostimer0), nxp_os_timer, okay)
 	CLOCK_AttachClk(kLPOSC_to_OSTIMER_CLK);
 #endif
 
-#if (DT_NODE_HAS_COMPAT_STATUS(DT_NODELABEL(wwdt), nxp_lpc_wwdt, okay))
+#if RW6XX_WWDT_ENABLED
 	CLOCK_AttachClk(kLPOSC_to_WDT0_CLK);
 #else
 	/* Allowed to select none if not being used for watchdog to
@@ -156,6 +233,10 @@ __weak __ramfunc void clock_init(void)
 	RESET_PeripheralReset(kGAU_RST_SHIFT_RSTn);
 	GAU_BG->CTRL &= ~BG_CTRL_PD_MASK;
 #endif /* GAU */
+
+#if (DT_NODE_HAS_STATUS(DT_NODELABEL(gdma), okay))
+	RESET_PeripheralReset(kGDMA_RST_SHIFT_RSTn);
+#endif
 
 /* Any flexcomm can be USART */
 #if (DT_NODE_HAS_COMPAT_STATUS(DT_NODELABEL(flexcomm0), nxp_lpc_usart, okay)) && CONFIG_SERIAL
@@ -261,6 +342,9 @@ __weak __ramfunc void clock_init(void)
 	CLOCK_AttachClk(kAUDIO_PLL_to_MCLK_CLK);
 	CLOCK_SetClkDiv(kCLOCK_DivMclkClk, 1);
 	SYSCTL1->MCLKPINDIR = SYSCTL1_MCLKPINDIR_MCLKPINDIR_MASK;
+#else
+	/* Deinitialization of the AVPLL. */
+	CLOCK_DeinitAvPll();
 #endif
 
 #if DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(lcdic)) && CONFIG_MIPI_DBI_NXP_LCDIC
@@ -296,11 +380,22 @@ __weak __ramfunc void clock_init(void)
 	CLOCK_EnableUsbhsPhyClock();
 #endif
 
-#if DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(enet)) && CONFIG_NET_L2_ETHERNET
+#if DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(enet)) && CONFIG_NET_L2_ETHERNET && CONFIG_ETH_DRIVER
+	/* Re-assert TDDR_PDB: MCUboot may have cleared it
+	 * via CLOCK_DeinitTddrRefClk() in soc_early_init_hook()
+	 */
+	SYSCTL2->PLL_CTRL |= SYSCTL2_PLL_CTRL_TDDR_PDB_MASK;
+	/* The PHY needs its 50 MHz reference clock running before it is reset. */
+	CLOCK_EnableClock(kCLOCK_TddrMciEnetClk);
 	RESET_PeripheralReset(kENET_IPG_RST_SHIFT_RSTn);
 	RESET_PeripheralReset(kENET_IPG_S_RST_SHIFT_RSTn);
+#else
+	/* Deinitialize TDDR PLL. */
+	CLOCK_DeinitTddrRefClk();
 #endif
 
+	/* CPU and FlexSPI no longer use T3 after clock restoration. */
+	rw6xx_configure_t3_cau_power_save();
 }
 
 extern void nxp_rw6xx_power_init(void);
@@ -314,7 +409,7 @@ extern void nxp_rw6xx_power_init(void);
 
 void soc_early_init_hook(void)
 {
-#if (DT_NODE_HAS_COMPAT_STATUS(DT_NODELABEL(wwdt), nxp_lpc_wwdt, okay))
+#if RW6XX_WWDT_ENABLED
 	POWER_EnableResetSource(kPOWER_ResetSourceWdt);
 #endif
 
@@ -323,8 +418,7 @@ void soc_early_init_hook(void)
 	DT_FOREACH_PROP_ELEM_SEP(DT_NODELABEL(pmu), reset_causes_en, DT_PROP_BY_IDX, (|))
 #define PMU_RESET_CAUSES \
 	COND_CODE_0(IS_EMPTY(PMU_RESET_CAUSES_), (PMU_RESET_CAUSES_), (0))
-#define WDT_RESET \
-	COND_CODE_1(DT_NODE_HAS_STATUS_OKAY(wwdt), (kPOWER_ResetSourceWdt), (0))
+#define WDT_RESET (RW6XX_WWDT_ENABLED ? kPOWER_ResetSourceWdt : 0)
 #define RESET_CAUSES \
 	(PMU_RESET_CAUSES | WDT_RESET)
 #else
@@ -340,8 +434,6 @@ void soc_early_init_hook(void)
 	POWER_PowerOnGau();
 #endif
 #if CONFIG_PM
-	nxp_rw6xx_power_init();
-
 	int32_t i;
 	/* Set all non-AON pins output low level in sleep mode. */
 	for (i = NON_AON_PINS_START; i <= NON_AON_PINS_BREAK; i++) {
@@ -356,11 +448,25 @@ void soc_early_init_hook(void)
 		IO_MUX_SetRfPinOutLevelInSleep(i, IO_MUX_SleepPinLevelLow);
 	}
 #endif
+}
 
+static int nxp_rw6xx_wakeup_init(void)
+{
+	/*
+	 * Wakeup routing uses the PRE_KERNEL_1 WUC device. Set up the PM
+	 * configuration and NBU interrupts after that device is ready, but
+	 * before POST_KERNEL RTC and radio drivers initialize.
+	 */
+#if CONFIG_PM
+	nxp_rw6xx_power_init();
+#endif
 #if defined(CONFIG_BT) || defined(CONFIG_IEEE802154)
 	nxp_nbu_init();
 #endif
+	return 0;
 }
+
+SYS_INIT(nxp_rw6xx_wakeup_init, PRE_KERNEL_2, CONFIG_KERNEL_INIT_PRIORITY_DEFAULT);
 
 void soc_reset_hook(void)
 {

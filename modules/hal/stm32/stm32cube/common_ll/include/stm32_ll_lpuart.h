@@ -4,12 +4,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#if defined(CONFIG_SOC_SERIES_STM32G0X)
+#if defined(CONFIG_SOC_SERIES_STM32C5X)
+#include <stm32c5xx_ll_lpuart.h>
+#elif defined(CONFIG_SOC_SERIES_STM32G0X)
 #include <stm32g0xx_ll_lpuart.h>
 #elif defined(CONFIG_SOC_SERIES_STM32G4X)
 #include <stm32g4xx_ll_lpuart.h>
+#elif defined(CONFIG_SOC_SERIES_STM32G5X)
+#include <stm32g5xx_ll_lpuart.h>
 #elif defined(CONFIG_SOC_SERIES_STM32H5X)
 #include <stm32h5xx_ll_lpuart.h>
+#elif defined(CONFIG_SOC_SERIES_STM32H7PX)
+#include <stm32h7pxx_ll_lpuart.h>
 #elif defined(CONFIG_SOC_SERIES_STM32H7RSX)
 #include <stm32h7rsxx_ll_lpuart.h>
 #elif defined(CONFIG_SOC_SERIES_STM32H7X)
@@ -36,6 +42,8 @@
 #include <stm32wbaxx_ll_lpuart.h>
 #elif defined(CONFIG_SOC_SERIES_STM32WBX)
 #include <stm32wbxx_ll_lpuart.h>
+#elif defined(CONFIG_SOC_SERIES_STM32WL3X)
+#include <stm32wl3x_ll_lpuart.h>
 #elif defined(CONFIG_SOC_SERIES_STM32WLX)
 #include <stm32wlxx_ll_lpuart.h>
 #endif

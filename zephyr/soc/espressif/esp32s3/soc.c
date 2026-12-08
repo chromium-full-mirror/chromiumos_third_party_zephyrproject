@@ -6,6 +6,7 @@
  */
 
 #include <soc.h>
+#include <esp_rom_serial_output.h>
 #include <soc_init.h>
 #include <flash_init.h>
 #include <esp_private/cache_utils.h>
@@ -30,7 +31,7 @@ static void IRAM_ATTR esp_errata(void)
 	REG_CLR_BIT(SYSTEM_CORE_1_CONTROL_0_REG, SYSTEM_CONTROL_CORE_1_RESETTING);
 
 	/* Handle the Dcache case following the IDF startup code */
-#if CONFIG_ESP32S3_DATA_CACHE_16KB
+#if CONFIG_SOC_ESP32S3_DATA_CACHE_16KB
 	Cache_Invalidate_DCache_All();
 	Cache_Occupy_Addr(SOC_DROM_LOW, 0x4000);
 #endif
@@ -57,14 +58,17 @@ void IRAM_ATTR __esp_platform_app_start(void)
 
 	esp_efuse_init_virtual();
 
-#if CONFIG_ESP_SPIRAM
+#if CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM
 	esp_init_psram();
 
+#if CONFIG_SHARED_MULTI_HEAP
 	int err = esp_psram_smh_init();
 
 	if (err) {
 		printk("Failed to initialize PSRAM shared multi heap (%d)\n", err);
 	}
+#endif
+
 #endif
 
 	/* Start Zephyr */
@@ -85,9 +89,9 @@ void IRAM_ATTR __esp_platform_mcuboot_start(void)
 int IRAM_ATTR arch_printk_char_out(int c)
 {
 	if (c == '\n') {
-		esp_rom_uart_tx_one_char('\r');
+		esp_rom_output_tx_one_char('\r');
 	}
-	esp_rom_uart_tx_one_char(c);
+	esp_rom_output_tx_one_char(c);
 	return 0;
 }
 

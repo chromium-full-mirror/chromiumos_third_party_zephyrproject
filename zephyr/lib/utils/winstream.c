@@ -2,6 +2,7 @@
  * Copyright (c) 2021 Intel Corporation
  * SPDX-License-Identifier: Apache-2.0
  */
+#include <zephyr/sys/minmax.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/sys/winstream.h>
 
@@ -56,7 +57,7 @@ void sys_winstream_write(struct sys_winstream *ws,
 	 * len-1 from above)
 	 */
 	len = min(len, ws->len);
-	if (seq != 0) {
+	if ((seq != 0) || (start != end)) {
 		uint32_t avail = (ws->len - 1) - idx_sub(ws, end, start);
 
 		if (len > avail) {

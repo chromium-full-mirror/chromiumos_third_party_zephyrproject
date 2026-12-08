@@ -19,8 +19,8 @@
 		compatible = "microchip,sam-d5x-e5x-gclkperiph";
 		#clock-cells = <1>;
 
-		sercom4 {
-			subsystem = <CLOCK_MCHP_GCLKPERIPH_ID_SERCOM4_CORE>;
+		sercom3 {
+			subsystem = <CLOCK_MCHP_GCLKPERIPH_ID_SERCOM3_CORE>;
 			gclkperiph-src = "gclk0";
 			gclkperiph-en = <1>;
 		};

@@ -11,6 +11,7 @@
 
 #include <zephyr/drivers/flash.h>
 #include "stm32_hsem.h"
+#include <stm32_flash_shared.h>
 
 #if DT_NODE_HAS_PROP(DT_INST(0, st_stm32_flash_controller), clocks) || \
 	DT_NODE_HAS_PROP(DT_INST(0, st_stm32h7_flash_controller), clocks)
@@ -40,13 +41,18 @@ struct flash_stm32_priv {
 	/* as flash node property 'write-block-size' */
 #endif
 
+/* Let's wait for double the max erase time to be sure that the operation is
+ * completed.
+ */
+#define STM32_FLASH_TIMEOUT (2 * DT_PROP(DT_INST(0, st_stm32_nv_flash), max_erase_time))
+
 #if defined(CONFIG_SOC_SERIES_STM32H5X)
-/* FLASH register names differ for this serie */
+/* FLASH register names differ for this series */
 #define FLASH_NSSR_BSY FLASH_SR_BSY
 #define OPTR OPTCR
 #endif /* CONFIG_SOC_SERIES_STM32H5X */
 
-/* Register mapping for the stm32H7RS serie (single bank)*/
+/* Register mapping for the stm32H7RS series (single bank)*/
 #if defined(CONFIG_SOC_SERIES_STM32H7RSX)
 #define FLASH_NB_32BITWORD_IN_FLASHWORD 4 /* 128 bits */
 #define CR1 CR
@@ -61,6 +67,11 @@ struct flash_stm32_priv {
 #if defined(FLASH_NSSR_NSBSY) || defined(FLASH_NSSR_BSY) /* For mcu w. TZ in non-secure mode */
 #define FLASH_SECURITY_NS
 #define FLASH_STM32_SR		NSSR
+#if defined(CONFIG_SOC_SERIES_STM32H5X)
+#define FLASH_STM32_CCR		NSCCR
+#else /* CONFIG_SOC_SERIES_STM32H5X */
+#define FLASH_STM32_CCR		FLASH_STM32_SR
+#endif /* CONFIG_SOC_SERIES_STM32H5X */
 #elif defined(FLASH_SECSR_SECBSY)	/* For mcu w. TZ  in secured mode */
 #error Flash is not supported in secure mode
 #define FLASH_SECURITY_SEC
@@ -69,6 +80,11 @@ struct flash_stm32_priv {
 					 *  secured or non-secured mode
 					 */
 #define FLASH_STM32_SR		SR
+#if defined(CONFIG_SOC_SERIES_STM32C5X) || defined(CONFIG_SOC_SERIES_STM32G5X)
+#define FLASH_STM32_CCR		CCR
+#else /* CONFIG_SOC_SERIES_STM32C5X || CONFIG_SOC_SERIES_STM32G5X */
+#define FLASH_STM32_CCR		FLASH_STM32_SR
+#endif /* CONFIG_SOC_SERIES_STM32C5X || CONFIG_SOC_SERIES_STM32G5X */
 #endif
 
 #define FLASH_STM32_PRIV(dev) ((struct flash_stm32_priv *)((dev)->data))
@@ -157,6 +173,8 @@ struct flash_stm32_priv {
 #else
 #define FLASH_STM32_SR_BUSY	(FLASH_SR_BSY1)
 #endif /* defined(FLASH_FLAG_BSY2) */
+#elif defined(CONFIG_STM32_HAL2)
+#define FLASH_STM32_SR_BUSY	LL_FLASH_FLAG_BSY
 #else
 #define FLASH_STM32_SR_BUSY	(FLASH_FLAG_BSY)
 #endif
@@ -254,6 +272,9 @@ struct flash_stm32_priv {
 
 #endif /* !defined(CONFIG_SOC_SERIES_STM32G0X) */
 
+#if defined(CONFIG_SOC_SERIES_STM32C5X) || defined(CONFIG_SOC_SERIES_STM32G5X)
+#define FLASH_STM32_SR_ERRORS	LL_FLASH_FLAG_ERRORS_ALL
+#else /* CONFIG_SOC_SERIES_STM32C5X || CONFIG_SOC_SERIES_STM32G5X */
 #define FLASH_STM32_SR_ERRORS  (FLASH_STM32_SR_OPERR |			\
 				FLASH_STM32_SR_PGERR |			\
 				FLASH_STM32_SR_PROGERR |		\
@@ -265,6 +286,7 @@ struct flash_stm32_priv {
 				FLASH_STM32_SR_FASTERR |		\
 				FLASH_STM32_SR_RDERR |			\
 				FLASH_STM32_SR_PGPERR)
+#endif /* CONFIG_SOC_SERIES_STM32C5X || CONFIG_SOC_SERIES_STM32G5X */
 
 #define FLASH_STM32_RDP0 0xAA
 #define FLASH_STM32_RDP2 0xCC
@@ -368,7 +390,7 @@ int flash_stm32_get_wp_sectors(const struct device *dev,
 #if defined(CONFIG_FLASH_STM32_READOUT_PROTECTION)
 uint8_t flash_stm32_get_rdp_level(const struct device *dev);
 
-void flash_stm32_set_rdp_level(const struct device *dev, uint8_t level);
+int flash_stm32_set_rdp_level(const struct device *dev, uint8_t level);
 #endif
 
 #if defined(CONFIG_FLASH_STM32_BLOCK_REGISTERS)

@@ -147,7 +147,7 @@ static int ierb_unlock(const struct device *dev)
 
 #ifdef CONFIG_SOC_MIMX9596
 /* Set LDID */
-static int ierb_init(const struct device *dev)
+static void ierb_init(const struct device *dev)
 {
 	uintptr_t base = DEVICE_MMIO_NAMED_GET(dev, ierb);
 
@@ -173,8 +173,6 @@ static int ierb_init(const struct device *dev)
 	sys_write32(6, base + IERB_VFAUXR(5));
 	/* NETC TIMER */
 	sys_write32(7, base + IERB_T0FAUXR);
-
-	return 0;
 }
 
 static int netcmix_init(const struct device *dev)
@@ -190,9 +188,9 @@ static int netcmix_init(const struct device *dev)
 	return 0;
 }
 #elif defined(CONFIG_SOC_MIMX94398)
-static int ierb_init(const struct device *dev)
+static void ierb_init(const struct device *dev)
 {
-	return 0;
+	ARG_UNUSED(dev);
 }
 
 
@@ -226,6 +224,8 @@ static int netcmix_init(const struct device *dev)
 
 static int eth_nxp_imx_netc_blk_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	int ret;
 
 	DEVICE_MMIO_NAMED_MAP(dev, ierb, K_MEM_CACHE_NONE | K_MEM_DIRECT_MAP);
@@ -240,10 +240,7 @@ static int eth_nxp_imx_netc_blk_init(const struct device *dev)
 		}
 	}
 
-	if (ierb_init(dev) != 0) {
-		LOG_ERR("Failed to initialize IERB");
-		return -EIO;
-	}
+	ierb_init(dev);
 
 	ret = ierb_lock(dev);
 	if (ret) {

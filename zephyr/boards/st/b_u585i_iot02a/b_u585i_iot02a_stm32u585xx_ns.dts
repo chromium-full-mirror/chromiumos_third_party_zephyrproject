@@ -8,8 +8,28 @@
 #include "b_u585i_iot02a-common.dtsi"
 
 / {
-	model = "STMicroelectronics B-U585I-IOT02A discovery kit";
 	compatible = "st,b-u585i-iot02a";
+	model = "STMicroelectronics B-U585I-IOT02A discovery kit";
+
+	chosen {
+		zephyr,console = &usart1;
+		zephyr,shell-uart = &usart1;
+		zephyr,sram = &sram3;
+		zephyr,flash = &flash0;
+		zephyr,code-partition = &slot0_ns_partition;
+		zephyr,entropy = &psa_rng;
+	};
+
+	psa_rng: psa-rng {
+		compatible = "zephyr,psa-crypto-rng";
+		status = "okay";
+	};
+
+	aliases {
+		led0 = &green_led_1;
+		led1 = &red_led_1;
+		sw0 = &user_button;
+	};
 
 	/* Node label sram0 covers SRAM1 + SRAM2 + SRAM3.
 	 * Among these TF-M owns the last 64kB of SRAM1 and the full SRAM2.
@@ -26,25 +46,11 @@
 	sram3: memory@20040000 {
 		reg = <0x20040000 DT_SIZE_K(512)>;
 	};
-
-	chosen {
-		zephyr,console = &usart1;
-		zephyr,shell-uart = &usart1;
-		zephyr,sram = &sram3;
-		zephyr,flash = &flash0;
-		zephyr,code-partition = &slot0_ns_partition;
-	};
-
-	aliases {
-		led0 = &green_led_1;
-		led1 = &red_led_1;
-		sw0 = &user_button;
-	};
 };
 
 &flash0 {
 	partitions {
-		compatible = "fixed-partitions";
+		ranges;
 		#address-cells = <1>;
 		#size-cells = <1>;
 
@@ -55,27 +61,31 @@
 		 * It might require adjustment depending on evolutions on TF-M.
 		 */
 		boot_partition: partition@0 {
-			label = "mcuboot";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x00000000 DT_SIZE_K(384)>;
+			label = "mcuboot";
 			read-only;
 		};
 
 		/* Secure image primary slot */
 		slot0_partition: partition@60000 {
-			label = "image-0";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x00060000 DT_SIZE_K(512)>;
+			label = "image-0";
 		};
 
 		/* Non-secure image primary slot */
 		slot0_ns_partition: partition@e0000 {
-			label = "image-0-nonsecure";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x000e0000 DT_SIZE_K(1024)>;
+			label = "image-0-nonsecure";
 		};
 
 		/* Internal Non Volatile Storage */
 		storage_partition: partition@1e0000 {
-			label = "storage";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x001e0000 DT_SIZE_K(128)>;
+			label = "storage";
 		};
 	};
 };
@@ -91,18 +101,18 @@
 		 * with the TF-M flash layout expectation.
 		 */
 		slot1_partition: partition@0 {
-			label = "image-1";
 			reg = <0x00000000 DT_SIZE_K(512)>;
+			label = "image-1";
 		};
 
 		slot1_ns_partition: partition@80000 {
-			label = "image-1-nonsecure";
 			reg = <0x00080000 DT_SIZE_K(1024)>;
+			label = "image-1-nonsecure";
 		};
 
 		external_partition: partition@180000 {
-			label = "external";
 			reg = <0x00180000 (DT_SIZE_M(64) - DT_SIZE_K(1024) - DT_SIZE_K(512))>;
+			label = "external";
 		};
 	};
 };

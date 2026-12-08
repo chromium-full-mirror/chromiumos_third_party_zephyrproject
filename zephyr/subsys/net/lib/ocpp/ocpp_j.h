@@ -25,14 +25,29 @@
 #define SAMPLED_VALUE_MIN_FIELDS 2
 #define SAMPLED_VALUE_MAX_FIELDS 3
 
+struct json_ocpp_call_req_msg {
+	char *uid;
+	const char *action;
+	char *payload;
+	size_t count;
+	uint8_t call_req;
+};
+
+struct json_ocpp_call_res_msg {
+	char *uid;
+	char *payload;
+	size_t count;
+	uint8_t call_res;
+};
+
 struct json_common_payload_field {
 	int val1;
 	char *val2;
 };
 
 struct json_common_payload_field_str {
-	char *val1;
-	char *val2;
+	const char *val1;
+	const char *val2;
 };
 
 struct json_ocpp_bootnotif_msg {
@@ -55,9 +70,9 @@ struct json_ocpp_meter_val_msg {
 		char *timestamp;
 
 		struct json_ocpp_sample_val {
-			char *measurand;
+			const char *measurand;
 			char *value;
-			char *unit;
+			const char *unit;
 		} sampled_value[1];
 		size_t sampled_value_len;
 	} meter_value[1];
@@ -79,6 +94,19 @@ struct json_ocpp_start_txn_msg {
 	int meter_start;
 	char *timestamp;
 	int reservation_id;
+};
+
+struct json_ocpp_status_notif_msg {
+	int connector_id;
+	const char *error_code;
+	const char *status;
+	char *timestamp;
+};
+
+struct json_ocpp_datatransfer_msg {
+	char *vendor_id;
+	char *message_id;
+	char *data;
 };
 
 struct json_ocpp_getconfig_msg {

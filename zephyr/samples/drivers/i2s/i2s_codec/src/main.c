@@ -12,27 +12,27 @@
 #include <zephyr/toolchain.h>
 #include <string.h>
 
-#ifndef CONFIG_USE_DMIC
+#ifndef CONFIG_SAMPLE_USE_DMIC
 #include "sine.h"
 #endif
 
-#define I2S_CODEC_TX DT_ALIAS(i2s_codec_tx)
+#define I2S_CODEC_TX DT_ALIAS(i2s_tx0)
 
 #define SAMPLE_FREQUENCY CONFIG_SAMPLE_FREQ
 #define SAMPLE_BIT_WIDTH CONFIG_SAMPLE_WIDTH
-#define BYTES_PER_SAMPLE CONFIG_BYTES_PER_SAMPLE
-#if CONFIG_USE_DMIC
-#define NUMBER_OF_CHANNELS CONFIG_DMIC_CHANNELS
+#define BYTES_PER_SAMPLE CONFIG_SAMPLE_BYTES_PER_SAMPLE
+#if CONFIG_SAMPLE_USE_DMIC
+#define NUMBER_OF_CHANNELS CONFIG_SAMPLE_DMIC_CHANNELS
 #else
 #define NUMBER_OF_CHANNELS (2U)
 #endif
 /* Such block length provides an echo with the delay of 100 ms. */
 #define SAMPLES_PER_BLOCK ((SAMPLE_FREQUENCY / 10) * NUMBER_OF_CHANNELS)
-#define INITIAL_BLOCKS    CONFIG_I2S_INIT_BUFFERS
+#define INITIAL_BLOCKS    CONFIG_SAMPLE_I2S_INIT_BUFFERS
 #define TIMEOUT           (2000U)
 
 #define BLOCK_SIZE  (BYTES_PER_SAMPLE * SAMPLES_PER_BLOCK)
-#define BLOCK_COUNT (INITIAL_BLOCKS + CONFIG_EXTRA_BLOCKS)
+#define BLOCK_COUNT (INITIAL_BLOCKS + CONFIG_SAMPLE_EXTRA_BLOCKS)
 
 K_MEM_SLAB_DEFINE_IN_SECT_STATIC(mem_slab, __nocache, BLOCK_SIZE, BLOCK_COUNT, 4);
 
@@ -65,15 +65,15 @@ static bool trigger_command(const struct device *i2s_dev_codec, enum i2s_trigger
 int main(void)
 {
 	const struct device *const i2s_dev_codec = DEVICE_DT_GET(I2S_CODEC_TX);
-#if CONFIG_USE_DMIC
-	const struct device *const dmic_dev = DEVICE_DT_GET(DT_NODELABEL(dmic_dev));
+#if CONFIG_SAMPLE_USE_DMIC
+	const struct device *const dmic_dev = DEVICE_DT_GET(DT_ALIAS(dmic0));
 #endif
 	const struct device *const codec_dev = DEVICE_DT_GET(DT_NODELABEL(audio_codec));
 	struct i2s_config config;
 	struct audio_codec_cfg audio_cfg;
 	int ret = 0;
 
-#if CONFIG_USE_DMIC
+#if CONFIG_SAMPLE_USE_DMIC
 	struct pcm_stream_cfg stream = {
 		.pcm_width = SAMPLE_BIT_WIDTH,
 		.mem_slab = &mem_slab,
@@ -97,7 +97,7 @@ int main(void)
 #endif
 	printk("codec sample\n");
 
-#if CONFIG_USE_DMIC
+#if CONFIG_SAMPLE_USE_DMIC
 	if (!device_is_ready(dmic_dev)) {
 		printk("%s is not ready", dmic_dev->name);
 		return 0;
@@ -118,18 +118,26 @@ int main(void)
 	audio_cfg.dai_cfg.i2s.word_size = SAMPLE_BIT_WIDTH;
 	audio_cfg.dai_cfg.i2s.channels = 2;
 	audio_cfg.dai_cfg.i2s.format = I2S_FMT_DATA_FORMAT_I2S;
-#ifdef CONFIG_USE_CODEC_CLOCK
-	audio_cfg.dai_cfg.i2s.options = I2S_OPT_FRAME_CLK_MASTER | I2S_OPT_BIT_CLK_MASTER;
+#ifdef CONFIG_SAMPLE_USE_CODEC_CLOCK
+	audio_cfg.dai_cfg.i2s.options = I2S_OPT_FRAME_CLK_CONTROLLER |
+					 I2S_OPT_BIT_CLK_CONTROLLER;
 #else
-	audio_cfg.dai_cfg.i2s.options = I2S_OPT_FRAME_CLK_SLAVE | I2S_OPT_BIT_CLK_SLAVE;
+	audio_cfg.dai_cfg.i2s.options = I2S_OPT_FRAME_CLK_TARGET |
+					 I2S_OPT_BIT_CLK_TARGET;
 #endif
 	audio_cfg.dai_cfg.i2s.frame_clk_freq = SAMPLE_FREQUENCY;
 	audio_cfg.dai_cfg.i2s.mem_slab = &mem_slab;
 	audio_cfg.dai_cfg.i2s.block_size = BLOCK_SIZE;
-	audio_codec_configure(codec_dev, &audio_cfg);
+	audio_cfg.mclk_freq = CONFIG_SAMPLE_I2S_MCLK_FREQUENCY;
+	ret = audio_codec_configure(codec_dev, &audio_cfg);
+	if (ret < 0) {
+		printk("Failed to configure codec: %d\n", ret);
+		return ret;
+	}
 	k_msleep(1000);
+	audio_codec_start_output(codec_dev);
 
-#if CONFIG_USE_DMIC
+#if CONFIG_SAMPLE_USE_DMIC
 	cfg.channel.req_num_chan = 2;
 	cfg.channel.req_chan_map_lo = dmic_build_channel_map(0, 0, PDM_CHAN_LEFT) |
 				      dmic_build_channel_map(1, 0, PDM_CHAN_RIGHT);
@@ -149,10 +157,10 @@ int main(void)
 	config.word_size = SAMPLE_BIT_WIDTH;
 	config.channels = NUMBER_OF_CHANNELS;
 	config.format = I2S_FMT_DATA_FORMAT_I2S;
-#ifdef CONFIG_USE_CODEC_CLOCK
-	config.options = I2S_OPT_BIT_CLK_SLAVE | I2S_OPT_FRAME_CLK_SLAVE;
+#ifdef CONFIG_SAMPLE_USE_CODEC_CLOCK
+	config.options = I2S_OPT_BIT_CLK_TARGET | I2S_OPT_FRAME_CLK_TARGET;
 #else
-	config.options = I2S_OPT_BIT_CLK_MASTER | I2S_OPT_FRAME_CLK_MASTER;
+	config.options = I2S_OPT_BIT_CLK_CONTROLLER | I2S_OPT_FRAME_CLK_CONTROLLER;
 #endif
 	config.frame_clk_freq = SAMPLE_FREQUENCY;
 	config.mem_slab = &mem_slab;
@@ -166,7 +174,7 @@ int main(void)
 	printk("start streams\n");
 	for (;;) {
 		bool started = false;
-#if CONFIG_USE_DMIC
+#if CONFIG_SAMPLE_USE_DMIC
 		ret = dmic_trigger(dmic_dev, DMIC_TRIGGER_START);
 		if (ret < 0) {
 			printk("START trigger failed: %d", ret);
@@ -178,8 +186,8 @@ int main(void)
 			uint32_t block_size = BLOCK_SIZE;
 			int i;
 
-			for (i = 0; i < CONFIG_I2S_INIT_BUFFERS; i++) {
-#if CONFIG_USE_DMIC
+			for (i = 0; i < CONFIG_SAMPLE_I2S_INIT_BUFFERS; i++) {
+#if CONFIG_SAMPLE_USE_DMIC
 				/* If using DMIC, use a buffer (memory slab) from dmic_read */
 				ret = dmic_read(dmic_dev, 0, &mem_block, &block_size, TIMEOUT);
 				if (ret < 0) {
@@ -217,7 +225,7 @@ int main(void)
 			printk("Send I2S trigger DRAIN failed: %d", ret);
 			return 0;
 		}
-#if CONFIG_USE_DMIC
+#if CONFIG_SAMPLE_USE_DMIC
 		ret = dmic_trigger(dmic_dev, DMIC_TRIGGER_STOP);
 		if (ret < 0) {
 			printk("STOP trigger failed: %d", ret);

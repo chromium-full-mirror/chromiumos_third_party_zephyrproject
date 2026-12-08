@@ -7,25 +7,25 @@
 #include <zephyr/device.h>
 #include <zephyr/kernel.h>
 #include <zephyr/spinlock.h>
-#include <zephyr/kernel_structs.h>
 #include <zephyr/storage/flash_map.h>
 #include <zephyr/drivers/interrupt_controller/intc_esp32.h>
 
 #include <soc.h>
 #include <esp_log.h>
 #include <esp_cpu.h>
-#include "esp_rom_uart.h"
+#include <esp_rom_serial_output.h>
+#include <rom/cache.h>
 
-#include "esp_mcuboot_image.h"
-#include "esp_memory_utils.h"
-#include "hw_init.h"
+#include <esp_mcuboot_image.h>
+#include <esp_memory_utils.h>
+#include <hw_init.h>
 
 #define TAG "amp"
 
 /* AMP support */
-#ifdef CONFIG_SOC_ENABLE_APPCPU
+#ifdef CONFIG_SOC_FAMILY_ESPRESSIF_ENABLE_APPCPU
 
-#include "bootloader_flash_priv.h"
+#include <bootloader_flash_priv.h>
 
 #define sys_mmap   bootloader_mmap
 #define sys_munmap bootloader_munmap
@@ -68,9 +68,9 @@ static int load_segment(uint32_t src_addr, uint32_t src_len, uint32_t dst_addr)
 
 int IRAM_ATTR esp_appcpu_image_load(unsigned int hdr_offset, unsigned int *entry_addr)
 {
-	const uint32_t fa_offset = FIXED_PARTITION_OFFSET(slot0_appcpu_partition);
-	const uint32_t fa_size = FIXED_PARTITION_SIZE(slot0_appcpu_partition);
-	const uint8_t fa_id = FIXED_PARTITION_ID(slot0_appcpu_partition);
+	const uint32_t fa_offset = PARTITION_OFFSET(slot0_appcpu_partition);
+	const uint32_t fa_size = PARTITION_SIZE(slot0_appcpu_partition);
+	const uint8_t fa_id = PARTITION_ID(slot0_appcpu_partition);
 
 	if (entry_addr == NULL) {
 		ESP_EARLY_LOGE(TAG, "Can't return the entry address. Aborting!");
@@ -150,10 +150,20 @@ int IRAM_ATTR esp_appcpu_image_load(unsigned int hdr_offset, unsigned int *entry
 		image_header.irom_size,
 	};
 
+	/* map_rom_segments() disables the caches, which drops dirty DCache lines
+	 * instead of writing them back to PSRAM. Write them back first, and keep
+	 * interrupts masked so that nothing dirties PSRAM or runs from flash until
+	 * the caches are enabled again.
+	 */
+	unsigned int key = irq_lock();
+
+	Cache_WriteBack_All();
 	map_rom_segments(1, &rom);
 
+	irq_unlock(key);
+
 	ESP_EARLY_LOGI(TAG, "Application start=%xh\n\n", image_header.entry_addr);
-	esp_rom_uart_tx_wait_idle(0);
+	esp_rom_output_tx_wait_idle(0);
 
 	assert(entry_addr != NULL);
 	*entry_addr = image_header.entry_addr;
@@ -197,4 +207,4 @@ extern int esp_appcpu_init(void);
 SYS_INIT(esp_appcpu_init, POST_KERNEL, CONFIG_KERNEL_INIT_PRIORITY_DEFAULT);
 #endif
 
-#endif /* CONFIG_SOC_ENABLE_APPCPU */
+#endif /* CONFIG_SOC_FAMILY_ESPRESSIF_ENABLE_APPCPU */

@@ -16,6 +16,7 @@
 #include "flash_priv.h"
 
 #include "fsl_common.h"
+#include <zephyr/cache.h>
 
 #define LOG_LEVEL CONFIG_FLASH_LOG_LEVEL
 #include <zephyr/logging/log.h>
@@ -46,7 +47,11 @@ LOG_MODULE_REGISTER(flash_mcux);
 #if defined(SOC_HAS_IAP) && !defined(CONFIG_SOC_LPC55S36)
 #include "fsl_iap.h"
 #elif defined(CONFIG_SOC_FAMILY_MCXA)
+#if defined(CONFIG_SOC_SERIES_MCXAXX7)
+#include "fsl_flash.h"
+#else
 #include "fsl_romapi.h"
+#endif
 #define FLASH_Erase   FLASH_EraseSector
 #define FLASH_Program FLASH_ProgramPhrase
 #elif defined(CONFIG_MCUX_FLASH_K4_API)
@@ -55,7 +60,10 @@ LOG_MODULE_REGISTER(flash_mcux);
 #include "fsl_flash.h"
 #endif /* SOC_HAS_IAP && !CONFIG_SOC_LPC55S36*/
 
-#define SOC_NV_FLASH_NODE DT_INST(0, soc_nv_flash)
+#define SOC_NV_FLASH_NODE							\
+	COND_CODE_1(DT_NODE_EXISTS(DT_CHILD(DT_DRV_INST(0), flash_0)),		\
+		    (DT_CHILD(DT_DRV_INST(0), flash_0)),			\
+		    (SOC_NV_FLASH_CHILD_NODE(0)))
 
 #if defined(CONFIG_CHECK_BEFORE_READING) && !defined(CONFIG_SOC_SERIES_LPC55XXX)
 #define FMC_STATUS_FAIL	FLASH_INT_CLR_ENABLE_FAIL_MASK
@@ -126,6 +134,10 @@ static void clear_flash_caches(void)
 {
 	FLASH_CacheClear();
 }
+#elif CONFIG_SOC_MCXW70AC
+/* cache is managed by flash driver */
+#undef SOC_FLASH_NEED_CLEAR_CACHES
+#define clear_flash_caches(...)
 #else
 static void clear_flash_caches(void)
 {
@@ -141,21 +153,50 @@ static void clear_flash_caches(void)
 static void clear_flash_caches(void)
 {
 	volatile uint32_t *const nvm_ctrl = (volatile uint32_t *)0x40000400;
-	/* this bit clears the flash cache */
+	/* CLR_FLASH_CACHE (bit 5) is level-sensitive; strobe 1 then clear to 0 */
 	*nvm_ctrl |= BIT(5);
+	barrier_dsync_fence_full();
+	barrier_isync_fence_full();
+	*nvm_ctrl &= ~BIT(5);
 	volatile uint32_t *const lpcac_ctrl = (volatile uint32_t *)0x40000824;
-	/* this bit clears the code cache */
+	/* CLR_LPCAC (bit 1) is level-sensitive; strobe 1 then clear to 0 */
 	*lpcac_ctrl |= BIT(1);
+	barrier_dsync_fence_full();
+	barrier_isync_fence_full();
+	*lpcac_ctrl &= ~BIT(1);
 }
 #elif CONFIG_SOC_FAMILY_MCXA
 static void clear_flash_caches(void)
 {
 	SYSCON->LPCAC_CTRL |= SYSCON_LPCAC_CTRL_DIS_LPCAC(1U);
 }
+#elif defined(CONFIG_CACHE_NXP_LMEM_CACHE)
+static void clear_flash_caches(void)
+{
+	sys_cache_instr_invd_all();
+	sys_cache_data_invd_all();
+}
 #else
 #undef SOC_FLASH_NEED_CLEAR_CACHES
 #define clear_flash_caches(...)
 #endif
+
+#if defined(FTFx_DRIVER_IS_FLASH_RESIDENT) && FTFx_DRIVER_IS_FLASH_RESIDENT
+/*
+ * MCUXSDK FTFX driver (fsl_ftfx_controller.c) places the run command function
+ * in data section (array s_ftfxRunCommand). When Zephyr configured the memory
+ * permission, the data section is not executable. The workaround is
+ * implementing a ram function in Zephyr, to replace FTFX driver's run command
+ * function.
+ */
+static __ramfunc void flash_ftfx_run_command(FTFx_REG8_ACCESS_TYPE ftfx_fstat)
+{
+	*ftfx_fstat = FTFx_FSTAT_CCIF_MASK;
+
+	while (!((*ftfx_fstat) & FTFx_FSTAT_CCIF_MASK)) {
+	}
+}
+#endif /* FTFx_DRIVER_IS_FLASH_RESIDENT */
 
 struct flash_priv {
 	flash_config_t config;
@@ -377,6 +418,15 @@ static int flash_mcux_init(const struct device *dev)
 	k_sem_init(&priv->write_lock, 1, 1);
 
 	rc = FLASH_Init(&priv->config);
+
+#if defined(FTFx_DRIVER_IS_FLASH_RESIDENT) && FTFx_DRIVER_IS_FLASH_RESIDENT
+	/* MCUXSDK FTFX driver's commadAddr is an address to data (LSB = 0), but
+	 * (uint32_t)flash_ftfx_run_command is an address to code (LDB = 1), so
+	 * clear the LSB here.
+	 */
+	priv->config.ftfxConfig->runCmdFuncAddr.commadAddr =
+		((uint32_t)flash_ftfx_run_command) & ~0x01U;
+#endif /* FTFx_DRIVER_IS_FLASH_RESIDENT */
 
 	FLASH_GetProperty(&priv->config, FLASH_PROP_BLOCK_BASE, &pflash_block_base);
 

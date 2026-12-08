@@ -130,7 +130,7 @@ static int cmd_ptp_clock_freq(const struct shell *sh, size_t argc, char **argv)
 		return ret;
 	}
 
-	ret = ptp_clock_rate_adjust(dev, 1.0 + ((double)ppb / 1000000000.0));
+	ret = ptp_clock_adjust_rate(dev, (int64_t)ppb * PTP_CLOCK_SCALED_PPM_ONE / 1000);
 	if (ret < 0) {
 		return ret;
 	}
@@ -188,13 +188,12 @@ static int cmd_ptp_clock_selftest(const struct shell *sh, size_t argc, char **ar
 	shell_print(sh, "  result: read back time %"PRIu64".%09u", tm.second, tm.nanosecond);
 
 	/* set 'freq' with ppb value, sleep 'delay' seconds, and read back time */
-	ret = ptp_clock_rate_adjust(dev, 1.0 + ((double)freq / 1000000000.0));
+	ret = ptp_clock_adjust_rate(dev, (int64_t)freq * PTP_CLOCK_SCALED_PPM_ONE / 1000);
 	if (ret < 0) {
 		shell_print(sh, "failed to adjust rate");
 		return ret;
 	}
-	shell_print(sh, "test2: adjust frequency %d ppb (ratio %f), delay %d seconds...",
-		    freq, 1.0 + ((double)freq / 1000000000.0), delay);
+	shell_print(sh, "test2: adjust frequency %d ppb, delay %d seconds...", freq, delay);
 
 	k_sleep(K_SECONDS(delay));
 
@@ -225,29 +224,30 @@ static int cmd_ptp_clock_selftest(const struct shell *sh, size_t argc, char **ar
 
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_ptp_clock_cmds,
 	SHELL_CMD_ARG(get, &dsub_device_name,
-		"Get time: get <device>",
-		cmd_ptp_clock_get, 2, 0),
+		      SHELL_HELP("Get current time", "<device>"),
+		      cmd_ptp_clock_get, 2, 0),
 	SHELL_CMD_ARG(set, &dsub_device_name,
-		"Set time: set <device> <seconds>",
-		cmd_ptp_clock_set, 3, 0),
+		      SHELL_HELP("Set time", "<device> <seconds>"),
+		      cmd_ptp_clock_set, 3, 0),
 	SHELL_CMD_ARG(adj, &dsub_device_name,
-		"Adjust time: adj <device> <seconds>",
-		cmd_ptp_clock_adj, 3, 0),
+		      SHELL_HELP("Adjust time", "<device> <seconds>"),
+		      cmd_ptp_clock_adj, 3, 0),
 	SHELL_CMD_ARG(freq, &dsub_device_name,
-		"Adjust frequency: freq <device> <ppb>",
-		cmd_ptp_clock_freq, 3, 0),
+		      SHELL_HELP("Adjust frequency", "<device> <ppb>"),
+		      cmd_ptp_clock_freq, 3, 0),
 	SHELL_CMD_ARG(selftest, &dsub_device_name,
-		"selftest <device> <time> <freq> <delay> <adj>\n"
-		"The selftest will do following steps:\n"
-		"1. set 'time' with seconds and read back to\n"
-		"   verify clock setting/getting.\n"
-		"2. set 'freq' with ppb value, sleep 'delay' seconds,\n"
-		"    and read back time to verify rate adjustment.\n"
-		"3. set 'adj' seconds and read back time to\n"
-		"   verify time adjustment.\n"
-		"Example:\n"
-		"   ptp_clock selftest ptp_clock 1000 100000000 10 10",
-		cmd_ptp_clock_selftest, 6, 0),
+		      SHELL_HELP("Run self-test sequence",
+				 "<device> <time> <freq> <delay> <adj>\n"
+				 "The selftest will do the following steps:\n"
+				 "1. set 'time' with seconds and read back to\n"
+				 "   verify clock setting/getting.\n"
+				 "2. set 'freq' with ppb value, sleep 'delay' seconds,\n"
+				 "   and read back time to verify rate adjustment.\n"
+				 "3. set 'adj' seconds and read back time to\n"
+				 "   verify time adjustment.\n"
+				 "Example:\n"
+				 "   ptp_clock selftest ptp_clock 1000 100000000 10 10"),
+		      cmd_ptp_clock_selftest, 6, 0),
 	SHELL_SUBCMD_SET_END     /* Array terminated. */
 );
 

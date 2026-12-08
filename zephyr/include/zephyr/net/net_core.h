@@ -16,7 +16,6 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include <zephyr/logging/log.h>
 #include <zephyr/sys/__assert.h>
 #include <zephyr/kernel.h>
 
@@ -47,30 +46,6 @@ extern "C" {
  */
 
 /** @cond INTERNAL_HIDDEN */
-
-/* Network subsystem logging helpers */
-#ifdef CONFIG_THREAD_NAME
-#define NET_DBG(fmt, ...) LOG_DBG("(%s): " fmt,				\
-			k_thread_name_get(k_current_get()), \
-			##__VA_ARGS__)
-#else
-#define NET_DBG(fmt, ...) LOG_DBG("(%p): " fmt, k_current_get(),	\
-				  ##__VA_ARGS__)
-#endif /* CONFIG_THREAD_NAME */
-#define NET_ERR(fmt, ...) LOG_ERR(fmt, ##__VA_ARGS__)
-#define NET_WARN(fmt, ...) LOG_WRN(fmt, ##__VA_ARGS__)
-#define NET_INFO(fmt, ...) LOG_INF(fmt,  ##__VA_ARGS__)
-
-/* Rate-limited network logging macros */
-#define NET_ERR_RATELIMIT(fmt, ...)  LOG_ERR_RATELIMIT(fmt, ##__VA_ARGS__)
-#define NET_WARN_RATELIMIT(fmt, ...) LOG_WRN_RATELIMIT(fmt, ##__VA_ARGS__)
-#define NET_INFO_RATELIMIT(fmt, ...) LOG_INF_RATELIMIT(fmt, ##__VA_ARGS__)
-#define NET_DBG_RATELIMIT(fmt, ...)  LOG_DBG_RATELIMIT(fmt, ##__VA_ARGS__)
-
-#define NET_HEXDUMP_DBG(_data, _length, _str)  LOG_HEXDUMP_DBG(_data, _length, _str)
-#define NET_HEXDUMP_ERR(_data, _length, _str)  LOG_HEXDUMP_ERR(_data, _length, _str)
-#define NET_HEXDUMP_WARN(_data, _length, _str) LOG_HEXDUMP_WRN(_data, _length, _str)
-#define NET_HEXDUMP_INFO(_data, _length, _str) LOG_HEXDUMP_INF(_data, _length, _str)
 
 #define NET_ASSERT(cond, ...) __ASSERT(cond, "" __VA_ARGS__)
 
@@ -213,7 +188,15 @@ struct net_l3_register {
 	 * NET_CONTINUE. If instead something is wrong with the packet (for
 	 * example, a multicast address that does not match the protocol type)
 	 * it must return NET_DROP so that the statistics can be updated
-	 * accordingly
+	 * accordingly.
+	 *
+	 * Several handlers can be registered for a protocol type. They are
+	 * called in no particular order until one returns NET_OK or NET_DROP,
+	 * so a handler returns NET_CONTINUE for a packet it has no use for.
+	 *
+	 * A packet that every handler returned NET_CONTINUE for is processed
+	 * further, by the packet sockets and the IP stack, and is not counted
+	 * as one of an unknown protocol.
 	 */
 	enum net_verdict (*handler)(struct net_if *iface,
 				    uint16_t ptype,

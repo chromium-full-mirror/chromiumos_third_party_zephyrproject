@@ -42,6 +42,8 @@ void soc_early_init_hook(void)
 {
 	sys_cache_instr_enable();
 
+	sys_cache_data_enable();
+
 	/* Update CMSIS SystemCoreClock variable (HCLK) */
 	/* At reset, system core clock is set to 4 MHz from MSIS */
 	SystemCoreClock = 4000000;
@@ -71,8 +73,18 @@ void soc_early_init_hook(void)
 	}
 #endif /* CONFIG_STM32_BACKUP_SRAM */
 
-	/* Power Configuration */
+	/* Switch to selected power supply (LDO or SMPS) */
 	LL_PWR_SetRegulatorSupply(SELECTED_POWER_SUPPLY);
+
+	if (SELECTED_POWER_SUPPLY == LL_PWR_SMPS_SUPPLY) {
+		while (!LL_PWR_IsActiveFlag_REGULATOR()) {
+			/* Wait until regulator supply switches to SMPS */
+		}
+	} else {
+		while (LL_PWR_IsActiveFlag_REGULATOR()) {
+			/* Wait until regulator supply switches to LDO */
+		}
+	}
 
 #if CONFIG_PM
 	stm32_power_init();

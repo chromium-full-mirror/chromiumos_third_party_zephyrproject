@@ -4,6 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/**
+ * @file
+ * @brief Header file for the Bluetooth Mesh BLOB Transfer Client model API.
+ * @ingroup bt_mesh_blob_cli
+ */
+
 #ifndef ZEPHYR_INCLUDE_BLUETOOTH_MESH_BLOB_CLI_H_
 #define ZEPHYR_INCLUDE_BLUETOOTH_MESH_BLOB_CLI_H_
 
@@ -96,7 +102,9 @@ struct bt_mesh_blob_xfer_info {
 	/** MTU size in octets. */
 	uint16_t mtu_size;
 
-	/** Bit field indicating blocks that were not received.  */
+	/** Bit field indicating blocks that were not received, one bit per block of the
+	 *  transfer, or NULL if the status did not include it.
+	 */
 	const uint8_t *missing_blocks;
 };
 

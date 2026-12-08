@@ -71,6 +71,10 @@
 #define OA_DATA_FTR_FD   BIT(15)
 #define OA_DATA_FTR_EV   BIT(14)
 #define OA_DATA_FTR_EBO  GENMASK(13, 8)
+/* Receive Timestamp Added: set only when the MAC-PHY actually prepended a HW
+ * timestamp to this frame; always 0 when SV = 0.
+ */
+#define OA_DATA_FTR_RTSA BIT(7)
 #define OA_DATA_FTR_TXC  GENMASK(5, 1)
 #define OA_DATA_FTR_P    BIT(0)
 
@@ -214,7 +218,7 @@ int oa_tc6_read_chunks(struct oa_tc6 *tc6, struct net_pkt *pkt);
  *
  * @param hdr OA TC6 data transmission header value
  *
- * @param ftr poniter to OA TC6 data received footer
+ * @param ftr pointer to OA TC6 data received footer
  *
  * @return 0 if transmission was successful, <0 otherwise.
  */
@@ -226,7 +230,7 @@ int oa_tc6_chunk_spi_transfer(struct oa_tc6 *tc6, uint8_t *buf_rx, uint8_t *buf_
  *
  * @param tc6 OA TC6 specific data
  *
- * @param ftr poniter to OA TC6 data received footer
+ * @param ftr pointer to OA TC6 data received footer
  *
  * @return 0 if successful, <0 otherwise.
  */

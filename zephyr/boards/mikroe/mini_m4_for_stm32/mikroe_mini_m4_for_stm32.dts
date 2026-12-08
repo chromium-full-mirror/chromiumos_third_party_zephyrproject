@@ -9,8 +9,8 @@
 #include <st/f4/stm32f415rgtx-pinctrl.dtsi>
 
 / {
-	model = "Mikroe MINI-M4 for STM32 board";
 	compatible = "mikroe,mini-m4-for-stm32";
+	model = "Mikroe MINI-M4 for STM32 board";
 
 	chosen {
 		zephyr,console = &usart2;
@@ -76,6 +76,8 @@
 &i2c2 {
 	pinctrl-0 = <&i2c2_scl_pb10 &i2c2_sda_pb11>;
 	pinctrl-names = "default";
+	scl-gpios = <&gpiob 10 GPIO_ACTIVE_HIGH>;
+	sda-gpios = <&gpiob 11 GPIO_ACTIVE_HIGH>;
 	status = "okay";
 };
 
@@ -90,9 +92,9 @@
 	status = "okay";
 
 	pwm3: pwm {
-		status = "okay";
 		pinctrl-0 = <&tim3_ch1_pb4>;
 		pinctrl-names = "default";
+		status = "okay";
 	};
 };
 

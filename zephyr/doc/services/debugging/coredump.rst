@@ -18,6 +18,12 @@ Configure this module using the following options.
 Here are the options to enable output backends for core dump:
 
 * ``DEBUG_COREDUMP_BACKEND_LOGGING``: use log module for core dump output.
+* ``DEBUG_COREDUMP_BACKEND_LOGGING_UDP``: same as logging backend with optional
+  raw UDP transfer; the peer is ``DEBUG_COREDUMP_LOGGING_UDP_HOST``, a string
+  parsed by ``net_ipaddr_parse()`` (IPv4 or IPv6, optional ``:port`` with default
+  UDP port ``17777`` when omitted). Use
+  :zephyr_file:`scripts/coredump/coredump_udp_receiver.py` to build the binary
+  for :zephyr_file:`scripts/coredump/coredump_gdbserver.py`.
 * ``DEBUG_COREDUMP_BACKEND_FLASH_PARTITION``: use flash partition for core
   dump output.
 * ``DEBUG_COREDUMP_BACKEND_NULL``: fallback core dump backend if other
@@ -36,6 +42,11 @@ Here are the choices regarding memory dump:
 * ``DEBUG_COREDUMP_MEMORY_DUMP_LINKER_RAM``: Dumps the memory region between
   _image_ram_start[] and _image_ram_end[]. This includes at least data, noinit,
   and BSS sections. This is the default.
+
+* ``DEBUG_COREDUMP_CRC``: append a CRC-32 integrity trailer to every core dump,
+  covering all preceding bytes, so a dump corrupted or truncated in transit or
+  storage can be detected by the host tooling before it is handed to the
+  debugger. See `CRC Trailer Block`_.
 
 Additional memory can be included in a dump (even with the "DEBUG_COREDUMP_MEMORY_DUMP_MIN"
 config selected) through one or more :ref:`coredump devices <coredump_device_api>`
@@ -59,6 +70,10 @@ This usually involves the following steps:
    the GDB server. For example,
    :zephyr_file:`scripts/coredump/coredump_serial_log_parser.py` can be used
    to convert the serial console log into a binary file.
+   If the UDP coredump backend is enabled
+   (``DEBUG_COREDUMP_BACKEND_LOGGING_UDP``), run
+   :zephyr_file:`scripts/coredump/coredump_udp_receiver.py` on the collector
+   host to reassemble UDP datagrams into the **same** raw binary format.
 
 3. Start the custom GDB server using the script
    :zephyr_file:`scripts/coredump/coredump_gdbserver.py` with the core dump
@@ -76,15 +91,16 @@ This usually involves the following steps:
    data is stored in the flash partition. The flash partition must be defined
    in the device tree:
 
-	.. code-block:: devicetree
+   .. code-block:: devicetree
 
-		&flash0 {
-			partitions {
-				coredump_partition: partition@255000 {
-					label = "coredump-partition";
-					reg = <0x255000 DT_SIZE_K(4)>;
-				};
-		};
+      &flash0 {
+         partitions {
+            coredump_partition: partition@255000 {
+               label = "coredump-partition";
+               reg = <0x255000 DT_SIZE_K(4)>;
+            };
+         };
+      };
 
 Example
 -------
@@ -252,7 +268,7 @@ File Format
 
 The core dump binary file consists of one file header, one
 architecture-specific block, zero or one threads metadata block(s),
-and multiple memory blocks. All numbers in
+multiple memory blocks, and an optional CRC trailer block. All numbers in
 the headers below are little endian.
 
 File Header
@@ -385,6 +401,44 @@ the memory region.
      - ``uint8_t[]``
      - Contains the memory content between the start and end addresses.
 
+CRC Trailer Block
+-----------------
+
+When :kconfig:option:`CONFIG_DEBUG_COREDUMP_CRC` is enabled, a CRC trailer
+block is emitted as the very last block of the core dump. It carries a CRC-32
+(IEEE 802.3, as computed by :c:func:`crc32_ieee`) over every preceding byte of
+the dump - the file header and all architecture-specific, threads metadata,
+per-CPU snapshot and memory blocks - but not the trailer itself. Host tooling
+recomputes the CRC over the same range and compares, so a dump that is
+corrupted or truncated in transit (for example over the logging or UDP
+backends, which otherwise carry no integrity check) or in storage can be
+detected before it is handed to the debugger. When the option is disabled the
+on-disk format is unchanged and no trailer is written.
+
+The file header also sets a flag advertising that a CRC trailer is present.
+This lets host tooling tell a legacy (no-CRC) dump apart from a CRC-enabled
+dump that was truncated before its trailer: the former is accepted, while the
+latter is rejected rather than being silently passed to the debugger.
+
+.. list-table:: CRC Trailer Block
+   :widths: 2 1 7
+   :header-rows: 1
+
+   * - Field
+     - Data Type
+     - Description
+   * - ID
+     - ``char``
+     - ``C`` to indicate this is a CRC trailer block.
+   * - Header version
+     - ``uint16_t``
+     - Identify the version of the header. This needs to be incremented
+       whenever the header struct is modified.
+   * - CRC-32
+     - ``uint32_t``
+     - CRC-32 (IEEE 802.3) computed over every byte of the core dump that
+       precedes this trailer.
+
 Adding New Target
 *****************
 
@@ -418,6 +472,18 @@ the following needs to be done:
 #. Extend ``get_gdbstub()`` in
    :zephyr_file:`scripts/coredump/gdbstubs/__init__.py` to return
    the newly implemented GDB stub.
+
+UDP logging backend sample
+**************************
+
+Sample README pages that exercise the UDP coredump path are linked into this chapter so Sphinx
+includes them in the documentation tree:
+
+.. toctree::
+   :maxdepth: 1
+   :hidden:
+
+   ../../samples/subsys/debug/coredump_udp_demos/demo_shell/README
 
 API documentation
 *****************

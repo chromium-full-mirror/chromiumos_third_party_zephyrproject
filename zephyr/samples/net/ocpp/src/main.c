@@ -15,6 +15,7 @@
 #include <zephyr/posix/unistd.h>
 #include <zephyr/posix/netdb.h>
 
+#include <zephyr/logging/log.h>
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/net_core.h>
 #include <zephyr/net/net_context.h>
@@ -24,9 +25,23 @@
 #include <zephyr/random/random.h>
 #include <zephyr/zbus/zbus.h>
 
+#include <zephyr/net/conn_mgr_monitor.h>
 #include "net_sample_common.h"
 
+#if defined(CONFIG_NET_SOCKETS_SOCKOPT_TLS)
+#include "credentials/certificate.h"
+#endif
+
 LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
+
+#if defined(CONFIG_OCPP_BASIC_AUTH)
+BUILD_ASSERT(sizeof(CONFIG_NET_SAMPLE_OCPP_AUTH_PASSWORD) - 1U >=
+	     (size_t)OCPP_BASIC_AUTH_PASSWORD_MIN_LEN,
+	     "CONFIG_NET_SAMPLE_OCPP_AUTH_PASSWORD is not set or too short");
+BUILD_ASSERT(sizeof(CONFIG_NET_SAMPLE_OCPP_AUTH_PASSWORD) - 1U <=
+	     (size_t)CONFIG_OCPP_BASIC_AUTH_PASSWORD_MAX_LEN,
+	     "CONFIG_NET_SAMPLE_OCPP_AUTH_PASSWORD is too long");
+#endif
 
 #define NO_OF_CONN 2
 K_KERNEL_STACK_ARRAY_DEFINE(cp_stk, NO_OF_CONN, 2 * 1024);
@@ -74,7 +89,7 @@ static int ocpp_get_time_from_sntp(void)
 	struct sntp_time stime;
 	struct sockaddr addr;
 	socklen_t addrlen;
-	struct timespec tv;
+	struct timespec tv = {0};
 	int ret;
 
 	ret = dns_query(CONFIG_NET_SAMPLE_SNTP_SERVER, CONFIG_NET_SAMPLE_SNTP_SERVER_PORT,
@@ -98,9 +113,13 @@ static int ocpp_get_time_from_sntp(void)
 
 	LOG_INF("SNTP success, epoch seconds: %llu\n", stime.seconds);
 	tv.tv_sec = stime.seconds;
-	clock_settime(CLOCK_REALTIME, &tv);
+	if (clock_settime(CLOCK_REALTIME, &tv) < 0) {
+		ret = -errno;
+		LOG_ERR("Failed to set time (%d)", ret);
+	}
+
 	sntp_close(&ctx);
-	return 0;
+	return ret;
 }
 
 ZBUS_CHAN_DEFINE(ch_event, /* Name */
@@ -178,6 +197,28 @@ static int user_notify_cb(enum ocpp_notify_reason reason,
 	case OCPP_USR_UNLOCK_CONNECTOR:
 		LOG_INF("unlock connector %d\n", io->unlock_con.id_con);
 		return 0;
+
+	case OCPP_USR_RESET:
+		LOG_INF("reset requested type %s\n",
+			io->reset.type == OCPP_RESET_HARD ? "Hard" : "Soft");
+		io->reset.status = OCPP_REQ_ACCEPTED;
+		return 0;
+
+	case OCPP_USR_CHANGE_AVAILABILITY:
+		LOG_INF("change availability connector %d to %s\n",
+			io->change_avail.id_con,
+			io->change_avail.type == OCPP_AVAILABILITY_OPERATIVE ?
+			"Operative" : "Inoperative");
+		io->change_avail.status = OCPP_REQ_ACCEPTED;
+		return 0;
+
+	case OCPP_USR_DATA_TRANSFER:
+		LOG_INF("data transfer vendor %s msg %s data %s\n",
+			io->data_transfer.vendor_id,
+			io->data_transfer.msg_id ? io->data_transfer.msg_id : "",
+			io->data_transfer.data ? io->data_transfer.data : "");
+		io->data_transfer.status = OCPP_REQ_ACCEPTED;
+		return 0;
 	}
 
 	return -ENOTSUP;
@@ -231,6 +272,8 @@ static void ocpp_cp_entry(void *p1, void *p2, void *p3)
 		union ocpp_io_value io;
 
 		LOG_INF("ocpp start charging connector id %d\n", idcon);
+		ocpp_status_notification(sh, idcon, OCPP_CP_STATUS_CHARGING,
+					 OCPP_CP_ERR_NO_ERROR, timeout_ms);
 		memset(&io, 0xff, sizeof(io));
 
 		/* wait for stop charging event from main or remote CS */
@@ -253,6 +296,8 @@ static void ocpp_cp_entry(void *p1, void *p2, void *p3)
 	}
 
 	LOG_INF("ocpp stop charging connector id %d\n", idcon);
+	ocpp_status_notification(sh, idcon, OCPP_CP_STATUS_AVAILABLE,
+				 OCPP_CP_ERR_NO_ERROR, timeout_ms);
 	k_sleep(K_SECONDS(1));
 	ocpp_session_close(sh);
 	tid[idcon - 1] = NULL;
@@ -325,8 +370,14 @@ int main(void)
 	int ret;
 	int i;
 	char *ip = NULL;
+	uint32_t ready_mask = CONN_MGR_READY_IPV4;
 
-	struct ocpp_cp_info cpi = { "basic", "zephyr", .num_of_con = NO_OF_CONN };
+	struct ocpp_cp_info cpi = {
+		"basic",   "zephyr",  .num_of_con = NO_OF_CONN,
+		"SNCP001", "SNBX001", "v0.1",
+		"ICCIS",   "IMSI",    "MPMSN001",
+		"MPMTYPE",
+	};
 	struct ocpp_cs_info csi = {NULL,
 				   CONFIG_NET_SAMPLE_OCPP_WS_PATH,
 				   CONFIG_NET_SAMPLE_OCPP_PORT,
@@ -334,7 +385,16 @@ int main(void)
 
 	printk("OCPP sample %s\n", CONFIG_BOARD);
 
-	wait_for_network();
+	/* Hostname servers also need a DNS server */
+	if (IS_ENABLED(CONFIG_NET_SAMPLE_COMMON_WAIT_DNS) &&
+	    (is_hostname(CONFIG_NET_SAMPLE_OCPP_SERVER) ||
+	     is_hostname(CONFIG_NET_SAMPLE_SNTP_SERVER))) {
+		ready_mask |= CONN_MGR_READY_DNS;
+	}
+
+	LOG_INF("Waiting for network...");
+	(void)conn_mgr_wait_ready(ready_mask, NULL, K_FOREVER);
+	LOG_INF("Network ready");
 
 	ret = ocpp_getaddrinfo(CONFIG_NET_SAMPLE_OCPP_SERVER, CONFIG_NET_SAMPLE_OCPP_PORT, &ip);
 	if (ret < 0) {
@@ -345,6 +405,28 @@ int main(void)
 
 	ocpp_get_time_from_sntp();
 
+#if defined(CONFIG_NET_SOCKETS_SOCKOPT_TLS)
+	sec_tag_t tags[] = {CA_CERTIFICATE_TAG};
+
+	ret = tls_credential_add(CA_CERTIFICATE_TAG,
+				 TLS_CREDENTIAL_CA_CERTIFICATE,
+				 ca_certificate,
+				 sizeof(ca_certificate));
+	if (ret < 0) {
+		LOG_ERR("Failed to register CA certificate: %d", ret);
+		return ret;
+	}
+
+	csi.creds.sec_tag_list = tags;
+	csi.creds.tls_hostname = TLS_PEER_HOSTNAME;
+	csi.creds.sec_tag_list_size = sizeof(tags);
+	csi.creds.tls_hostname_size = strlen(TLS_PEER_HOSTNAME);
+#endif
+#if defined(CONFIG_OCPP_BASIC_AUTH)
+	csi.auth.username = CONFIG_NET_SAMPLE_OCPP_AUTH_USERNAME;
+	csi.auth.password = (const uint8_t *)CONFIG_NET_SAMPLE_OCPP_AUTH_PASSWORD;
+	csi.auth.password_len = strlen(CONFIG_NET_SAMPLE_OCPP_AUTH_PASSWORD);
+#endif
 	ret = ocpp_init(&cpi,
 			&csi,
 			user_notify_cb,

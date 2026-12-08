@@ -73,9 +73,7 @@ static struct net_icmpv6_context net_icmpv6_context_data;
 
 static int net_icmpv6_dev_init(const struct device *dev)
 {
-	struct net_icmpv6_context *net_icmpv6_context = dev->data;
-
-	net_icmpv6_context = net_icmpv6_context;
+	ARG_UNUSED(dev);
 
 	return 0;
 }
@@ -110,7 +108,7 @@ static int tester_send(const struct device *dev, struct net_pkt *pkt)
 	return 0;
 }
 
-static struct dummy_api net_icmpv6_if_api = {
+static DEVICE_API(dummy, net_icmpv6_if_api) = {
 	.iface_api.init = net_icmpv6_iface_init,
 	.send = tester_send,
 };
@@ -122,11 +120,11 @@ NET_DEVICE_INIT(net_icmpv6_test, "net_icmpv6_test",
 		&net_icmpv6_if_api, DUMMY_L2,
 		NET_L2_GET_CTX_TYPE(DUMMY_L2), 127);
 
-static int handle_test_msg(struct net_icmp_ctx *ctx,
-			   struct net_pkt *pkt,
-			   struct net_icmp_ip_hdr *hdr,
-			   struct net_icmp_hdr *icmp_hdr,
-			   void *user_data)
+static enum net_verdict handle_test_msg(struct net_icmp_ctx *ctx,
+					struct net_pkt *pkt,
+					struct net_icmp_ip_hdr *hdr,
+					struct net_icmp_hdr *icmp_hdr,
+					void *user_data)
 {
 	ARG_UNUSED(ctx);
 	ARG_UNUSED(hdr);
@@ -134,19 +132,17 @@ static int handle_test_msg(struct net_icmp_ctx *ctx,
 	ARG_UNUSED(user_data);
 
 	struct net_buf *last = net_buf_frag_last(pkt->buffer);
-	int ret;
 
 	if (last->len != ICMPV6_MSG_SIZE) {
 		handler_status = -EINVAL;
-		ret = -EINVAL;
-	} else {
-		handler_status = 0;
-		ret = 0;
+		handler_called++;
+		return NET_DROP;
 	}
 
+	handler_status = 0;
 	handler_called++;
 
-	return ret;
+	return NET_OK;
 }
 
 static struct net_pkt *create_pkt(uint8_t *data, int len,
@@ -174,6 +170,19 @@ static struct net_pkt *create_pkt(uint8_t *data, int len,
 	return pkt;
 }
 
+static enum net_verdict icmpv6_input(struct net_pkt *pkt, struct net_ipv6_hdr *hdr)
+{
+	NET_PKT_DATA_ACCESS_CONTIGUOUS_DEFINE(icmp_access, struct net_icmp_hdr);
+	struct net_icmp_hdr *icmp_hdr;
+
+	icmp_hdr = net_icmpv6_input(pkt, &icmp_access);
+	if (icmp_hdr == NULL) {
+		return NET_DROP;
+	}
+
+	return net_icmpv6_process(pkt, hdr, icmp_hdr);
+}
+
 ZTEST(icmpv6_fn, test_icmpv6)
 {
 	struct net_icmp_ctx ctx1;
@@ -195,7 +204,7 @@ ZTEST(icmpv6_fn, test_icmpv6)
 	pkt = create_pkt(icmpv6_inval_chksum, ICMPV6_MSG_SIZE, &hdr);
 	zassert_not_null(pkt, "Cannot create pkt");
 
-	ret = net_icmpv6_input(pkt, hdr);
+	ret = icmpv6_input(pkt, hdr);
 
 	/**TESTPOINT: Check input*/
 	zassert_true(ret == NET_DROP, "Callback not called properly");
@@ -205,7 +214,7 @@ ZTEST(icmpv6_fn, test_icmpv6)
 	pkt = create_pkt(icmpv6_echo_rep, ICMPV6_MSG_SIZE, &hdr);
 	zassert_not_null(pkt, "Cannot create pkt");
 
-	ret = net_icmpv6_input(pkt, hdr);
+	ret = icmpv6_input(pkt, hdr);
 
 	/**TESTPOINT: Check input*/
 	zassert_true(!(ret == NET_DROP || handler_status != 0),
@@ -216,7 +225,7 @@ ZTEST(icmpv6_fn, test_icmpv6)
 	pkt = create_pkt(icmpv6_echo_req, ICMPV6_MSG_SIZE, &hdr);
 	zassert_not_null(pkt, "Cannot create pkt");
 
-	ret = net_icmpv6_input(pkt, hdr);
+	ret = icmpv6_input(pkt, hdr);
 
 	/**TESTPOINT: Check input*/
 	zassert_true(!(ret == NET_DROP || handler_status != 0),

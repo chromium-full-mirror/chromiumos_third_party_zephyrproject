@@ -16,23 +16,22 @@
 
 &flash0 {
 	partitions {
-		compatible = "fixed-partitions";
-		#address-cells = <1>;
-		#size-cells = <1>;
-
 		boot_partition: partition@0 {
-			label = "mcuboot";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x00000000 0x00020000>;
+			label = "mcuboot";
 		};
 
 		slot0_partition: partition@20000 {
-			label = "image-0";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x00020000 0x00020000>;
+			label = "image-0";
 		};
 
 		slot1_partition: partition@40000 {
-			label = "image-1";
+			compatible = "zephyr,mapped-partition";
 			reg = <0x00040000 0x00020000>;
+			label = "image-1";
 		};
 	};
 };

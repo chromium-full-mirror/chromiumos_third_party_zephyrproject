@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017 Vitor Massaru Iha <vitor@massaru.org>
- * Copyright (c) 2025 Espressif Systems (Shanghai) Co., Ltd.
+ * Copyright (c) 2025-2026 Espressif Systems (Shanghai) Co., Ltd.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -8,18 +8,32 @@
 #define DT_DRV_COMPAT espressif_esp32_ledc
 
 #include <hal/ledc_hal.h>
+#include <hal/ledc_ll.h>
 #include <hal/ledc_types.h>
 #include <esp_clk_tree.h>
+#include <esp_private/esp_clk_tree_common.h>
 #include <soc/rtc.h>
-#include <clk_ctrl_os.h>
 
 #include <soc.h>
 #include <errno.h>
 #include <string.h>
 #include <zephyr/drivers/pwm.h>
+#include <zephyr/pm/device.h>
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/drivers/clock_control.h>
+
+#if CONFIG_SOC_FAMILY_ESPRESSIF_PM_POWER_DOWN_PERIPHERAL_IN_LIGHT_SLEEP &&                         \
+	SOC_LEDC_SUPPORT_SLEEP_RETENTION
+#define LEDC_SLEEP_RETENTION_ENABLED 1
+#else
+#define LEDC_SLEEP_RETENTION_ENABLED 0
+#endif
+
+#if LEDC_SLEEP_RETENTION_ENABLED
+#include <hal/ledc_periph.h>
+#include <esp_private/sleep_retention.h>
+#endif
 
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(pwm_ledc_esp32, CONFIG_PWM_LOG_LEVEL);
@@ -75,24 +89,31 @@ static struct pwm_ledc_esp32_channel_config *get_channel_config(const struct dev
 static void pwm_led_esp32_start(struct pwm_ledc_esp32_data *data,
 				struct pwm_ledc_esp32_channel_config *channel)
 {
-	ledc_hal_set_sig_out_en(&data->hal, channel->channel_num, true);
-	ledc_hal_set_duty_start(&data->hal, channel->channel_num, true);
+	unsigned int key = irq_lock();
+
+	ledc_hal_set_sig_out_en(&data->hal, channel->speed_mode, channel->channel_num, true);
+	ledc_hal_set_duty_start(&data->hal, channel->speed_mode, channel->channel_num);
 
 	if (channel->speed_mode == LEDC_LOW_SPEED_MODE) {
-		ledc_hal_ls_channel_update(&data->hal, channel->channel_num);
+		ledc_hal_ls_channel_update(&data->hal, channel->speed_mode, channel->channel_num);
 	}
+
+	irq_unlock(key);
 }
 
 static void pwm_led_esp32_stop(struct pwm_ledc_esp32_data *data,
 			       struct pwm_ledc_esp32_channel_config *channel, bool idle_level)
 {
-	ledc_hal_set_idle_level(&data->hal, channel->channel_num, idle_level);
-	ledc_hal_set_sig_out_en(&data->hal, channel->channel_num, false);
-	ledc_hal_set_duty_start(&data->hal, channel->channel_num, false);
+	unsigned int key = irq_lock();
+
+	ledc_hal_set_idle_level(&data->hal, channel->speed_mode, channel->channel_num, idle_level);
+	ledc_hal_set_sig_out_en(&data->hal, channel->speed_mode, channel->channel_num, false);
 
 	if (channel->speed_mode == LEDC_LOW_SPEED_MODE) {
-		ledc_hal_ls_channel_update(&data->hal, channel->channel_num);
+		ledc_hal_ls_channel_update(&data->hal, channel->speed_mode, channel->channel_num);
 	}
+
+	irq_unlock(key);
 }
 
 static void pwm_led_esp32_duty_set(const struct device *dev,
@@ -100,34 +121,85 @@ static void pwm_led_esp32_duty_set(const struct device *dev,
 {
 	struct pwm_ledc_esp32_data *data = (struct pwm_ledc_esp32_data *const)(dev)->data;
 
-	ledc_hal_set_hpoint(&data->hal, channel->channel_num, 0);
-	ledc_hal_set_duty_int_part(&data->hal, channel->channel_num, channel->duty_val);
-	ledc_hal_set_duty_direction(&data->hal, channel->channel_num, 1);
-	ledc_hal_set_duty_num(&data->hal, channel->channel_num, 1);
-	ledc_hal_set_duty_cycle(&data->hal, channel->channel_num, 1);
-	ledc_hal_set_duty_scale(&data->hal, channel->channel_num, 0);
+	ledc_hal_set_hpoint(&data->hal, channel->speed_mode, channel->channel_num, 0);
+	ledc_hal_set_duty_int_part(&data->hal, channel->speed_mode, channel->channel_num,
+				   channel->duty_val);
+	/* Set fade parameters: range=0, dir=1, cycle=1, scale=0, step=1 (no fading) */
+	ledc_hal_set_fade_param(&data->hal, channel->speed_mode, channel->channel_num,
+				0, 1, 1, 0, 1);
+#if SOC_LEDC_GAMMA_CURVE_FADE_SUPPORTED
+	ledc_hal_set_range_number(&data->hal, channel->speed_mode, channel->channel_num, 1);
+	ledc_hal_clear_left_off_fade_param(&data->hal, channel->speed_mode,
+					   channel->channel_num, 1);
+#endif
 }
 
 static int pwm_led_esp32_calculate_max_resolution(struct pwm_ledc_esp32_channel_config *channel)
 {
 	/**
 	 * Max duty resolution can be obtained with
-	 * max_res = log2(CLK_FREQ/FREQ)
+	 * max_res = log2(CLK_FREQ/FREQ), up to the timer's width. The clock
+	 * divider makes up the rest, so a clock much faster than the frequency
+	 * still fits if the divider is in range.
 	 */
 	uint32_t max_precision_n = channel->clock_src_hz / channel->freq;
+	uint8_t resolution = 0;
+	uint64_t prescaler;
 
-	for (uint8_t i = 0; i <= SOC_LEDC_TIMER_BIT_WIDTH; i++) {
-		max_precision_n /= 2;
-		if (!max_precision_n) {
-			channel->resolution = i;
-			return 0;
-		}
+	while ((max_precision_n > 1U) && (resolution < SOC_LEDC_TIMER_BIT_WIDTH)) {
+		max_precision_n /= 2U;
+		resolution++;
 	}
-	return -EINVAL;
+
+	prescaler = ((uint64_t)channel->clock_src_hz << 8) / channel->freq / BIT(resolution);
+	if ((prescaler < 0x100U) || (prescaler > 0x3FFFFU)) {
+		return -EINVAL;
+	}
+
+	channel->resolution = resolution;
+	return 0;
 }
 
-static int pwm_led_esp32_timer_config(struct pwm_ledc_esp32_channel_config *channel)
+/* The global clock that a low-speed timer clocked from clock_src needs */
+static ledc_clk_src_t pwm_led_esp32_global_clk(ledc_clk_src_t clock_src)
 {
+#if SOC_LEDC_SUPPORT_REF_TICK
+	/* A timer clocked from REF_TICK needs the global clock set to APB_CLK */
+	return (clock_src == LEDC_REF_TICK) ? LEDC_SLOW_CLK_APB : clock_src;
+#else
+	return clock_src;
+#endif
+}
+
+/**
+ * Whether another running low-speed timer needs a different global clock
+ * than clock_src: the low-speed timers share it, so switching it would change
+ * that timer's frequency.
+ */
+static bool pwm_led_esp32_global_clk_conflict(const struct device *dev,
+					      const struct pwm_ledc_esp32_channel_config *channel,
+					      ledc_clk_src_t clock_src)
+{
+	const struct pwm_ledc_esp32_config *config = dev->config;
+
+	for (int i = 0; i < config->channel_len; ++i) {
+		const struct pwm_ledc_esp32_channel_config *ch = &config->channel_config[i];
+
+		if ((ch->freq != 0U) && (ch->speed_mode == LEDC_LOW_SPEED_MODE) &&
+		    (ch->timer_num != channel->timer_num) &&
+		    (pwm_led_esp32_global_clk(ch->clock_src) !=
+		     pwm_led_esp32_global_clk(clock_src))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static int pwm_led_esp32_timer_config(const struct device *dev,
+				      struct pwm_ledc_esp32_channel_config *channel)
+{
+	const ledc_clk_src_t prev_clock_src = channel->clock_src;
+	const uint32_t prev_clock_src_hz = channel->clock_src_hz;
 	const int *clock_src;
 	int clock_src_num;
 
@@ -152,17 +224,22 @@ static int pwm_led_esp32_timer_config(struct pwm_ledc_esp32_channel_config *chan
 	 * Try each clock source available depending on the device and channel type.
 	 */
 	for (int i = 0; i < clock_src_num; i++) {
-		if (clock_src[i] == LEDC_SLOW_CLK_RC_FAST) {
-			uint32_t rc_fast_freq = periph_rtc_dig_clk8m_get_freq();
+		if ((channel->speed_mode == LEDC_LOW_SPEED_MODE) &&
+		    pwm_led_esp32_global_clk_conflict(dev, channel, clock_src[i])) {
+			continue;
+		}
 
-			if (!rtc_dig_8m_enabled() || rc_fast_freq == 0) {
-				/* RC_FAST requires enabling and calibrating */
-				if (!periph_rtc_dig_clk8m_enable()) {
-					/* skip RC_FAST as clock source */
-					continue;
-				}
-				rc_fast_freq = periph_rtc_dig_clk8m_get_freq();
+		if (clock_src[i] == LEDC_SLOW_CLK_RC_FAST) {
+			uint32_t rc_fast_freq = 0;
+
+			/* RC_FAST requires enabling and calibrating */
+			if (esp_clk_tree_enable_src(SOC_MOD_CLK_RC_FAST, true) != ESP_OK) {
+				/* skip RC_FAST as clock source */
+				continue;
 			}
+			esp_clk_tree_src_get_freq_hz(SOC_MOD_CLK_RC_FAST,
+						     ESP_CLK_TREE_SRC_FREQ_PRECISION_APPROX,
+						     &rc_fast_freq);
 
 			channel->clock_src = clock_src[i];
 			channel->clock_src_hz = rc_fast_freq;
@@ -177,14 +254,11 @@ static int pwm_led_esp32_timer_config(struct pwm_ledc_esp32_channel_config *chan
 		}
 	}
 
-	/* Frequency is too low for this device, so even though best precision can't
-	 * be achieved we can set max resolution and consider that the previous
-	 * loop selects clock from fastest to slowest, so this is the best
-	 * configuration achievable.
-	 */
-	channel->resolution = SOC_LEDC_TIMER_BIT_WIDTH;
+	LOG_ERR("No clock source for %u Hz on timer %d", channel->freq, channel->timer_num);
+	channel->clock_src = prev_clock_src;
+	channel->clock_src_hz = prev_clock_src_hz;
 
-	return 0;
+	return -EINVAL;
 }
 
 static int pwm_led_esp32_timer_set(const struct device *dev,
@@ -204,30 +278,21 @@ static int pwm_led_esp32_timer_set(const struct device *dev,
 	}
 
 	if (channel->speed_mode == LEDC_LOW_SPEED_MODE) {
-#if SOC_LEDC_SUPPORT_REF_TICK
-		/* When the source clock of LOW_SPEED timer is timer-specific
-		 * (REF_TICK), global clock MUST be set to APB_CLK.
-		 */
-		ledc_clk_src_t global_clk = channel->clock_src == LEDC_REF_TICK
-						    ? LEDC_SLOW_CLK_APB
-						    : channel->clock_src;
-#else
-		ledc_clk_src_t global_clk = channel->clock_src;
-#endif
-		ledc_hal_set_slow_clk_sel(&data->hal, global_clk);
+		ledc_hal_set_slow_clk_sel(&data->hal, pwm_led_esp32_global_clk(channel->clock_src));
 	}
 
-	ledc_hal_set_clock_divider(&data->hal, channel->timer_num, prescaler);
-	ledc_hal_set_duty_resolution(&data->hal, channel->timer_num, channel->resolution);
+	ledc_hal_set_clock_divider(&data->hal, channel->speed_mode, channel->timer_num, prescaler);
+	ledc_hal_set_duty_resolution(&data->hal, channel->speed_mode, channel->timer_num,
+				     channel->resolution);
 
 #if SOC_LEDC_HAS_TIMER_SPECIFIC_MUX
 	ledc_clk_src_t timer_clk =
 		channel->clock_src == LEDC_REF_TICK ? channel->clock_src : LEDC_SCLK;
-	ledc_hal_set_clock_source(&data->hal, channel->timer_num, timer_clk);
+	ledc_hal_set_clock_source(&data->hal, channel->speed_mode, channel->timer_num, timer_clk);
 #endif
 
 	if (channel->speed_mode == LEDC_LOW_SPEED_MODE) {
-		ledc_hal_ls_timer_update(&data->hal, channel->timer_num);
+		ledc_hal_ls_timer_update(&data->hal, channel->speed_mode, channel->timer_num);
 	}
 
 	LOG_DBG("channel_num=%d, speed_mode=%d, timer_num=%d, clock_src=%d, prescaler=%d, "
@@ -288,16 +353,28 @@ static int pwm_led_esp32_channel_update_frequency(const struct device *dev,
 
 		if (ch->freq && (channel->channel_num != ch->channel_num) &&
 			(channel->timer_num == ch->timer_num) &&
-			(channel->speed_mode == ch->speed_mode) &&
-			(channel->freq != ch->freq)) {
-			LOG_ERR("Timer can't be shared and different frequency be "
-				"requested");
-			channel->freq = 0;
-			return -EINVAL;
+			(channel->speed_mode == ch->speed_mode)) {
+			if (channel->freq != ch->freq) {
+				LOG_ERR("Timer can't be shared and different frequency be "
+					"requested");
+				channel->freq = current_freq;
+				return -EINVAL;
+			}
+
+			/* The timer is running: take its clock rather than choosing again */
+			channel->clock_src = ch->clock_src;
+			channel->clock_src_hz = ch->clock_src_hz;
+			channel->resolution = ch->resolution;
+			return 0;
 		}
 	}
 
-	pwm_led_esp32_timer_config(channel);
+	ret = pwm_led_esp32_timer_config(dev, channel);
+	if (ret < 0) {
+		/* The channel still runs on its old timer configuration */
+		channel->freq = current_freq;
+		return ret;
+	}
 
 	ret = pwm_led_esp32_timer_set(dev, channel);
 
@@ -331,9 +408,10 @@ static int pwm_led_esp32_set_cycles(const struct device *dev, uint32_t channel_i
 		channel->inverted = false;
 	}
 
-	ledc_hal_init(&data->hal, channel->speed_mode);
-
 	if ((pulse_cycles == period_cycles) || (pulse_cycles == 0)) {
+		channel->freq = 0;
+		channel->duty_val = 0;
+
 		/* For duty 0% and 100% stop PWM, set output level and return */
 		pwm_led_esp32_stop(data, channel, (pulse_cycles == period_cycles));
 		goto sem_give;
@@ -362,6 +440,111 @@ sem_give:
 	return ret;
 }
 
+#if LEDC_SLEEP_RETENTION_ENABLED
+static esp_err_t pwm_led_esp32_create_sleep_retention_cb(void *arg)
+{
+	ARG_UNUSED(arg);
+
+	sleep_retention_module_t module = ledc_reg_retention_info[0].module_id;
+
+	esp_err_t err = sleep_retention_entries_create(
+		ledc_reg_retention_info[0].common.regdma_entry_array,
+		ledc_reg_retention_info[0].common.array_size, REGDMA_LINK_PRI_LEDC, module);
+
+	if (err != ESP_OK) {
+		return err;
+	}
+
+	for (int i = 0; i < SOC_LEDC_TIMER_NUM; i++) {
+		err = sleep_retention_entries_create(
+			ledc_reg_retention_info[0].timer[i].regdma_entry_array,
+			ledc_reg_retention_info[0].timer[i].array_size, REGDMA_LINK_PRI_LEDC,
+			module);
+		if (err != ESP_OK) {
+			return err;
+		}
+	}
+
+	for (int j = 0; j < SOC_LEDC_CHANNEL_NUM; j++) {
+		err = sleep_retention_entries_create(
+			ledc_reg_retention_info[0].channel[j].regdma_entry_array,
+			ledc_reg_retention_info[0].channel[j].array_size, REGDMA_LINK_PRI_LEDC,
+			module);
+		if (err != ESP_OK) {
+			return err;
+		}
+	}
+
+	return ESP_OK;
+}
+
+static void pwm_led_esp32_sleep_retention_init(void)
+{
+	sleep_retention_module_t module = ledc_reg_retention_info[0].module_id;
+	sleep_retention_module_init_param_t init_param = {
+		.cbs = {.create = {.handle = pwm_led_esp32_create_sleep_retention_cb, .arg = NULL}},
+		.attribute = SLEEP_RETENTION_MODULE_ATTR_ATTACH,
+		.depends = RETENTION_MODULE_BITMAP_INIT(CLOCK_SYSTEM)};
+
+	esp_err_t err = sleep_retention_module_init(module, &init_param);
+
+	if (err == ESP_OK) {
+		err = sleep_retention_module_allocate(module);
+	}
+	if (err == ESP_OK) {
+		err = sleep_retention_module_attach(module);
+	}
+	if (err != ESP_OK) {
+		LOG_WRN("LEDC sleep retention init failed (%d)", err);
+	}
+}
+#endif /* LEDC_SLEEP_RETENTION_ENABLED */
+
+static int pwm_led_esp32_pm_action(const struct device *dev, enum pm_device_action action)
+{
+	const struct pwm_ledc_esp32_config *config = dev->config;
+	struct pwm_ledc_esp32_data *data = dev->data;
+	struct pwm_ledc_esp32_channel_config *channel;
+
+	switch (action) {
+	case PM_DEVICE_ACTION_SUSPEND:
+	case PM_DEVICE_ACTION_RESUME:
+
+		for (int i = 0; i < config->channel_len; ++i) {
+			channel = &config->channel_config[i];
+
+			/* Stop or restart PWM only if channel is active
+			 * and duty is neither 0% nor 100%
+			 */
+			if (channel->freq > 0) {
+				if (action == PM_DEVICE_ACTION_SUSPEND) {
+					pwm_led_esp32_stop(data, channel, channel->inverted);
+					ledc_hal_timer_rst(&data->hal, channel->speed_mode,
+							   channel->timer_num);
+				} else {
+					pwm_led_esp32_start(data, channel);
+				}
+			}
+		}
+
+		break;
+
+	case PM_DEVICE_ACTION_TURN_ON:
+#if LEDC_SLEEP_RETENTION_ENABLED
+		pwm_led_esp32_sleep_retention_init();
+#endif
+		break;
+
+	case PM_DEVICE_ACTION_TURN_OFF:
+		break;
+
+	default:
+		return -ENOTSUP;
+	}
+
+	return 0;
+}
+
 int pwm_led_esp32_init(const struct device *dev)
 {
 	const struct pwm_ledc_esp32_config *config = dev->config;
@@ -376,18 +559,24 @@ int pwm_led_esp32_init(const struct device *dev)
 
 	/* Enable peripheral */
 	clock_control_on(config->clock_dev, config->clock_subsys);
+	ledc_ll_enable_clock(0, true);
+
+	ledc_hal_init(&data->hal, 0);
 
 #if SOC_LEDC_HAS_TIMER_SPECIFIC_MUX
-	/* Combine clock sources to include timer specific sources */
-	memcpy(lowspd_clks, global_clks, sizeof(global_clks));
-	memcpy(&lowspd_clks[ARRAY_SIZE(global_clks)], timer_specific_clks,
-	       sizeof(timer_specific_clks));
+	/*
+	 * Combine clock sources to include timer specific sources, tried after the
+	 * default global clock and before the others, so a low frequency takes a
+	 * timer specific clock rather than switching the shared global one.
+	 */
+	lowspd_clks[0] = global_clks[0];
+	memcpy(&lowspd_clks[1], timer_specific_clks, sizeof(timer_specific_clks));
+	memcpy(&lowspd_clks[1 + ARRAY_SIZE(timer_specific_clks)], &global_clks[1],
+	       sizeof(global_clks) - sizeof(global_clks[0]));
 #endif
 
 	for (int i = 0; i < config->channel_len; ++i) {
 		channel = &config->channel_config[i];
-
-		ledc_hal_init(&data->hal, channel->speed_mode);
 
 		if (channel->speed_mode == LEDC_LOW_SPEED_MODE) {
 			channel->clock_src = global_clks[0];
@@ -399,16 +588,22 @@ int pwm_led_esp32_init(const struct device *dev)
 		}
 #endif
 #if SOC_LEDC_HAS_TIMER_SPECIFIC_MUX
-		ledc_hal_set_clock_source(&data->hal, channel->timer_num, channel->clock_src);
+		ledc_hal_set_clock_source(&data->hal, channel->speed_mode, channel->timer_num,
+					  channel->clock_src);
 #endif
 
 		esp_clk_tree_src_get_freq_hz(channel->clock_src,
 					     ESP_CLK_TREE_SRC_FREQ_PRECISION_CACHED,
 					     &channel->clock_src_hz);
 
-		ledc_hal_bind_channel_timer(&data->hal, channel->channel_num, channel->timer_num);
+		ledc_ll_enable_timer_power(data->hal.dev, channel->speed_mode, channel->timer_num,
+					   true);
+		ledc_ll_enable_channel_power(data->hal.dev, channel->speed_mode,
+					     channel->channel_num, true);
+		ledc_hal_bind_channel_timer(&data->hal, channel->speed_mode, channel->channel_num,
+					    channel->timer_num);
 		pwm_led_esp32_stop(data, channel, channel->inverted);
-		ledc_hal_timer_rst(&data->hal, channel->timer_num);
+		ledc_hal_timer_rst(&data->hal, channel->speed_mode, channel->timer_num);
 	}
 
 	ret = pinctrl_apply_state(config->pincfg, PINCTRL_STATE_DEFAULT);
@@ -418,7 +613,7 @@ int pwm_led_esp32_init(const struct device *dev)
 		return ret;
 	}
 
-	return 0;
+	return pm_device_driver_init(dev, pwm_led_esp32_pm_action);
 }
 
 static DEVICE_API(pwm, pwm_led_esp32_api) = {
@@ -456,5 +651,8 @@ static struct pwm_ledc_esp32_data pwm_ledc_esp32_data = {
 	.cmd_sem = Z_SEM_INITIALIZER(pwm_ledc_esp32_data.cmd_sem, 1, 1),
 };
 
-DEVICE_DT_INST_DEFINE(0, &pwm_led_esp32_init, NULL, &pwm_ledc_esp32_data, &pwm_ledc_esp32_config,
-		      POST_KERNEL, CONFIG_PWM_INIT_PRIORITY, &pwm_led_esp32_api);
+PM_DEVICE_DT_INST_DEFINE(0, pwm_led_esp32_pm_action);
+
+DEVICE_DT_INST_DEFINE(0, &pwm_led_esp32_init, PM_DEVICE_DT_INST_GET(0), &pwm_ledc_esp32_data,
+		      &pwm_ledc_esp32_config, POST_KERNEL, CONFIG_PWM_INIT_PRIORITY,
+		      &pwm_led_esp32_api);

@@ -8,18 +8,11 @@
 		#address-cells = <1>;
 		#size-cells = <1>;
 
-		test_gpio: gpio@deadbeef {
-			compatible = "vnd,gpio";
-			gpio-controller;
-			reg = <0xdeadbeef 0x1000>;
-			#gpio-cells = <0x2>;
-		};
-
 		test_i2c: i2c@11112222 {
-			#address-cells = <1>;
-			#size-cells = <0>;
 			compatible = "vnd,i2c";
 			reg = <0x11112222 0x1000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
 			clock-frequency = <100000>;
 
 			test_am1805: am1805@0 {
@@ -48,6 +41,11 @@
 				backup-switch-mode = "disabled";
 				trickle-resistor-ohms = <3000>;
 				int-gpios = <&test_gpio 0 0>;
+
+				test_rv3028_rtc: rv3028_rtc {
+					compatible = "microcrystal,rv3028-rtc";
+					status = "okay";
+				};
 			};
 
 			test_rv8263: rv8263@4 {
@@ -111,16 +109,35 @@
 				int-gpios = <&test_gpio 0 0>;
 				evi-gpios = <&test_gpio 0 0>;
 				backup-switch-mode = "disabled";
+				trickle-resistor-ohms = <600>;
+				trickle-charger-mode = <1750>;
 				always-on;
 				status = "okay";
 
 				test_rv3032_rtc: rv3032_rtc {
 					compatible = "microcrystal,rv3032";
-					trickle-resistor-ohms = <600>;
-					trickle-charger-mode = <1750>;
 					status = "okay";
 				};
 			};
+
+			test_max31331: max31331@d {
+				compatible = "adi,max31331";
+				reg = <0xd>;
+				interrupt-gpios = <&test_gpio 0 0>;
+			};
+
+			test_mcp7940n: mcp7940n@6f {
+				compatible = "microchip,mcp7940n";
+				reg = <0x6f>;
+				int-gpios = <&test_gpio 0 0>;
+			};
+		};
+
+		test_gpio: gpio@deadbeef {
+			compatible = "vnd,gpio";
+			reg = <0xdeadbeef 0x1000>;
+			gpio-controller;
+			#gpio-cells = <0x2>;
 		};
 	};
 };

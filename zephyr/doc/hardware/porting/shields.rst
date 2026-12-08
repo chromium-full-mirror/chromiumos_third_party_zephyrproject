@@ -143,7 +143,21 @@ These describe connections to cameras and displays (strictly speaking not shield
 - :dtcompatible:`nxp,cam-44pins-connector`
 - :dtcompatible:`nxp,parallel-lcd-connector`
 - :dtcompatible:`raspberrypi,csi-connector`
+- :dtcompatible:`st,dsi-lcd-qsh-030-connector`
+- :dtcompatible:`st,dvp-cam-zif-30-connector`
 - :dtcompatible:`weact,dcmi-camera-connector`
+
+
+ESP-01
+------
+
+This is an 8-pin header for ESP-01 Wi-Fi modules.
+
+Relevant devicetree node labels:
+
+- ``esp_01_header`` See :dtcompatible:`esp-01-header` for details on GPIO pin
+  definitions and includes for use in devicetree files.
+- ``esp_01_serial``
 
 
 Feather
@@ -184,8 +198,8 @@ See :dtcompatible:`microbit,edge-connector` for GPIO pin definitions and
 links to technical requirements.
 
 
-mikroBUS |trade|
-----------------
+mikroBUS™
+---------
 
 This is an interface standard for add-on boards, developed by Mikroe.
 
@@ -194,7 +208,7 @@ This is an interface standard for add-on boards, developed by Mikroe.
    :alt: 3D Hall 3 Click
    :height: 300px
 
-   3D Hall 3 Click, an example of a mikroBUS |trade| shield
+   3D Hall 3 Click, an example of a mikroBUS™ shield
 
 Relevant devicetree node labels:
 
@@ -202,11 +216,33 @@ Relevant devicetree node labels:
   technical specifications.
 - ``mikrobus_adc``
 - ``mikrobus_i2c``
+- ``mikrobus_pwm``
 - ``mikrobus_spi``
 - ``mikrobus_serial``
 
-Note that boards with several mikroBUS |trade| connectors might define for
+Note that boards with several mikroBUS™ connectors might define for
 example ``mikrobus_2_spi``.
+
+
+MCHP SODIMM
+-----------
+
+Development boards from Microchip Microprocessors often use the MCHP SODIMM
+shield interface for expanding GMAC interfaces.
+
+.. figure:: ../../../boards/shields/mchp_lan8840_eds2_dc/doc/lan8840_eds2_dc.webp
+   :align: center
+   :width: 256px
+   :alt: LAN8840-EDS2-DC
+
+   LAN8840-EDS2-DC, an example of a Microchip SODIMM shield
+
+Relevant devicetree node labels:
+
+- ``mchp_sodimm_header``
+- ``mchp_sodimm_i2c``
+- ``mchp_sodimm_gmac``
+- ``mchp_sodimm_gmac_mdio``
 
 
 Pico
@@ -224,6 +260,9 @@ This is the form factor of the Raspberry Pi Pico boards.
 Relevant devicetree node labels:
 
 - ``pico_header`` See :dtcompatible:`raspberrypi,pico-header` for GPIO pin definitions.
+- ``pico_i2c`` A node label that refers to the same node as either the node label
+  ``pico_i2c0`` or ``pico_i2c1``. It references the node that should be used with
+  priority or as default.
 - ``pico_i2c0``
 - ``pico_i2c1``
 - ``pico_serial``
@@ -250,6 +289,71 @@ Relevant devicetree node labels:
 - ``st_morpho_flash_spi``
 
 
+ST Zio
+------
+
+STM32 Nucleo-144 development boards from ST Microelectronics expose the ST Zio
+connector, an extension of the Arduino Uno V3 connector that gives access to
+more of the STM32 I/Os through four headers (CN7, CN8, CN9 and CN10).
+
+Relevant devicetree node labels:
+
+- ``st_zio_header``  See :dtcompatible:`st-zio-header` for details on GPIO pin definitions
+  and includes for use in devicetree files.
+
+
+STMod+
+------
+
+This is a 20-pin expansion connector found on some STMicroelectronics Discovery
+and Evaluation boards.
+
+Relevant devicetree node labels:
+
+- ``stmod_plus_connector`` See :dtcompatible:`st,stmod-plus-connector` for
+  details on GPIO pin definitions and includes for use in devicetree files.
+- ``stmod_adc``
+- ``stmod_i2c``
+- ``stmod_pwm``
+- ``stmod_serial``
+- ``stmod_spi``
+
+Boards may expose additional interface labels when a peripheral is wired to the
+STMod+ connector and enabled in the board devicetree.
+
+
+WisBlock
+--------
+
+This is a modular interface standard for add-on boards, developed by RAKwireless.
+It defines Core, Sensor, I/O and Power Slots, each accepting a module of the
+matching class through a 24-pin or 40-pin WisConnector.
+
+.. figure:: ../../../boards/shields/rakwireless_rak19007/doc/img/rakwireless_rak19007.webp
+   :align: center
+   :alt: RAK19007 Base Board
+   :width: 300px
+
+   RAK19007, an example of a WisBlock Base Board (Credit: RAKwireless)
+
+Relevant devicetree node labels:
+
+- ``wisblock_io`` See :dtcompatible:`wisblock-io-slot` for GPIO pin definitions.
+- ``wisblock_sensor_a`` See :dtcompatible:`wisblock-sensor-slot` for GPIO pin definitions.
+- ``wisblock_adc``
+- ``wisblock_pwm``
+- ``wisblock_i2c1``
+- ``wisblock_i2c2``
+- ``wisblock_i2s``
+- ``wisblock_pdm``
+- ``wisblock_spi``
+- ``wisblock_uart0``
+- ``wisblock_uart1``
+
+Note that Sensor Slots are labeled ``wisblock_sensor_a`` through
+``wisblock_sensor_f`` after the Slot they implement.
+
+
 Xiao
 ----
 
@@ -270,6 +374,21 @@ Relevant devicetree node labels:
 - ``xiao_serial``
 - ``xiao_adc``
 - ``xiao_dac``
+
+
+Xiao Plus
+---------
+
+This is the form factor of the Seeed Studio XIAO Plus boards. It extends the Xiao form factor with
+nine pads on the bottom side of the board, placed between the castellated pins. Shields for this
+form factor, typically carrier boards on which the module is soldered, can use the Xiao node labels
+listed above as well as the following ones.
+
+Relevant devicetree node labels:
+
+- ``xiao_plus_d`` See :dtcompatible:`seeed,xiao-plus-gpio` for GPIO pin definitions.
+- ``xiao_plus_spi``
+- ``xiao_plus_serial``
 
 
 zephyr_i2c / Stemma QT / Quiic
@@ -295,6 +414,26 @@ Relevant devicetree node labels:
 
 - ``zephyr_i2c``
 
+ST M.2 serial memory connector
+------------------------------
+
+Some STMicroelectronics Nucleo-144 development boards expose an ST-specific
+M.2 serial memory connector used to interface with external serial memories
+through XSPI, together with auxiliary signals such as I2C and connector GPIOs.
+
+.. figure:: ../../../boards/shields/st_b_m2mem_pack1/doc/b_m2mem_pack1.webp
+   :align: center
+   :width: 300px
+   :alt: B-M2MEM-PACK1
+
+   B-M2MEM-PACK1, an example of an ST M.2 memory shield.
+
+Relevant devicetree node labels:
+
+- ``m2mem_connector``  See :dtcompatible:`st,m2-memory-connector` for details on GPIO pin definitions
+  and includes for use in devicetree files.
+- ``m2mem_i2c``
+- ``m2mem_xspi``
 
 .. _shield_porting_guide:
 

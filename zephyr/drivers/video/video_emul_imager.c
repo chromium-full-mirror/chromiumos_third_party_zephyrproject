@@ -8,17 +8,16 @@
 
 #include <string.h>
 
-#include <zephyr/kernel.h>
 #include <zephyr/device.h>
-#include <zephyr/sys/util.h>
-#include <zephyr/sys/byteorder.h>
-#include <zephyr/drivers/video.h>
-#include <zephyr/drivers/video-controls.h>
 #include <zephyr/drivers/i2c.h>
+#include <zephyr/drivers/video.h>
+#include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/byteorder.h>
+#include <zephyr/sys/util.h>
+#include <zephyr/video/video.h>
 
-#include "video_ctrls.h"
-#include "video_device.h"
+#include "video_common.h"
 
 LOG_MODULE_REGISTER(video_emul_imager, CONFIG_VIDEO_LOG_LEVEL);
 
@@ -40,7 +39,7 @@ LOG_MODULE_REGISTER(video_emul_imager, CONFIG_VIDEO_LOG_LEVEL);
 #define EMUL_IMAGER_CID_CUSTOM (VIDEO_CID_PRIVATE_BASE + 0x01)
 
 /* Emulated register bank */
-uint8_t emul_imager_fake_regs[10];
+uint8_t emul_imager_fake_regs[20];
 
 enum emul_imager_fmt_id {
 	RGB565_320x240,
@@ -231,8 +230,13 @@ static int emul_imager_set_frmival(const struct device *dev, struct video_frmiva
 {
 	struct emul_imager_data *data = dev->data;
 	struct video_frmival_enum fie = {.format = &data->fmt, .discrete = *frmival};
+	int ret;
 
-	video_closest_frmival(dev, &fie);
+	ret = video_closest_frmival(dev, &fie);
+	if (ret < 0) {
+		return ret;
+	}
+
 	LOG_DBG("Applying frame interval number %u", fie.index);
 	return emul_imager_set_mode(dev, &emul_imager_modes[data->fmt_id][fie.index]);
 }
@@ -337,9 +341,7 @@ static int emul_imager_init_controls(const struct device *dev)
 {
 	struct emul_imager_data *drv_data = dev->data;
 
-	return video_init_ctrl(
-		&drv_data->ctrls.custom, dev, EMUL_IMAGER_CID_CUSTOM,
-		(struct video_ctrl_range){.min = 0, .max = 255, .step = 1, .def = 128});
+	return video_register_ctrl(&drv_data->ctrls.custom, dev);
 }
 
 int emul_imager_init(const struct device *dev)
@@ -380,7 +382,10 @@ int emul_imager_init(const struct device *dev)
 }
 
 #define EMUL_IMAGER_DEFINE(inst)                                                                   \
-	static struct emul_imager_data emul_imager_data_##inst;                                    \
+	static struct emul_imager_data emul_imager_data_##inst = {                                 \
+		.ctrls.custom = {.id = EMUL_IMAGER_CID_CUSTOM,                                     \
+				 .range = {.max = 255, .def = 128}},                               \
+	};                                                                                         \
                                                                                                    \
 	static const struct emul_imager_config emul_imager_cfg_##inst = {                          \
 		.i2c = /* I2C_DT_SPEC_INST_GET(inst) */ {0},                                       \

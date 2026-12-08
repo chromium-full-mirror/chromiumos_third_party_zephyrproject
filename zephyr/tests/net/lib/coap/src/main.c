@@ -61,11 +61,22 @@ static struct coap_resource server_resources[] = {
 };
 
 #define MY_PORT 12345
+
+/* The peer address has to be one that struct net_sockaddr_storage can hold,
+ * as NET_SOCKADDR_MAX_SIZE only covers the enabled families.
+ */
+#if defined(CONFIG_NET_IPV6)
 #define peer_addr { { { 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, \
 			0, 0, 0, 0, 0, 0, 0, 0x2 } } }
 static struct net_sockaddr_in6 dummy_addr = {
 	.sin6_family = NET_AF_INET6,
 	.sin6_addr = peer_addr };
+#else
+#define peer_addr { { { 192, 0, 2, 2 } } }
+static struct net_sockaddr_in dummy_addr = {
+	.sin_family = NET_AF_INET,
+	.sin_addr = peer_addr };
+#endif
 
 static uint8_t data_buf[2][COAP_BUF_SIZE];
 
@@ -73,7 +84,6 @@ static uint8_t data_buf[2][COAP_BUF_SIZE];
 #define COAP_MAX_AGE      0xffffff
 #define COAP_FIRST_AGE    2
 
-extern bool coap_age_is_newer(int v1, int v2);
 
 ZTEST(coap, test_build_empty_pdu)
 {
@@ -141,6 +151,46 @@ ZTEST(coap, test_build_simple_pdu)
 			  "Invalid payload pointer");
 }
 
+ZTEST(coap, test_build_invalid_token)
+{
+	struct coap_packet cpkt;
+	uint8_t *data = data_buf[0];
+	uint8_t token[COAP_TOKEN_MAX_LEN + 1] = { 0 };
+	int r;
+
+	/* Token length exceeding COAP_TOKEN_MAX_LEN (RFC 7252 Section 3) */
+	r = coap_packet_init(&cpkt, data, COAP_BUF_SIZE,
+			     COAP_VERSION_1, COAP_TYPE_CON,
+			     sizeof(token), token,
+			     COAP_METHOD_GET, 0);
+	zassert_equal(r, -EINVAL,
+		      "Accepted token length exceeding COAP_TOKEN_MAX_LEN");
+
+	/* Non-zero token length with NULL token pointer */
+	r = coap_packet_init(&cpkt, data, COAP_BUF_SIZE,
+			     COAP_VERSION_1, COAP_TYPE_CON,
+			     4, NULL,
+			     COAP_METHOD_GET, 0);
+	zassert_equal(r, -EINVAL,
+		      "Accepted non-zero token length with NULL token pointer");
+
+#if defined(CONFIG_COAP_OVER_RELIABLE_TRANSPORT)
+	/* TCP CoAP: Token length exceeding COAP_TOKEN_MAX_LEN (RFC 8323) */
+	r = coap_tcp_packet_init(&cpkt, data, COAP_BUF_SIZE,
+				 sizeof(token), token,
+				 COAP_METHOD_GET);
+	zassert_equal(r, -EINVAL,
+		      "Accepted TCP token length exceeding COAP_TOKEN_MAX_LEN");
+
+	/* TCP CoAP: Non-zero token length with NULL token pointer */
+	r = coap_tcp_packet_init(&cpkt, data, COAP_BUF_SIZE,
+				 4, NULL,
+				 COAP_METHOD_GET);
+	zassert_equal(r, -EINVAL,
+		      "Accepted TCP non-zero token length with NULL token pointer");
+#endif
+}
+
 /* No options, No payload */
 ZTEST(coap, test_parse_empty_pdu)
 {
@@ -175,6 +225,31 @@ ZTEST(coap, test_parse_empty_pdu)
 	zassert_equal(code, COAP_METHOD_GET,
 		      "Packet code doesn't match reference");
 	zassert_equal(id, 0U, "Packet id doesn't match reference");
+}
+
+ZTEST(coap, test_parse_malformed_empty_message)
+{
+	/* RFC 7252, section 4.1: an Empty message has the token length set to
+	 * zero and no bytes after the message ID.
+	 */
+	uint8_t empty_with_token[] = { 0x62, 0x00, 0x12, 0x34, 0xde, 0xad };
+	uint8_t empty_with_extra[] = { 0x60, 0x00, 0x12, 0x34, 0xff, 0x42 };
+	uint8_t empty_ok[] = { 0x60, 0x00, 0x12, 0x34 };
+	struct coap_packet cpkt;
+	uint8_t *data = data_buf[0];
+	int r;
+
+	memcpy(data, empty_with_token, sizeof(empty_with_token));
+	r = coap_packet_parse(&cpkt, data, sizeof(empty_with_token), NULL, 0);
+	zassert_equal(r, -EBADMSG, "Empty message with a token not rejected");
+
+	memcpy(data, empty_with_extra, sizeof(empty_with_extra));
+	r = coap_packet_parse(&cpkt, data, sizeof(empty_with_extra), NULL, 0);
+	zassert_equal(r, -EBADMSG, "Empty message with a payload not rejected");
+
+	memcpy(data, empty_ok, sizeof(empty_ok));
+	r = coap_packet_parse(&cpkt, data, sizeof(empty_ok), NULL, 0);
+	zassert_equal(r, 0, "Well-formed Empty message rejected");
 }
 
 /* 1 option, No payload (No payload marker) */
@@ -372,6 +447,31 @@ ZTEST(coap, test_parse_malformed_opt_len_ext)
 	zassert_equal(r, -EILSEQ, "Should've failed to parse a packet");
 }
 
+ZTEST(coap, test_parse_option_ext_overflow)
+{
+	/* Extended delta 0xfefe + 269 = 65547, wraps to Uri-Path (11). */
+	uint8_t delta_pdu[] = {0x40U, 0x01U, 0U, 0x01U, 0xe1U, 0xfeU, 0xfeU, 'x'};
+	/* Extended length 0xfef4 + 269 = 65537, wraps to 1. */
+	uint8_t len_pdu[] = {0x40U, 0x01U, 0U, 0x01U, 0x3eU, 0xfeU, 0xf4U, 'x'};
+	/* Extended delta 0xfef2 + 269 = 65535, the largest valid delta. */
+	uint8_t max_pdu[] = {0x40U, 0x01U, 0U, 0x01U, 0xe1U, 0xfeU, 0xf2U, 'x'};
+	struct coap_packet cpkt;
+	struct coap_option option;
+	int r;
+
+	r = coap_packet_parse(&cpkt, delta_pdu, sizeof(delta_pdu), &option, 1U);
+	zexpect_equal(r, -EILSEQ, "Accepted an option delta above 65535");
+
+	r = coap_packet_parse(&cpkt, len_pdu, sizeof(len_pdu), &option, 1U);
+	zexpect_equal(r, -EILSEQ, "Accepted an option length above 65535");
+
+	r = coap_packet_parse(&cpkt, max_pdu, sizeof(max_pdu), &option, 1U);
+	zassert_ok(r, "Rejected option delta 65535");
+	zexpect_equal(option.delta, UINT16_MAX, "Wrong option delta");
+	zexpect_equal(option.len, 1U, "Wrong option length");
+	zexpect_equal(option.value[0], 'x', "Wrong option value");
+}
+
 /* 1 option, No payload (with payload marker) */
 ZTEST(coap, test_parse_malformed_marker)
 {
@@ -451,6 +551,8 @@ ZTEST(coap, test_match_path_uri)
 		"devnull",
 		NULL
 	};
+	/* Deliberately not NUL terminated, see below. */
+	const char unterminated[] = { '/', 'f', 'o', 'o', 'b' };
 	const char *uri;
 	int r;
 
@@ -481,6 +583,17 @@ ZTEST(coap, test_match_path_uri)
 	uri = "/devnull*";
 	r = _coap_match_path_uri(resource_path, uri, strlen(uri));
 	zassert_false(r, "Matching %s failed", uri);
+
+	r = _coap_match_path_uri(resource_path, unterminated,
+				 sizeof(unterminated));
+	zassert_false(r, "Matching a non-terminated URI failed");
+
+	/* The same length guard is crossed by a URI that does match: with
+	 * len 8, "foobar3a" runs past the end while "foobar3" still matches.
+	 */
+	uri = "/foobar3a";
+	r = _coap_match_path_uri(resource_path, uri, strlen(uri) - 1);
+	zassert_true(r, "Matching %s truncated to 8 bytes failed", uri);
 }
 
 #define BLOCK_WISE_TRANSFER_SIZE_GET 150
@@ -769,6 +882,384 @@ ZTEST(coap, test_block2_size)
 	}
 }
 
+static const uint8_t block2_number_out_of_range_pdu[] = {
+	0x60, 0x45, 0x12, 0x34,
+	0xD4, 0x0A, 0x7F, 0xFF, 0xFF, 0x06,
+};
+
+static const uint8_t size2_at_uint32_max_pdu[] = {
+	0x60, 0x45, 0x12, 0x34,
+	0xD1, 0x0A, 0x06,
+	0x54, 0xFF, 0xFF, 0xFF, 0xFF,
+};
+
+static const uint8_t block2_at_enoent_pattern_pdu[] = {
+	0x60, 0x45, 0x12, 0x34,
+	0xD4, 0x0A, 0xFF, 0xFF, 0xFF, 0xFE,
+};
+
+static const uint8_t block1_at_enoent_pattern_pdu[] = {
+	0x40, 0x02, 0x12, 0x34,
+	0xD4, 0x0E, 0xFF, 0xFF, 0xFF, 0xFE,
+};
+
+static const uint8_t size2_at_enoent_pattern_pdu[] = {
+	0x60, 0x45, 0x12, 0x34,
+	0xD1, 0x0A, 0x06,
+	0x54, 0xFF, 0xFF, 0xFF, 0xFE,
+};
+
+ZTEST(coap, test_block2_number_out_of_range)
+{
+	struct coap_block_context ctx;
+	struct coap_packet cpkt;
+	uint8_t *data = data_buf[0];
+	int r;
+
+	memcpy(data, block2_number_out_of_range_pdu,
+	       sizeof(block2_number_out_of_range_pdu));
+
+	r = coap_packet_parse(&cpkt, data,
+			      sizeof(block2_number_out_of_range_pdu), NULL, 0);
+	zassert_equal(r, 0, "Could not parse packet");
+
+	r = coap_block_transfer_init(&ctx, COAP_BLOCK_1024, 0);
+	zassert_equal(r, 0, "Could not initialize block context");
+
+	r = coap_update_from_block(&cpkt, &ctx);
+	zassert_equal(r, -EINVAL, "Block number out of range was accepted");
+	zassert_equal(ctx.current, 0U,
+		      "Block context was updated from a refused option");
+}
+
+ZTEST(coap, test_size2_at_uint32_max)
+{
+	struct coap_block_context ctx;
+	struct coap_packet cpkt;
+	uint8_t *data = data_buf[0];
+	int r;
+
+	memcpy(data, size2_at_uint32_max_pdu, sizeof(size2_at_uint32_max_pdu));
+
+	r = coap_packet_parse(&cpkt, data, sizeof(size2_at_uint32_max_pdu), NULL, 0);
+	zassert_equal(r, 0, "Could not parse packet");
+
+	r = coap_block_transfer_init(&ctx, COAP_BLOCK_1024, 0);
+	zassert_equal(r, 0, "Could not initialize block context");
+
+	r = coap_update_from_block(&cpkt, &ctx);
+	zassert_equal(r, 0, "Size2 of 0xFFFFFFFF was rejected");
+	zassert_equal(ctx.total_size, (size_t)UINT32_MAX,
+		      "Size2 did not survive as the value the peer sent");
+}
+
+ZTEST(coap, test_block2_at_enoent_pattern)
+{
+	struct coap_block_context ctx;
+	struct coap_packet cpkt;
+	uint8_t *data = data_buf[0];
+	int r;
+
+	memcpy(data, block2_at_enoent_pattern_pdu, sizeof(block2_at_enoent_pattern_pdu));
+
+	r = coap_packet_parse(&cpkt, data, sizeof(block2_at_enoent_pattern_pdu), NULL, 0);
+	zassert_equal(r, 0, "Could not parse packet");
+
+	r = coap_block_transfer_init(&ctx, COAP_BLOCK_1024, 0);
+	zassert_equal(r, 0, "Could not initialize block context");
+
+	r = coap_update_from_block(&cpkt, &ctx);
+	zassert_equal(r, -EINVAL, "Block2 was mistaken for an absent option");
+	zassert_equal(ctx.current, 0U, "Block context was updated from a refused option");
+}
+
+ZTEST(coap, test_get_block1_option_at_enoent_pattern)
+{
+	struct coap_packet cpkt;
+	uint8_t *data = data_buf[0];
+	uint32_t block_number = 0U;
+	bool has_more = false;
+	int r;
+
+	memcpy(data, block1_at_enoent_pattern_pdu, sizeof(block1_at_enoent_pattern_pdu));
+
+	r = coap_packet_parse(&cpkt, data, sizeof(block1_at_enoent_pattern_pdu), NULL, 0);
+	zassert_equal(r, 0, "Could not parse packet");
+
+	r = coap_get_block1_option(&cpkt, &has_more, &block_number);
+	zassert_equal(r, -EINVAL, "Block1 was mistaken for an absent option");
+	zassert_equal(block_number, 0U, "Block number was taken from a refused option");
+}
+
+ZTEST(coap, test_get_block2_option_at_enoent_pattern)
+{
+	struct coap_packet cpkt;
+	uint8_t *data = data_buf[0];
+	uint32_t block_number = 0U;
+	bool has_more = false;
+	int r;
+
+	memcpy(data, block2_at_enoent_pattern_pdu, sizeof(block2_at_enoent_pattern_pdu));
+
+	r = coap_packet_parse(&cpkt, data, sizeof(block2_at_enoent_pattern_pdu), NULL, 0);
+	zassert_equal(r, 0, "Could not parse packet");
+
+	r = coap_get_block2_option(&cpkt, &has_more, &block_number);
+	zassert_equal(r, -EINVAL, "Block2 was mistaken for an absent option");
+	zassert_equal(block_number, 0U, "Block number was taken from a refused option");
+}
+
+ZTEST(coap, test_size2_at_enoent_pattern)
+{
+	struct coap_block_context ctx;
+	struct coap_packet cpkt;
+	uint8_t *data = data_buf[0];
+	int r;
+
+	memcpy(data, size2_at_enoent_pattern_pdu, sizeof(size2_at_enoent_pattern_pdu));
+
+	r = coap_packet_parse(&cpkt, data, sizeof(size2_at_enoent_pattern_pdu), NULL, 0);
+	zassert_equal(r, 0, "Could not parse packet");
+
+	r = coap_block_transfer_init(&ctx, COAP_BLOCK_1024, 0);
+	zassert_equal(r, 0, "Could not initialize block context");
+
+	r = coap_update_from_block(&cpkt, &ctx);
+	zassert_equal(r, 0, "Size2 was rejected");
+	zassert_equal(ctx.total_size, (size_t)0xFFFFFFFEU,
+		      "Size2 was mistaken for an absent option");
+}
+
+static const uint8_t control_block2_at_enoent_pattern_pdu[] = {
+	0x40, 0x01, 0x12, 0x34,
+	0xD4, 0x0A, 0xFF, 0xFF, 0xFF, 0xFE,
+};
+
+static const uint8_t control_size1_at_enoent_pattern_pdu[] = {
+	0x60, 0x45, 0x12, 0x34,
+	0xD1, 0x0E, 0x06,
+	0xD4, 0x14, 0xFF, 0xFF, 0xFF, 0xFE,
+};
+
+static const uint8_t tcp_control_block2_at_enoent_pattern_pdu[] = {
+	0x60, 0x01,
+	0xD4, 0x0A, 0xFF, 0xFF, 0xFF, 0xFE,
+};
+
+static const uint8_t tcp_control_size1_at_enoent_pattern_pdu[] = {
+	0x90, 0x45,
+	0xD1, 0x0E, 0x06,
+	0xD4, 0x14, 0xFF, 0xFF, 0xFF, 0xFE,
+};
+
+ZTEST(coap, test_control_block2_at_enoent_pattern)
+{
+	struct coap_block_context ctx;
+	struct coap_packet cpkt;
+	uint8_t *data = data_buf[0];
+	int r;
+
+	memcpy(data, control_block2_at_enoent_pattern_pdu,
+	       sizeof(control_block2_at_enoent_pattern_pdu));
+
+	r = coap_packet_parse(&cpkt, data,
+			      sizeof(control_block2_at_enoent_pattern_pdu), NULL, 0);
+	zassert_equal(r, 0, "Could not parse packet");
+
+	r = coap_block_transfer_init(&ctx, COAP_BLOCK_1024, 0);
+	zassert_equal(r, 0, "Could not initialize block context");
+
+	r = coap_update_from_block(&cpkt, &ctx);
+	zassert_equal(r, -EINVAL, "Block2 was mistaken for an absent option");
+	zassert_equal(ctx.current, 0U, "Block context was updated from a refused option");
+}
+
+ZTEST(coap, test_control_size1_at_enoent_pattern)
+{
+	struct coap_block_context ctx;
+	struct coap_packet cpkt;
+	uint8_t *data = data_buf[0];
+	int r;
+
+	memcpy(data, control_size1_at_enoent_pattern_pdu,
+	       sizeof(control_size1_at_enoent_pattern_pdu));
+
+	r = coap_packet_parse(&cpkt, data,
+			      sizeof(control_size1_at_enoent_pattern_pdu), NULL, 0);
+	zassert_equal(r, 0, "Could not parse packet");
+
+	r = coap_block_transfer_init(&ctx, COAP_BLOCK_1024, 0);
+	zassert_equal(r, 0, "Could not initialize block context");
+
+	r = coap_update_from_block(&cpkt, &ctx);
+	zassert_equal(r, 0, "Block1 was rejected");
+	zassert_equal(ctx.total_size, (size_t)0xFFFFFFFEU,
+		      "Size1 was mistaken for an absent option");
+}
+
+ZTEST(coap, test_tcp_control_block2_at_enoent_pattern)
+{
+	struct coap_block_context ctx;
+	struct coap_packet cpkt;
+	uint8_t *data = data_buf[0];
+	int r;
+
+	memcpy(data, tcp_control_block2_at_enoent_pattern_pdu,
+	       sizeof(tcp_control_block2_at_enoent_pattern_pdu));
+
+	r = coap_tcp_packet_parse(&cpkt, data,
+				  sizeof(tcp_control_block2_at_enoent_pattern_pdu), NULL, 0);
+	zassert_equal(r, 0, "Could not parse packet");
+
+	r = coap_block_transfer_init(&ctx, COAP_BLOCK_1024, 0);
+	zassert_equal(r, 0, "Could not initialize block context");
+
+	r = coap_tcp_update_from_block(&cpkt, &ctx);
+	zassert_equal(r, -EINVAL, "Block2 was mistaken for an absent option");
+	zassert_equal(ctx.current, 0U, "Block context was updated from a refused option");
+}
+
+ZTEST(coap, test_tcp_control_size1_at_enoent_pattern)
+{
+	struct coap_block_context ctx;
+	struct coap_packet cpkt;
+	uint8_t *data = data_buf[0];
+	int r;
+
+	memcpy(data, tcp_control_size1_at_enoent_pattern_pdu,
+	       sizeof(tcp_control_size1_at_enoent_pattern_pdu));
+
+	r = coap_tcp_packet_parse(&cpkt, data,
+				  sizeof(tcp_control_size1_at_enoent_pattern_pdu), NULL, 0);
+	zassert_equal(r, 0, "Could not parse packet");
+
+	r = coap_block_transfer_init(&ctx, COAP_BLOCK_1024, 0);
+	zassert_equal(r, 0, "Could not initialize block context");
+
+	r = coap_tcp_update_from_block(&cpkt, &ctx);
+	zassert_equal(r, 0, "Block1 was rejected");
+	zassert_equal(ctx.total_size, (size_t)0xFFFFFFFEU,
+		      "Size1 was mistaken for an absent option");
+}
+
+static const uint8_t control_block2_number_out_of_range_pdu[] = {
+	0x40, 0x01, 0x12, 0x34,
+	0xD4, 0x0A, 0x7F, 0xFF, 0xFF, 0x06,
+};
+
+static const uint8_t tcp_control_block2_number_out_of_range_pdu[] = {
+	0x60, 0x01,
+	0xD4, 0x0A, 0x7F, 0xFF, 0xFF, 0x06,
+};
+
+ZTEST(coap, test_control_block2_number_out_of_range)
+{
+	struct coap_block_context ctx;
+	struct coap_packet cpkt;
+	uint8_t *data = data_buf[0];
+	int r;
+
+	memcpy(data, control_block2_number_out_of_range_pdu,
+	       sizeof(control_block2_number_out_of_range_pdu));
+
+	r = coap_packet_parse(&cpkt, data,
+			      sizeof(control_block2_number_out_of_range_pdu), NULL, 0);
+	zassert_equal(r, 0, "Could not parse packet");
+
+	r = coap_block_transfer_init(&ctx, COAP_BLOCK_1024, 0);
+	zassert_equal(r, 0, "Could not initialize block context");
+
+	r = coap_update_from_block(&cpkt, &ctx);
+	zassert_equal(r, -EINVAL, "Block number out of range was accepted");
+	zassert_equal(ctx.current, 0U,
+		      "Block context was updated from a refused option");
+}
+
+ZTEST(coap, test_tcp_control_block2_number_out_of_range)
+{
+	struct coap_block_context ctx;
+	struct coap_packet cpkt;
+	uint8_t *data = data_buf[0];
+	int r;
+
+	memcpy(data, tcp_control_block2_number_out_of_range_pdu,
+	       sizeof(tcp_control_block2_number_out_of_range_pdu));
+
+	r = coap_tcp_packet_parse(&cpkt, data,
+				  sizeof(tcp_control_block2_number_out_of_range_pdu), NULL, 0);
+	zassert_equal(r, 0, "Could not parse packet");
+
+	r = coap_block_transfer_init(&ctx, COAP_BLOCK_1024, 0);
+	zassert_equal(r, 0, "Could not initialize block context");
+
+	r = coap_tcp_update_from_block(&cpkt, &ctx);
+	zassert_equal(r, -EINVAL, "Block number out of range was accepted");
+	zassert_equal(ctx.current, 0U,
+		      "Block context was updated from a refused option");
+}
+
+ZTEST(coap, test_block2_request_more_bit_ignored)
+{
+	struct coap_block_context ctx;
+	struct coap_packet req;
+	uint8_t data[128];
+	int r;
+
+	/* RFC 7959, section 2.4: the M bit of a Block2 option in a request
+	 * has no function and is ignored by the server.
+	 */
+	r = coap_packet_init(&req, data, sizeof(data), COAP_VERSION_1, COAP_TYPE_CON,
+			     COAP_TOKEN_MAX_LEN, coap_next_token(), COAP_METHOD_GET,
+			     coap_next_id());
+	zassert_equal(r, 0, "Failed to init request");
+
+	r = coap_append_option_int(&req, COAP_OPTION_BLOCK2, (2 << 4) | BIT(3) | COAP_BLOCK_64);
+	zassert_equal(r, 0, "Failed to append block2 option");
+
+	coap_block_transfer_init(&ctx, COAP_BLOCK_64, 256);
+
+	r = coap_update_from_block(&req, &ctx);
+	zassert_equal(r, 0, "M bit in a block2 request must be ignored (%d)", r);
+	zassert_equal(ctx.current, 128, "Unexpected block position");
+}
+
+ZTEST(coap, test_block_bert_rejected_over_udp)
+{
+	struct coap_block_context ctx;
+	struct coap_packet pkt;
+	uint8_t data[128];
+	int r;
+
+	/* RFC 7959, section 2.2: SZX value 7 is reserved outside reliable
+	 * transports and leads to a 4.00 Bad Request response. A request with
+	 * a BERT block2 option is rejected by the server-side update.
+	 */
+	r = coap_packet_init(&pkt, data, sizeof(data), COAP_VERSION_1, COAP_TYPE_CON,
+			     COAP_TOKEN_MAX_LEN, coap_next_token(), COAP_METHOD_GET,
+			     coap_next_id());
+	zassert_equal(r, 0, "Failed to init request");
+
+	r = coap_append_option_int(&pkt, COAP_OPTION_BLOCK2, (1 << 4) | COAP_BLOCK_BERT);
+	zassert_equal(r, 0, "Failed to append block2 option");
+
+	coap_block_transfer_init(&ctx, COAP_BLOCK_1024, 4096);
+	zassert_equal(coap_update_from_block(&pkt, &ctx), -EINVAL,
+		      "BERT block size in a request must be rejected over UDP");
+
+	/* The same applies to the client side receiving a BERT response */
+	r = coap_packet_init(&pkt, data, sizeof(data), COAP_VERSION_1, COAP_TYPE_ACK,
+			     COAP_TOKEN_MAX_LEN, coap_next_token(),
+			     COAP_RESPONSE_CODE_CONTENT, coap_next_id());
+	zassert_equal(r, 0, "Failed to init response");
+
+	r = coap_append_option_int(&pkt, COAP_OPTION_BLOCK2, BIT(3) | COAP_BLOCK_BERT);
+	zassert_equal(r, 0, "Failed to append block2 option");
+
+	coap_block_transfer_init(&ctx, COAP_BLOCK_1024, 4096);
+	zassert_equal(coap_update_from_block(&pkt, &ctx), -EINVAL,
+		      "BERT block size in a response must be rejected over UDP");
+}
+
 ZTEST(coap, test_retransmit_second_round)
 {
 	struct coap_packet cpkt;
@@ -817,19 +1308,69 @@ ZTEST(coap, test_retransmit_second_round)
 	zassert_is_null(rsp_pending, "There should be no active pendings");
 }
 
+/* RFC 7252, section 4.4: an Acknowledgment matches a Confirmable message by
+ * the message ID and by the endpoint the message was sent to.
+ */
+ZTEST(coap, test_pending_received_from)
+{
+	struct net_sockaddr_storage other_addr = { 0 };
+	struct coap_packet cpkt;
+	struct coap_packet rsp;
+	struct coap_pending *pending;
+	uint8_t *data = data_buf[0];
+	uint8_t *rsp_data = data_buf[1];
+	uint16_t id = coap_next_id();
+
+	memcpy(&other_addr, &dummy_addr, sizeof(dummy_addr));
+	net_sin(net_sad(&other_addr))->sin_port = net_htons(MY_PORT);
+
+	zassert_ok(coap_packet_init(&cpkt, data, COAP_BUF_SIZE, COAP_VERSION_1, COAP_TYPE_CON, 0,
+				    NULL, COAP_METHOD_GET, id));
+
+	pending = coap_pending_next_unused(pendings, NUM_PENDINGS);
+	zassert_not_null(pending, "No free pending");
+	zassert_ok(coap_pending_init(pending, &cpkt, (struct net_sockaddr *)&dummy_addr, NULL));
+	zassert_true(coap_pending_cycle(pending), "Pending expired too early");
+
+	zassert_ok(coap_packet_init(&rsp, rsp_data, COAP_BUF_SIZE, COAP_VERSION_1, COAP_TYPE_ACK,
+				    0, NULL, COAP_CODE_EMPTY, id));
+
+	zassert_is_null(coap_pending_received_from(&rsp, net_sad(&other_addr), pendings,
+						   NUM_PENDINGS),
+			"Matched an ACK from another endpoint");
+	zassert_is_null(coap_pending_received_from(&rsp, NULL, pendings, NUM_PENDINGS),
+			"Matched an ACK from an unknown endpoint");
+	zassert_equal_ptr(coap_pending_received_from(&rsp, (struct net_sockaddr *)&dummy_addr,
+						     pendings, NUM_PENDINGS),
+			  pending, "Did not match the ACK of the recipient");
+
+	zassert_ok(coap_packet_init(&rsp, rsp_data, COAP_BUF_SIZE, COAP_VERSION_1, COAP_TYPE_ACK,
+				    0, NULL, COAP_CODE_EMPTY, id + 1U));
+	zassert_is_null(coap_pending_received_from(&rsp, (struct net_sockaddr *)&dummy_addr,
+						   pendings, NUM_PENDINGS),
+			"Matched an ACK with another message ID");
+
+	coap_pending_clear(pending);
+}
+
 static bool ipaddr_cmp(const struct net_sockaddr *a, const struct net_sockaddr *b)
 {
 	if (a->sa_family != b->sa_family) {
 		return false;
 	}
 
+#if defined(CONFIG_NET_IPV6)
 	if (a->sa_family == NET_AF_INET6) {
 		return net_ipv6_addr_cmp(&net_sin6(a)->sin6_addr,
 					 &net_sin6(b)->sin6_addr);
-	} else if (a->sa_family == NET_AF_INET) {
+	}
+#endif
+#if defined(CONFIG_NET_IPV4)
+	if (a->sa_family == NET_AF_INET) {
 		return net_ipv4_addr_cmp(&net_sin(a)->sin_addr,
 					 &net_sin(b)->sin_addr);
 	}
+#endif
 
 	return false;
 }
@@ -839,7 +1380,7 @@ static void server_resource_1_callback(struct coap_resource *resource,
 {
 	bool r;
 
-	r = ipaddr_cmp(&observer->addr, (const struct net_sockaddr *)&dummy_addr);
+	r = ipaddr_cmp(net_sad(&observer->addr), (struct net_sockaddr *)&dummy_addr);
 	zassert_true(r, "The address of the observer doesn't match");
 
 	coap_remove_observer(resource, observer);
@@ -849,7 +1390,7 @@ static void server_resource_2_callback(struct coap_resource *resource,
 {
 	bool r;
 
-	r = ipaddr_cmp(&observer->addr, (const struct net_sockaddr *)&dummy_addr);
+	r = ipaddr_cmp(net_sad(&observer->addr), (const struct net_sockaddr *)&dummy_addr);
 	zassert_true(r, "The address of the observer doesn't match");
 }
 
@@ -880,7 +1421,7 @@ static int server_resource_1_get(struct coap_resource *resource,
 
 	r = coap_packet_init(&response, data, COAP_BUF_SIZE,
 			     COAP_VERSION_1, COAP_TYPE_ACK, tkl, token,
-			     COAP_RESPONSE_CODE_OK, id);
+			     COAP_RESPONSE_CODE_CONTENT, id);
 	zassert_equal(r, 0, "Unable to initialize packet");
 
 	r = coap_append_option_int(&response, COAP_OPTION_OBSERVE,
@@ -945,6 +1486,46 @@ ZTEST(coap, test_observer_server)
 				sizeof(dummy_addr));
 	zassert_equal(r, -ENOENT,
 		      "There should be no handler for this resource");
+}
+
+/* An observer registered with an empty token is found by its endpoint and
+ * that empty token, but not by the token alone, which would say nothing.
+ */
+ZTEST(coap, test_observer_empty_token)
+{
+	uint8_t request_pdu[] = {
+		0x40, 0x01, 0x12, 0x35, /* no token */
+		0x60, /* enable observe option */
+		0x51, 's', 0x01, '1', /* path */
+	};
+	struct coap_packet req;
+	struct coap_option options[4] = {};
+	struct coap_observer *observer;
+	uint8_t *data = data_buf[0];
+	uint8_t opt_num = ARRAY_SIZE(options) - 1;
+	uint8_t token[COAP_TOKEN_MAX_LEN];
+	int r;
+
+	memcpy(data, request_pdu, sizeof(request_pdu));
+
+	r = coap_packet_parse(&req, data, sizeof(request_pdu), options, opt_num);
+	zassert_equal(r, 0, "Could not initialize packet");
+
+	r = coap_handle_request(&req, server_resources, options, opt_num,
+				(struct net_sockaddr *)&dummy_addr, sizeof(dummy_addr));
+	zassert_equal(r, 0, "Could not handle packet");
+
+	observer = coap_find_observer(observers, NUM_OBSERVERS,
+				      (struct net_sockaddr *)&dummy_addr, token, 0);
+	zassert_not_null(observer, "The observer with an empty token was not found");
+	zassert_equal(observer->tkl, 0, "The observer found has a token");
+
+	zassert_is_null(coap_find_observer_by_token(observers, NUM_OBSERVERS, token, 0),
+			"An empty token alone identifies no observer");
+
+	zassert_true(coap_remove_observer(&server_resources[0], observer),
+		     "The observer could not be removed");
+	memset(observer, 0, sizeof(*observer));
 }
 
 static int resource_reply_cb(const struct coap_packet *response,
@@ -2008,7 +2589,7 @@ ZTEST(coap, test_response_matching)
 		struct coap_packet response_pkt = { 0 };
 		struct net_sockaddr from = { 0 };
 		struct coap_reply *match;
-		uint8_t data[64];
+		uint8_t data[64] = { 0 };
 		int ret;
 
 		ret = coap_packet_init(&response_pkt, data, sizeof(data), COAP_VERSION_1,
@@ -2021,12 +2602,197 @@ ZTEST(coap, test_response_matching)
 		if (response->match != NULL) {
 			zassert_not_null(match, "Did not found a response match when expected");
 			zassert_equal_ptr(response->match, match,
-					  "Wrong response match, test %d match %d",
+					  "Wrong response match, test %td match %td",
 					  response - test_responses, match - matches);
 		} else {
 			zassert_is_null(match,
-					"Found unexpected response match, test %d match %d",
+					"Found unexpected response match, test %td match %td",
 					response - test_responses, match - matches);
+		}
+	}
+}
+
+static int observe_reply_cnt;
+
+static int count_observe_reply(const struct coap_packet *response, struct coap_reply *reply,
+			       const struct net_sockaddr *from)
+{
+	observe_reply_cnt++;
+
+	return 0;
+}
+
+/* Any first Observe value is accepted, also one at or above 2^23 */
+ZTEST(coap, test_response_first_observe_value)
+{
+	static const uint8_t token[] = {1, 2, 3, 4};
+	struct net_sockaddr from = {0};
+	struct coap_packet req, rsp;
+	struct coap_reply reply = {0};
+	uint8_t req_buf[32], rsp_buf[32];
+
+	zassert_ok(coap_packet_init(&req, req_buf, sizeof(req_buf), COAP_VERSION_1,
+				    COAP_TYPE_CON, sizeof(token), token, COAP_METHOD_GET, 0x1234));
+	coap_reply_init(&reply, &req);
+	reply.reply = count_observe_reply;
+
+	zassert_ok(coap_packet_init(&rsp, rsp_buf, sizeof(rsp_buf), COAP_VERSION_1,
+				    COAP_TYPE_NON_CON, sizeof(token), token,
+				    COAP_RESPONSE_CODE_CONTENT, 0x5678));
+	zassert_ok(coap_append_option_int(&rsp, COAP_OPTION_OBSERVE, 0x800000));
+
+	observe_reply_cnt = 0;
+	zassert_not_null(coap_response_received(&rsp, &from, &reply, 1));
+	zassert_equal(observe_reply_cnt, 1, "First notification dropped");
+}
+
+static int check_critical_option(uint8_t code, uint16_t option, uint16_t len, uint16_t *bad)
+{
+	static uint8_t value[1035];
+	static uint8_t buf[1100];
+	static const uint8_t payload[] = "payload";
+	struct coap_packet cpkt;
+
+	zassert_ok(coap_packet_init(&cpkt, buf, sizeof(buf), COAP_VERSION_1, COAP_TYPE_CON, 0,
+				    NULL, code, 0x1234));
+	zassert_ok(coap_packet_append_option(&cpkt, option, value, len));
+	zassert_ok(coap_packet_append_payload_marker(&cpkt));
+	zassert_ok(coap_packet_append_payload(&cpkt, payload, sizeof(payload)));
+
+	return coap_check_unsupported_critical_options(&cpkt, bad);
+}
+
+/* RFC 7252, section 5.4.3: an option of a request with a length outside the
+ * defined range is treated like an unrecognized option.
+ */
+ZTEST(coap, test_critical_option_length)
+{
+	static const struct {
+		uint16_t option;
+		uint16_t min_len;
+		uint16_t max_len;
+	} options[] = {
+		{ COAP_OPTION_IF_MATCH, 0U, 8U },
+		{ COAP_OPTION_URI_HOST, 1U, 255U },
+		{ COAP_OPTION_IF_NONE_MATCH, 0U, 0U },
+		{ COAP_OPTION_URI_PORT, 0U, 2U },
+		{ COAP_OPTION_URI_PATH, 0U, 255U },
+		{ COAP_OPTION_URI_QUERY, 0U, 255U },
+		{ COAP_OPTION_ACCEPT, 0U, 2U },
+		{ COAP_OPTION_BLOCK2, 0U, 3U },
+		{ COAP_OPTION_BLOCK1, 0U, 3U },
+		{ COAP_OPTION_PROXY_URI, 1U, 1034U },
+		{ COAP_OPTION_PROXY_SCHEME, 1U, 255U },
+	};
+
+	ARRAY_FOR_EACH(options, i) {
+		uint16_t option = options[i].option;
+		uint16_t bad = 0U;
+
+		zexpect_ok(check_critical_option(COAP_METHOD_GET, option, options[i].min_len, &bad),
+			   "option %u with the shortest length rejected", option);
+		zexpect_ok(check_critical_option(COAP_METHOD_GET, option, options[i].max_len, &bad),
+			   "option %u with the longest length rejected", option);
+
+		zexpect_equal(check_critical_option(COAP_METHOD_GET, option,
+						    options[i].max_len + 1U, &bad),
+			      -ENOTSUP, "too long option %u accepted", option);
+		zexpect_equal(bad, option, "wrong option reported for %u", option);
+
+		/* The rule covers requests only. */
+		zexpect_ok(check_critical_option(COAP_RESPONSE_CODE_CONTENT, option,
+						 options[i].max_len + 1U, &bad),
+			   "too long option %u rejected in a response", option);
+
+		if (options[i].min_len > 0U) {
+			bad = 0U;
+			zexpect_equal(check_critical_option(COAP_METHOD_GET, option,
+							    options[i].min_len - 1U, &bad),
+				      -ENOTSUP, "too short option %u accepted", option);
+			zexpect_equal(bad, option, "wrong option reported for %u", option);
+		}
+	}
+}
+
+/* Options before the offending one do not hide it, whatever their length and
+ * class.
+ */
+ZTEST(coap, test_critical_option_length_after_other_options)
+{
+	static const uint8_t host[] = "a-host-name-longer-than-twelve-bytes";
+	static const uint8_t etag[] = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09 };
+	static const uint8_t accept[] = { 0x00, 0x00, 0x00 };
+	struct coap_packet cpkt;
+	uint8_t buf[COAP_BUF_SIZE];
+	uint16_t bad = 0U;
+
+	zassert_ok(coap_packet_init(&cpkt, buf, sizeof(buf), COAP_VERSION_1, COAP_TYPE_CON, 0,
+				    NULL, COAP_METHOD_GET, 0x1234));
+	zassert_ok(coap_packet_append_option(&cpkt, COAP_OPTION_URI_HOST, host,
+					     sizeof(host) - 1U));
+	/* An elective option is not checked, even with a length out of range. */
+	zassert_ok(coap_packet_append_option(&cpkt, COAP_OPTION_ETAG, etag, sizeof(etag)));
+	zassert_ok(coap_packet_append_option(&cpkt, COAP_OPTION_URI_PATH, "test", 4));
+
+	zassert_ok(coap_check_unsupported_critical_options(&cpkt, &bad));
+
+	zassert_ok(coap_packet_append_option(&cpkt, COAP_OPTION_ACCEPT, accept, sizeof(accept)));
+
+	zassert_equal(coap_check_unsupported_critical_options(&cpkt, &bad), -ENOTSUP);
+	zassert_equal(bad, COAP_OPTION_ACCEPT);
+}
+
+/* RFC 7252, section 5.4.5: a further occurrence of an option that is not
+ * repeatable is treated like an unrecognized option.
+ */
+ZTEST(coap, test_critical_option_repeated)
+{
+	static const struct {
+		uint16_t option;
+		bool repeatable;
+	} options[] = {
+		{ COAP_OPTION_IF_MATCH, true },
+		{ COAP_OPTION_URI_HOST, false },
+		{ COAP_OPTION_IF_NONE_MATCH, false },
+		{ COAP_OPTION_URI_PORT, false },
+		{ COAP_OPTION_URI_PATH, true },
+		{ COAP_OPTION_URI_QUERY, true },
+		{ COAP_OPTION_ACCEPT, false },
+		{ COAP_OPTION_BLOCK2, false },
+		{ COAP_OPTION_BLOCK1, false },
+		{ COAP_OPTION_PROXY_URI, false },
+		{ COAP_OPTION_PROXY_SCHEME, false },
+	};
+	static const uint8_t codes[] = { COAP_METHOD_GET, COAP_RESPONSE_CODE_CONTENT };
+	static const uint8_t value[] = { 0x01 };
+	struct coap_packet cpkt;
+	uint8_t buf[COAP_BUF_SIZE];
+
+	ARRAY_FOR_EACH(options, i) {
+		uint16_t option = options[i].option;
+		/* If-None-Match is an empty option. */
+		uint16_t len = (option == COAP_OPTION_IF_NONE_MATCH) ? 0U : sizeof(value);
+
+		ARRAY_FOR_EACH(codes, j) {
+			uint16_t bad = 0U;
+
+			zassert_ok(coap_packet_init(&cpkt, buf, sizeof(buf), COAP_VERSION_1,
+						    COAP_TYPE_CON, 0, NULL, codes[j], 0x1234));
+			zassert_ok(coap_packet_append_option(&cpkt, option, value, len));
+			zexpect_ok(coap_check_unsupported_critical_options(&cpkt, &bad),
+				   "single option %u rejected", option);
+
+			zassert_ok(coap_packet_append_option(&cpkt, option, value, len));
+
+			if (options[i].repeatable) {
+				zexpect_ok(coap_check_unsupported_critical_options(&cpkt, &bad),
+					   "repeated option %u rejected", option);
+				continue;
+			}
+
+			zexpect_equal(coap_check_unsupported_critical_options(&cpkt, &bad),
+				      -ENOTSUP, "repeated option %u accepted", option);
+			zexpect_equal(bad, option, "wrong option reported for %u", option);
 		}
 	}
 }

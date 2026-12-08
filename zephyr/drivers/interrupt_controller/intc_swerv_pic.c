@@ -4,10 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#ifdef CONFIG_DT_HAS_SWERV_PIC_ENABLED
 #define DT_DRV_COMPAT swerv_pic
+#else
+#define DT_DRV_COMPAT cdns_swerv_pic
+#endif
 
 /**
- * @brief SweRV EH1 PIC driver
+ * @brief SweRV PIC driver
  */
 
 #include <zephyr/kernel.h>
@@ -16,10 +20,17 @@
 #include <zephyr/sw_isr_table.h>
 #include <zephyr/irq.h>
 #include <zephyr/arch/riscv/irq.h>
+#include <zephyr/sys/sys_io.h>
 
 #define SWERV_PIC_MAX_NUM	CONFIG_NUM_IRQS
-#define SWERV_PIC_MAX_ID	(SWERV_PIC_MAX_NUM + RISCV_MAX_GENERIC_IRQ)
+#define SWERV_PIC_MAX_ID	(SWERV_PIC_MAX_NUM + CONFIG_SWERV_PIC_MAX_GENERIC_IRQ)
 #define SWERV_PIC_MAX_PRIO		16
+
+#if defined(CONFIG_64BIT)
+#define SWERV_PIC_MEIHAP_ID_SHIFT	3U
+#else
+#define SWERV_PIC_MEIHAP_ID_SHIFT	2U
+#endif
 
 #define SWERV_PIC_mpiccfg		0x3000
 #define SWERV_PIC_meipl(s)		(0x0 + (s)*4)
@@ -46,24 +57,24 @@ static int save_irq;
 
 static uint32_t swerv_pic_read(uint32_t reg)
 {
-	return *(volatile uint32_t *)(DT_INST_REG_ADDR(0) + reg);
+	return sys_read32(DT_INST_REG_ADDR(0) + reg);
 }
 
 static void swerv_pic_write(uint32_t reg, uint32_t val)
 {
-	*(volatile uint32_t *)(DT_INST_REG_ADDR(0) + reg) = val;
+	sys_write32(val, DT_INST_REG_ADDR(0) + reg);
 }
 
 void swerv_pic_irq_enable(uint32_t irq)
 {
 	uint32_t key;
 
-	if ((irq >= SWERV_PIC_MAX_ID) || (irq < RISCV_MAX_GENERIC_IRQ)) {
+	if ((irq >= SWERV_PIC_MAX_ID) || (irq < CONFIG_SWERV_PIC_MAX_GENERIC_IRQ)) {
 		return;
 	}
 
 	key = irq_lock();
-	swerv_pic_write(SWERV_PIC_meie(irq - RISCV_MAX_GENERIC_IRQ), 1);
+	swerv_pic_write(SWERV_PIC_meie(irq - CONFIG_SWERV_PIC_MAX_GENERIC_IRQ), 1);
 	irq_unlock(key);
 }
 
@@ -71,22 +82,22 @@ void swerv_pic_irq_disable(uint32_t irq)
 {
 	uint32_t key;
 
-	if ((irq >= SWERV_PIC_MAX_ID) || (irq < RISCV_MAX_GENERIC_IRQ)) {
+	if ((irq >= SWERV_PIC_MAX_ID) || (irq < CONFIG_SWERV_PIC_MAX_GENERIC_IRQ)) {
 		return;
 	}
 
 	key = irq_lock();
-	swerv_pic_write(SWERV_PIC_meie(irq - RISCV_MAX_GENERIC_IRQ), 0);
+	swerv_pic_write(SWERV_PIC_meie(irq - CONFIG_SWERV_PIC_MAX_GENERIC_IRQ), 0);
 	irq_unlock(key);
 }
 
 int swerv_pic_irq_is_enabled(uint32_t irq)
 {
-	if ((irq >= SWERV_PIC_MAX_ID) || (irq < RISCV_MAX_GENERIC_IRQ)) {
+	if ((irq >= SWERV_PIC_MAX_ID) || (irq < CONFIG_SWERV_PIC_MAX_GENERIC_IRQ)) {
 		return -1;
 	}
 
-	return swerv_pic_read(SWERV_PIC_meie(irq - RISCV_MAX_GENERIC_IRQ))
+	return swerv_pic_read(SWERV_PIC_meie(irq - CONFIG_SWERV_PIC_MAX_GENERIC_IRQ))
 	  & 0x1;
 }
 
@@ -94,11 +105,11 @@ void swerv_pic_set_priority(uint32_t irq, uint32_t priority)
 {
 	uint32_t key;
 
-	if (irq <= RISCV_MAX_GENERIC_IRQ) {
+	if (irq <= CONFIG_SWERV_PIC_MAX_GENERIC_IRQ) {
 		return;
 	}
 
-	if ((irq >= SWERV_PIC_MAX_ID) || (irq < RISCV_MAX_GENERIC_IRQ)) {
+	if ((irq >= SWERV_PIC_MAX_ID) || (irq < CONFIG_SWERV_PIC_MAX_GENERIC_IRQ)) {
 		return;
 	}
 
@@ -107,7 +118,7 @@ void swerv_pic_set_priority(uint32_t irq, uint32_t priority)
 	}
 
 	key = irq_lock();
-	swerv_pic_write(SWERV_PIC_meipl(irq - RISCV_MAX_GENERIC_IRQ), priority);
+	swerv_pic_write(SWERV_PIC_meipl(irq - CONFIG_SWERV_PIC_MAX_GENERIC_IRQ), priority);
 	irq_unlock(key);
 }
 
@@ -118,7 +129,7 @@ int swerv_pic_get_irq(void)
 
 static void swerv_pic_irq_handler(const void *arg)
 {
-	uint32_t tmp;
+	uintptr_t tmp;
 	uint32_t irq;
 	const struct _isr_table_entry *ite;
 
@@ -126,14 +137,15 @@ static void swerv_pic_irq_handler(const void *arg)
 	__asm__ swerv_pic_writecsr(meicpct, 0);
 
 	__asm__ swerv_pic_readcsr(meihap, tmp);
-	irq = (tmp >> 2) & 0xff;
+	irq = (tmp >> SWERV_PIC_MEIHAP_ID_SHIFT) & 0xffU;
 
 	save_irq = irq;
 
-	if (irq == 0U || irq >= 64) {
+	/* irq is masked to 0xff above; 0 is the sentinel, so 1-255 are all valid sources. */
+	if (irq == 0U || irq >= 256U) {
 		z_irq_spurious(NULL);
 	}
-	irq += RISCV_MAX_GENERIC_IRQ;
+	irq += CONFIG_SWERV_PIC_MAX_GENERIC_IRQ;
 
 	/* Call the corresponding IRQ handler in _sw_isr_table */
 	ite = (const struct _isr_table_entry *)&_sw_isr_table[irq];
@@ -193,7 +205,7 @@ void arch_irq_enable(unsigned int irq)
 {
 	uint32_t mie;
 
-	if (irq > RISCV_MAX_GENERIC_IRQ) {
+	if (irq > CONFIG_SWERV_PIC_MAX_GENERIC_IRQ) {
 		swerv_pic_irq_enable(irq);
 		return;
 	}
@@ -211,7 +223,7 @@ void arch_irq_disable(unsigned int irq)
 {
 	uint32_t mie;
 
-	if (irq > RISCV_MAX_GENERIC_IRQ) {
+	if (irq > CONFIG_SWERV_PIC_MAX_GENERIC_IRQ) {
 		swerv_pic_irq_disable(irq);
 		return;
 	}
@@ -229,7 +241,7 @@ int arch_irq_is_enabled(unsigned int irq)
 {
 	uint32_t mie;
 
-	if (irq > RISCV_MAX_GENERIC_IRQ) {
+	if (irq > CONFIG_SWERV_PIC_MAX_GENERIC_IRQ) {
 		return swerv_pic_irq_is_enabled(irq);
 	}
 

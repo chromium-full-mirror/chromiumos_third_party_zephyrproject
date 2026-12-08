@@ -17,8 +17,34 @@
 
 #include <kernel_arch_data.h>
 #include <pmp.h>
+#include <counters.h>
 
 #include <zephyr/platform/hooks.h>
+
+#ifdef CONFIG_CUSTOM_STACK_GUARD
+void z_riscv_custom_stack_guard_init(void);
+
+/*
+ * Enable the custom stack guard for the given thread's stack.
+ *
+ * @thread may be NULL when CONFIG_MULTITHREADING is disabled, since no
+ * thread object exists for the main thread in that mode; implementations
+ * must handle NULL and guard the main stack instead.
+ */
+void z_riscv_custom_stack_guard_enable(struct k_thread *thread);
+
+void z_riscv_custom_stack_guard_disable(void);
+bool z_riscv_custom_stack_guard_is_fault(struct arch_esf *esf);
+#endif /* CONFIG_CUSTOM_STACK_GUARD */
+
+#ifdef CONFIG_RISCV_HAS_CUSTOM_CHECK_RESCHEDULE
+/*
+ * Called from the ISR wrapper on the way back to thread context, when a
+ * reschedule is pending. @esf is the context the trap interrupted. Return
+ * false to resume it without rescheduling.
+ */
+bool z_riscv_custom_check_reschedule(const struct arch_esf *esf);
+#endif /* CONFIG_RISCV_HAS_CUSTOM_CHECK_RESCHEDULE */
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,19 +54,30 @@ extern "C" {
 
 static ALWAYS_INLINE void arch_kernel_init(void)
 {
-#ifdef CONFIG_THREAD_LOCAL_STORAGE
+#if defined(CONFIG_THREAD_LOCAL_STORAGE) && !defined(CONFIG_STACK_CANARIES_TLS_PREPEND)
 	__asm__ volatile ("li tp, 0");
 #endif
 #if defined(CONFIG_SMP) || defined(CONFIG_USERSPACE)
+#ifdef CONFIG_RISCV_S_MODE
+	csr_write(sscratch, &_kernel.cpus[0]);
+#else
 	csr_write(mscratch, &_kernel.cpus[0]);
 #endif
+#endif
 #ifdef CONFIG_SMP
+#ifdef CONFIG_RISCV_S_MODE_EXTERNAL_SBI
+	/* mhartid is an M-mode CSR and traps from S-mode; use the boot hart id
+	 * kconfig variable.
+	 */
+	_kernel.cpus[0].arch.hartid = CONFIG_RV_BOOT_HART;
+#else
 	_kernel.cpus[0].arch.hartid = csr_read(mhartid);
+#endif /* CONFIG_RISCV_S_MODE_EXTERNAL_SBI */
 	_kernel.cpus[0].arch.online = true;
 #endif
 #if ((CONFIG_MP_MAX_NUM_CPUS) > 1)
 	unsigned int cpu_node_list[] = {
-		DT_FOREACH_CHILD_STATUS_OKAY_SEP(DT_PATH(cpus), DT_REG_ADDR, (,))
+		DT_FOREACH_CPU_STATUS_OKAY_SEP(DT_REG_ADDR, (,))
 	};
 	unsigned int cpu_num, hart_x;
 
@@ -52,12 +89,28 @@ static ALWAYS_INLINE void arch_kernel_init(void)
 		hart_x++;
 	}
 #endif
-#ifdef CONFIG_RISCV_PMP
+#if defined(CONFIG_RISCV_PMP) && !defined(CONFIG_RISCV_S_MODE)
 	z_riscv_pmp_init();
 #endif
-#ifdef CONFIG_SOC_PER_CORE_INIT_HOOK
+#ifdef CONFIG_RISCV_USER_COUNTER_ACCESS
+	z_riscv_counteren_init();
+#endif
+#if defined(CONFIG_RISCV_LANDING_PADS) && !defined(CONFIG_RISCV_S_MODE)
+	csr_set(mseccfg, MSECCFG_MLPE);
+#elif defined(CONFIG_RISCV_LANDING_PADS)
+
+#if defined(CONFIG_RISCV_S_MODE_EXTERNAL_SBI)
+/* TODO: Implement SBI FWFT call once FWFT extension is supported in M-mode SBI runtime */
+#endif
+
+#if defined(CONFIG_USERSPACE)
+	csr_set(senvcfg, SENVCFG_LPE);
+#endif
+#endif
+#ifdef CONFIG_CUSTOM_STACK_GUARD
+	z_riscv_custom_stack_guard_init();
+#endif /* CONFIG_CUSTOM_STACK_GUARD */
 	soc_per_core_init_hook();
-#endif /* CONFIG_SOC_PER_CORE_INIT_HOOK */
 }
 
 static ALWAYS_INLINE void
@@ -74,8 +127,27 @@ arch_switch(void *switch_to, void **switched_from)
 #endif
 }
 
-FUNC_NORETURN void z_riscv_fatal_error(unsigned int reason,
+void z_riscv_fatal_error(unsigned int reason,
 				       const struct arch_esf *esf);
+
+#ifdef CONFIG_RISCV_MMU
+uintptr_t z_riscv_kernel_satp(void);
+#ifdef CONFIG_RISCV_MMU_STACK_GUARD
+void z_riscv_mmu_map_guard_page(const struct k_thread *thread);
+#endif
+#ifdef CONFIG_USERSPACE
+void z_riscv_mmu_map_user_stack(struct k_thread *thread);
+#ifdef CONFIG_MEM_DOMAIN_ISOLATED_STACKS
+void z_riscv_mmu_switch_stack_perms(struct k_thread *old_thread,
+				    struct k_thread *new_thread);
+#endif /* CONFIG_MEM_DOMAIN_ISOLATED_STACKS */
+__attribute__((noreturn)) void z_riscv_userspace_enter(k_thread_entry_t entry,
+						       void *p1, void *p2,
+						       void *p3,
+						       unsigned long user_sp,
+						       uintptr_t domain_satp);
+#endif /* CONFIG_USERSPACE */
+#endif /* CONFIG_RISCV_MMU */
 
 static inline bool arch_is_in_isr(void)
 {
@@ -90,10 +162,6 @@ static inline bool arch_is_in_isr(void)
 #endif
 }
 
-extern FUNC_NORETURN void z_riscv_userspace_enter(k_thread_entry_t user_entry,
-						 void *p1, void *p2, void *p3,
-						 uint32_t stack_end,
-						 uint32_t stack_start);
 
 #ifdef CONFIG_IRQ_OFFLOAD
 int z_irq_do_offload(void);
@@ -102,6 +170,7 @@ int z_irq_do_offload(void);
 #ifdef CONFIG_FPU_SHARING
 void arch_flush_local_fpu(void);
 void arch_flush_fpu_ipi(unsigned int cpu);
+void z_riscv_fpu_flush_thread(struct k_thread *thread);
 #endif
 
 #ifndef CONFIG_MULTITHREADING

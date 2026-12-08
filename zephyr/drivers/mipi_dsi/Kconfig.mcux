@@ -23,8 +23,8 @@ config MIPI_DSI_MCUX_2L_SMARTDMA
 	depends on DMA_MCUX_SMARTDMA
 	help
 	  Use SMARTDMA. This accelerator will automatically
-	  convert RGB565 input data to BGR565 (little endian to big endian),
-	  and write it to the MIPI DSI.
+	  convert RGB565 input data to RGB565X, and write it
+	  to the MIPI DSI.
 
 config MIPI_DSI_MCUX_NXP_DCNANO_LCDIF
 	bool "Use NXP DCNano DBI controller with MIPI DSI"
@@ -50,3 +50,11 @@ config MIPI_DSI_NXP_DWC
 	depends on DT_HAS_NXP_MIPI_DSI_DWC_ENABLED
 	help
 	  NXP MIPI DSI DWC controller driver
+
+config MIPI_DSI_NXP_SPLIT
+	bool "NXP MIPI-DSI split controller"
+	default y
+	depends on DT_HAS_NXP_MIPI_DSI_SPLIT_ENABLED
+	help
+	  NXP MIPI DSI controller driver for the split_1 IP, whose registers are
+	  split across separate HOST, DPI, DBI, APB and D-PHY blocks.

@@ -1,19 +1,19 @@
 /*
- * Copyright 2025 NXP
+ * Copyright 2025-2026 NXP
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 
 /dts-v1/;
 
-#include <nxp/nxp_mcxe247.dtsi>
+#include <nxp/mcx/mcxe/nxp_mcxe247.dtsi>
 #include "frdm_mcxe247-pinctrl.dtsi"
 #include <zephyr/dt-bindings/gpio/arduino-header-r3.h>
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 
 / {
-	model = "NXP FRDM-MCXE247 board";
 	compatible = "nxp,mcxe247", "nxp,mcx";
+	model = "NXP FRDM-MCXE247 board";
 
 	aliases {
 		led0 = &red_led;
@@ -101,17 +101,17 @@
 };
 
 &adc0 {
-	status = "okay";
 	sample-time = <12>;
 	vref-mv = <3300>;
 	pinctrl-0 = <&pinmux_adc0>;
 	pinctrl-names = "default";
+	status = "okay";
 };
 
 &cmp0 {
-	status = "okay";
 	pinctrl-0 = <&pinmux_cmp0>;
 	pinctrl-names = "default";
+	status = "okay";
 };
 
 &cpu0 {
@@ -139,6 +139,10 @@
 	status = "okay";
 };
 
+&splldiv1_clk {
+	clock-div = <1>;
+};
+
 &core_clk {
 	clocks = <&spll_clk>;
 	clock-div = <2>;
@@ -153,11 +157,17 @@
 };
 
 &fircdiv1_clk {
-	clock-div = <1>;
+	clock-div = <8>;
 };
 
 &fircdiv2_clk {
 	clock-div = <1>;
+};
+
+&flexcan0 {
+	pinctrl-0 = <&pinmux_flexcan0>;
+	pinctrl-names = "default";
+	status = "okay";
 };
 
 &soscdiv2_clk {
@@ -188,18 +198,46 @@
 	status = "okay";
 };
 
-&lpuart1 {
-	status = "okay";
-	current-speed = <115200>;
-	pinctrl-0 = <&pinmux_lpuart1>;
+&enet {
+	pinctrl-0 = <&pinmux_enet>;
 	pinctrl-names = "default";
 };
 
-&lpuart2 {
+&enet_mac {
+	phy-handle = <&phy0>;
+	phy-connection-type = "rmii";
+	zephyr,random-mac-address;
 	status = "okay";
+};
+
+&enet_mdio {
+	pinctrl-0 = <&pinmux_enet_mdio>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	phy0: ethernet-phy@0 {
+		compatible = "microchip,lan8742";
+		reg = <0>;
+		reset-gpios = <&gpioc 3 GPIO_ACTIVE_LOW>;
+	};
+};
+
+&enet_ptp_clock {
+	status = "okay";
+};
+
+&lpuart1 {
+	current-speed = <115200>;
+	pinctrl-0 = <&pinmux_lpuart1>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
+&lpuart2 {
 	current-speed = <115200>;
 	pinctrl-0 = <&pinmux_lpuart2>;
 	pinctrl-names = "default";
+	status = "okay";
 };
 
 &lpit0 {
@@ -222,9 +260,16 @@
 	status = "okay";
 };
 
+&lptmr0 {
+	status = "okay";
+};
+
 &lpi2c0 {
 	pinctrl-0 = <&pinmux_lpi2c0>;
 	pinctrl-names = "default";
+	scl-gpios = <&gpioa 3 GPIO_ACTIVE_HIGH>;
+	sda-gpios = <&gpioa 2 GPIO_ACTIVE_HIGH>;
+	recover-bus-on-init;
 	status = "okay";
 
 	fxls8974: fxls8974@18 {
@@ -241,9 +286,9 @@
 };
 
 &lpspi1 {
-	status = "okay";
 	pinctrl-0 = <&pinmux_lpspi1>;
 	pinctrl-names = "default";
+	status = "okay";
 };
 
 &edma {
@@ -260,4 +305,46 @@
 
 &crc {
 	status = "okay";
+};
+
+&ftm0 {
+	status = "okay";
+};
+
+&wdog {
+	status = "okay";
+};
+
+&mpu {
+	status = "okay";
+};
+
+&qspi {
+	pinctrl-0 = <&pinmux_qspi>;
+	pinctrl-names = "default";
+	clock-frequency = <20000000>;
+	packet-data-limit = <128>;
+	status = "disabled";
+
+	w25q64: qspi-nor-flash@0 {
+		compatible = "jedec,nor";
+		reg = <0>;
+		size = <DT_SIZE_M(64)>;
+		/* Single QSPI IP write must fit the 128-byte Tx FIFO. */
+		page-size = <128>;
+		jedec-id = [ef 40 17];
+		sfdp-bfp = [e5 20 f1 ff ff ff ff 03
+			    44 eb 08 6b 08 3b 04 bb
+			    ee ff ff ff ff ff 00 ff
+			    ff ff 00 ff 0c 20 0f 52
+			    10 d8 00 ff 23 72 f5 00
+			    82 ed 04 cc 44 83 68 44
+			    30 b0 30 b0 f7 c4 d5 5c
+			    00 be 29 ff f0 d0 ff ff];
+		mspi-max-frequency = <20000000>;
+		mspi-io-mode = "MSPI_IO_MODE_QUAD_1_1_4";
+		mspi-data-rate = "MSPI_DATA_RATE_SINGLE";
+		quad-enable-requirements = "S2B1v1";
+		status = "disabled";
+	};
 };

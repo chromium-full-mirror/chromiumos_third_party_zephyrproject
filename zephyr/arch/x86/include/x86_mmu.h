@@ -209,8 +209,7 @@ extern pentry_t z_x86_kernel_ptables[];
 static inline pentry_t *z_x86_thread_page_tables_get(struct k_thread *thread)
 {
 #if defined(CONFIG_USERSPACE) && !defined(CONFIG_X86_COMMON_PAGE_TABLE)
-	if (!IS_ENABLED(CONFIG_X86_KPTI) ||
-	    (thread->base.user_options & K_USER) != 0U) {
+	if (!IS_ENABLED(CONFIG_X86_KPTI) || k_thread_is_user_thread(thread)) {
 		/* If KPTI is enabled, supervisor threads always use
 		 * the kernel's page tables and not the page tables associated
 		 * with their memory domain.
@@ -230,6 +229,14 @@ void z_x86_tlb_ipi(const void *arg);
 
 #ifdef CONFIG_X86_COMMON_PAGE_TABLE
 void z_x86_swap_update_common_page_table(struct k_thread *incoming);
+#endif
+
+#if defined(CONFIG_DEMAND_PAGING) && defined(CONFIG_EVICTION_LRU)
+/* If @addr is an LRU-tracked page, fix it up (restore P, clear the tracking
+ * bit), fill *phys with its physical address, and return true. Otherwise
+ * return false. Called from the x86 page fault handler.
+ */
+bool z_x86_lru_fault_try_handle(void *addr, uintptr_t *phys);
 #endif
 
 /* Early-boot paging setup tasks, called from prep_c */

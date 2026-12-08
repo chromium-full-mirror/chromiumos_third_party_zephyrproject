@@ -91,13 +91,15 @@ static int i2c_clk_set(Twihs *const twihs, uint32_t speed)
 
 static int i2c_sam_twihs_configure(const struct device *dev, uint32_t config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct i2c_sam_twihs_dev_cfg *const dev_cfg = dev->config;
 	Twihs *const twihs = dev_cfg->regs;
 	uint32_t bitrate;
 	int ret;
 
 	if (!(config & I2C_MODE_CONTROLLER)) {
-		LOG_ERR("Master Mode is not enabled");
+		LOG_ERR("Controller Mode is not enabled");
 		return -EIO;
 	}
 
@@ -159,11 +161,11 @@ static void read_msg_start(Twihs *const twihs, const uint32_t len, const uint8_t
 	/* In single data byte read the START and STOP must both be set */
 	twihs_cr_stop = (len == 1U) ? TWIHS_CR_STOP : 0;
 
-	/* Enable Receive Ready and Transmission Completed interrupts */
-	twihs->TWIHS_IER = TWIHS_IER_RXRDY | TWIHS_IER_TXCOMP | TWIHS_IER_NACK;
-
 	/* Start the transfer by sending START condition */
 	twihs->TWIHS_CR = TWIHS_CR_START | twihs_cr_stop;
+
+	/* Enable Receive Ready and Transmission Completed interrupts */
+	twihs->TWIHS_IER = TWIHS_IER_RXRDY | TWIHS_IER_TXCOMP | TWIHS_IER_NACK;
 }
 
 static void i2c_sam_twihs_complete(const struct device *dev, int status);
@@ -216,6 +218,8 @@ static void i2c_sam_twihs_complete(const struct device *dev, int status)
 
 static void i2c_sam_twihs_submit(const struct device *dev, struct rtio_iodev_sqe *iodev_sqe)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct i2c_rtio *const ctx = ((struct i2c_sam_twihs_dev_data *)
 		dev->data)->ctx;
 
@@ -226,6 +230,8 @@ static void i2c_sam_twihs_submit(const struct device *dev, struct rtio_iodev_sqe
 
 static void i2c_sam_twihs_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct i2c_sam_twihs_dev_cfg *const dev_cfg = dev->config;
 	struct i2c_sam_twihs_dev_data *const dev_data = dev->data;
 	Twihs *const twihs = dev_cfg->regs;
@@ -279,6 +285,8 @@ static void i2c_sam_twihs_isr(const struct device *dev)
 static int i2c_sam_twihs_transfer(const struct device *dev, struct i2c_msg *msgs, uint8_t num_msgs,
 				  uint16_t addr)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct i2c_rtio *const ctx = ((struct i2c_sam_twihs_dev_data *)
 		dev->data)->ctx;
 
@@ -287,6 +295,8 @@ static int i2c_sam_twihs_transfer(const struct device *dev, struct i2c_msg *msgs
 
 static int i2c_sam_twihs_initialize(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct i2c_sam_twihs_dev_cfg *const dev_cfg = dev->config;
 	struct i2c_sam_twihs_dev_data *const dev_data = dev->data;
 	Twihs *const twihs = dev_cfg->regs;
