@@ -34,6 +34,7 @@ LOG_MODULE_REGISTER(net_core, CONFIG_NET_CORE_LOG_LEVEL);
 #include <zephyr/net/gptp.h>
 #include <zephyr/net/websocket.h>
 #include <zephyr/net/ethernet.h>
+#include <zephyr/net/ethernet_8021x.h>
 #if defined(CONFIG_NET_DSA)
 #include <zephyr/net/dsa_core.h>
 #endif
@@ -75,8 +76,27 @@ LOG_MODULE_REGISTER(net_core, CONFIG_NET_CORE_LOG_LEVEL);
 K_DEDICATED_WORK_QUEUE_DEFINE(net, NET);
 
 #if defined(CONFIG_NET_NATIVE)
+/* The Ethernet L2 sets the family of the frames of the IPv4 and IPv6 EtherTypes. Any other
+ * frame it passes on, such as one an L3 handler leaves to the packet sockets or one of an
+ * unrecognized EtherType, does not carry IP, whatever its payload looks like.
+ */
+static bool l2_passed_non_ip(const struct net_l2 *l2, uint8_t family)
+{
+#if defined(CONFIG_NET_L2_ETHERNET)
+	return l2 == &NET_L2_GET_NAME(ETHERNET) && family != NET_AF_INET &&
+	       family != NET_AF_INET6;
+#else
+	ARG_UNUSED(l2);
+	ARG_UNUSED(family);
+
+	return false;
+#endif
+}
+
 static inline enum net_verdict process_data(struct net_pkt *pkt)
 {
+	const struct net_l2 *l2 = NULL;
+
 	net_packet_socket_input(pkt, ETH_P_ALL, NET_SOCK_RAW);
 
 	/* If there is no data, then drop the packet. */
@@ -89,6 +109,9 @@ static inline enum net_verdict process_data(struct net_pkt *pkt)
 
 	if (!net_pkt_is_l2_processed(pkt)) {
 		enum net_verdict verdict;
+
+		/* The L2 can move the packet to another interface, such as a VLAN one */
+		l2 = net_if_l2(net_pkt_iface(pkt));
 
 		verdict = net_if_recv_data(net_pkt_iface(pkt), pkt);
 		if (verdict != NET_CONTINUE) {
@@ -114,6 +137,12 @@ static inline enum net_verdict process_data(struct net_pkt *pkt)
 	}
 
 	uint8_t family = net_pkt_family(pkt);
+
+	if (l2_passed_non_ip(l2, family)) {
+		NET_DBG("Frame of EtherType 0x%04x is not IP, pkt %p dropped",
+			net_pkt_ll_proto_type(pkt), pkt);
+		return NET_DROP;
+	}
 
 	if (IS_ENABLED(CONFIG_NET_IP) && (family == NET_AF_INET || family == NET_AF_INET6 ||
 					  family == NET_AF_UNSPEC || family == NET_AF_PACKET)) {
@@ -346,7 +375,7 @@ static inline int check_ip(struct net_pkt *pkt)
 		if (net_ipv4_is_addr_loopback_raw(NET_IPV4_HDR(pkt)->dst) ||
 		    (net_ipv4_is_addr_bcast_raw(net_pkt_iface(pkt),
 						NET_IPV4_HDR(pkt)->dst) == false &&
-		     net_ipv4_is_my_addr_raw(NET_IPV4_HDR(pkt)->dst))) {
+		     net_if_ipv4_addr_lookup_raw(NET_IPV4_HDR(pkt)->dst, NULL) != NULL)) {
 			struct net_in_addr addr;
 
 			/* Swap the addresses so that in receiving side
@@ -421,10 +450,53 @@ static inline bool process_multicast(struct net_pkt *pkt)
 
 static void net_queue_rx(struct net_if *iface, struct net_pkt *pkt);
 
+static void gso_queue_rx(struct net_pkt *seg, void *user_data)
+{
+	ARG_UNUSED(user_data);
+
+	net_queue_rx(net_pkt_iface(seg), seg);
+}
+
+#if defined(CONFIG_NET_IPV4) || defined(CONFIG_NET_IPV6)
+/* Deliver a local copy of a multicast packet to our own listeners */
+static void mcast_loop_deliver(struct net_pkt *clone, void *user_data)
+{
+	struct net_pkt *pkt = user_data;
+
+	net_pkt_set_iface(clone, net_pkt_iface(pkt));
+	/* The clone has no L2 header yet, so mark it as already
+	 * processed. Otherwise the receive path passes it to the
+	 * L2, which reads the network header as a link layer one
+	 * and drops the packet.
+	 */
+	net_pkt_set_loopback(clone, true);
+	net_pkt_set_l2_processed(clone, true);
+	if (net_recv_data(net_pkt_iface(clone), clone) < 0) {
+		if (IS_ENABLED(CONFIG_NET_STATISTICS)) {
+			switch (net_pkt_family(pkt)) {
+#if defined(CONFIG_NET_IPV4)
+			case NET_AF_INET:
+				net_stats_update_ipv4_sent(net_pkt_iface(pkt));
+				break;
+#endif
+#if defined(CONFIG_NET_IPV6)
+			case NET_AF_INET6:
+				net_stats_update_ipv6_sent(net_pkt_iface(pkt));
+				break;
+#endif
+			}
+		}
+		net_pkt_unref(clone);
+	}
+}
+#endif
+
 int net_try_send_data(struct net_pkt *pkt, k_timeout_t timeout)
 {
 	enum net_verdict verdict;
 	struct net_if *iface;
+	bool is_block = false;
+	bool block_looped = false;
 	int family;
 	int status;
 	int ret;
@@ -470,43 +542,34 @@ int net_try_send_data(struct net_pkt *pkt, k_timeout_t timeout)
 		NET_DBG("Loopback pkt %p back to us", pkt);
 		net_pkt_set_loopback(pkt, true);
 		net_pkt_set_l2_processed(pkt, true);
-		net_queue_rx(net_pkt_iface(pkt), pkt);
-		ret = 0;
+
+		/* A receiver never sees a block */
+		if (net_pkt_gso_type(pkt) != NET_GSO_NONE) {
+			ret = net_gso_segment(pkt, false, timeout, gso_queue_rx, NULL);
+		} else {
+			net_queue_rx(net_pkt_iface(pkt), pkt);
+			ret = 0;
+		}
+
 		goto err;
 	}
 
 #if defined(CONFIG_NET_IPV4) || defined(CONFIG_NET_IPV6)
 	if (process_multicast(pkt)) {
-		struct net_pkt *clone = net_pkt_clone(pkt, K_NO_WAIT);
+		if (net_pkt_gso_type(pkt) != NET_GSO_NONE) {
+			block_looped = true;
 
-		if (clone != NULL) {
-			net_pkt_set_iface(clone, net_pkt_iface(pkt));
-			/* The clone has no L2 header yet, so mark it as already
-			 * processed. Otherwise the receive path passes it to the
-			 * L2, which reads the network header as a link layer one
-			 * and drops the packet.
-			 */
-			net_pkt_set_loopback(clone, true);
-			net_pkt_set_l2_processed(clone, true);
-			if (net_recv_data(net_pkt_iface(clone), clone) < 0) {
-				if (IS_ENABLED(CONFIG_NET_STATISTICS)) {
-					switch (net_pkt_family(pkt)) {
-#if defined(CONFIG_NET_IPV4)
-					case NET_AF_INET:
-						net_stats_update_ipv4_sent(net_pkt_iface(pkt));
-						break;
-#endif
-#if defined(CONFIG_NET_IPV6)
-					case NET_AF_INET6:
-						net_stats_update_ipv6_sent(net_pkt_iface(pkt));
-						break;
-#endif
-					}
-				}
-				net_pkt_unref(clone);
+			if (net_gso_segment(pkt, true, K_NO_WAIT, mcast_loop_deliver, pkt) < 0) {
+				NET_DBG("Failed to segment multicast packet");
 			}
 		} else {
-			NET_DBG("Failed to clone multicast packet");
+			struct net_pkt *clone = net_pkt_clone(pkt, K_NO_WAIT);
+
+			if (clone != NULL) {
+				mcast_loop_deliver(clone, pkt);
+			} else {
+				NET_DBG("Failed to clone multicast packet");
+			}
 		}
 	}
 #endif
@@ -518,11 +581,23 @@ int net_try_send_data(struct net_pkt *pkt, k_timeout_t timeout)
 	if (IS_ENABLED(CONFIG_NET_STATISTICS)) {
 		iface = net_pkt_iface(pkt);
 		family = net_pkt_family(pkt);
+
+		/* net_if_try_send_data() counts the datagrams of a block as
+		 * they are queued.
+		 */
+		is_block = net_pkt_gso_type(pkt) != NET_GSO_NONE;
 	}
 
-	verdict = net_if_try_send_data(net_pkt_iface(pkt), pkt, timeout);
+	ret = -EIO;
+	verdict = net_if_try_send_data_err(net_pkt_iface(pkt), pkt, timeout, &ret);
 	if (verdict == NET_DROP) {
-		ret = -EIO;
+		/* -ENOBUFS makes the socket layer send the block again, and
+		 * our own listeners would get it twice.
+		 */
+		if (block_looped && ret == -ENOBUFS) {
+			ret = -ENOMEM;
+		}
+
 		goto err;
 	}
 
@@ -531,7 +606,7 @@ int net_try_send_data(struct net_pkt *pkt, k_timeout_t timeout)
 	 * neighbor is known, comes back through this function and is counted
 	 * then.
 	 */
-	if (IS_ENABLED(CONFIG_NET_STATISTICS) && verdict == NET_OK) {
+	if (IS_ENABLED(CONFIG_NET_STATISTICS) && verdict == NET_OK && !is_block) {
 		switch (family) {
 		case NET_AF_INET:
 			net_stats_update_ipv4_sent(iface);
@@ -662,7 +737,15 @@ int net_recv_data(struct net_if *iface, struct net_pkt *pkt)
 
 	net_pkt_set_iface(pkt, iface);
 
-	if (!net_pkt_filter_recv_ok(pkt)) {
+	if (!net_pkt_is_l2_processed(pkt) && net_eth_8021x_frame_blocked(iface, pkt)) {
+		/* The frame of a port that is not authorized does not enter the stack:
+		 * nothing gets it, not the packet capture nor the packet sockets either.
+		 * A packet that is looped back has no L2 header to tell from.
+		 */
+		NET_DBG("Port of iface %d not authorized, pkt %p dropped",
+			net_if_get_by_iface(iface), pkt);
+		net_pkt_unref(pkt);
+	} else if (!net_pkt_filter_recv_ok(pkt)) {
 		/* Silently drop the packet, but update the statistics in order
 		 * to be able to monitor filter activity.
 		 */

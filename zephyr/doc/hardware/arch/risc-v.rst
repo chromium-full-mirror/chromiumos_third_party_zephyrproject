@@ -12,6 +12,22 @@ litex_vexriscv.
 Zephyr support includes PMP, MMU, :ref:`user mode<usermode_api>`, several
 ISA extensions as well as :ref:`semihosting<semihost_guide>`.
 
+.. _riscv-boot-image:
+
+RV64 boot image
+***************
+
+Enable :kconfig:option:`CONFIG_RISCV_IMAGE_HEADER` to build a RAM-resident
+RV64 ``zephyr.bin`` for a loader that accepts the
+`RISC-V Linux boot Image format <https://docs.kernel.org/arch/riscv/boot-image-header.html>`_.
+The first instruction branches to the kernel entry point. The header gives
+the loader the memory footprint, including zero-initialized data and stacks.
+
+Set :kconfig:option:`CONFIG_RISCV_IMAGE_HEADER_LOAD_OFFSET` to the difference
+between Zephyr's linked address and the start of the loader's RAM bank.
+For example, the QEMU RV64 OpenSBI board variant reserves the first 2 MiB of RAM
+for firmware and sets this offset to ``0x200000``.
+
 User mode and PMP support
 **************************
 
@@ -48,6 +64,9 @@ handles S-mode requests via the RISC-V Supervisor Binary Interface (SBI):
 - **Timer**: Machine timer interrupts (MTIP) are forwarded to S-mode as
   supervisor timer interrupts (STIP).  S-mode programs the next timer
   deadline through the SBI ``TIME`` extension (``sbi_set_timer``).
+- **Discovery**: The SBI Base extension reports the firmware and specification
+  versions and the available extensions. The internal runtime provides
+  ``BASE`` and ``TIME``, and provides ``SRST`` for shutdown on QEMU.
 - **Ecalls**: S-mode ecalls (exception cause 9) are routed to the M-mode
   runtime via ``medeleg``; all other exceptions and interrupts are delegated
   to S-mode.  See :ref:`riscv-smode-ecall-constraint` below.

@@ -1043,11 +1043,11 @@ struct wifi_iface_status {
 	enum wifi_wep_key_type wep_key_type;
 	/** MFP options, see enum wifi_mfp_options */
 	enum wifi_mfp_options mfp;
-	/** RSSI */
+	/** RSSI (in dBm) */
 	int rssi;
-	/** DTIM period */
+	/** DTIM period (in beacon intervals) */
 	unsigned char dtim_period;
-	/** Beacon interval */
+	/** Beacon interval (in TUs, 1 TU = 1024 us) */
 	unsigned short beacon_interval;
 	/** is TWT capable? */
 	bool twt_capable;
@@ -1143,6 +1143,17 @@ struct wifi_twt_params {
 			uint8_t twt_exponent;
 			/** TWT Mantissa Range: [0-sizeof(UINT16)] */
 			uint16_t twt_mantissa;
+			/** Interval between TWT setup request retries, in seconds.
+			 * 0 means use the driver default. The valid range is
+			 * driver specific.
+			 */
+			uint8_t twt_retry_interval;
+			/** Number of TWT setup request retries after the first
+			 * request, the first request is always sent.
+			 * 0 means use the driver default. The valid range is
+			 * driver specific.
+			 */
+			uint8_t twt_retry_count;
 		} setup;
 		/** Setup specific parameters */
 		struct {

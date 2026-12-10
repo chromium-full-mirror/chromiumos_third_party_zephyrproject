@@ -7,6 +7,7 @@
 #include <errno.h>
 
 #include <stm32_bitops.h>
+#include <zephyr/cache.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/stm32_clock_control.h>
 #include <zephyr/drivers/pinctrl.h>
@@ -1437,6 +1438,12 @@ static int stm32_dcmipp_enqueue(const struct device *dev, struct video_buffer *v
 		return -EINVAL;
 	}
 
+	/*
+	 * The hardware writes the buffer: nothing the CPU left of it in the data cache may be
+	 * written back over the frame or read in its place.
+	 */
+	sys_cache_data_flush_and_invd_range(vbuf->buffer, vbuf->size);
+
 	if (pipe->state == STM32_DCMIPP_WAIT_FOR_BUFFER) {
 		LOG_DBG("Restart CPTREQ after wait for buffer");
 		pipe->next = vbuf;
@@ -1924,9 +1931,14 @@ static int stm32_dcmipp_pipe_init(const struct device *dev)
 		pipe->fmt.pixelformat =
 			stm32_dcmipp_get_dump_pixelformat(dcmipp->source_fmt.pixelformat);
 		stm32_dcmipp_dump_fmt[0].pixelformat = pipe->fmt.pixelformat;
-	} else {
-		pipe->fmt.pixelformat = dcmipp->source_fmt.pixelformat;
 	}
+#if defined(STM32_DCMIPP_HAS_PIXEL_PIPES)
+	else {
+		pipe->fmt.pixelformat = VIDEO_FMT_IS_YUV(dcmipp->source_fmt.pixelformat) ?
+						VIDEO_PIX_FMT_YUYV : VIDEO_PIX_FMT_RGB565;
+	}
+#endif
+	stm32_dcmipp_compute_fmt_pitch(pipe->id, &pipe->fmt);
 	pipe->crop.top = 0;
 	pipe->crop.left = 0;
 	pipe->crop.width = pipe->fmt.width;

@@ -153,20 +153,21 @@ void bt_hci_conn_req(struct net_buf *buf)
 		return;
 	}
 
-	err = accept_conn(evt);
-	if (err != BT_HCI_ERR_SUCCESS) {
-		LOG_ERR("Failed to accept conn from %s (err %u)", bt_addr_str(&evt->bdaddr), err);
-		reject_conn(&evt->bdaddr, err);
-		bt_conn_unref(conn);
-		return;
-	}
-
 	/* The role is peripheral by default. If CONFIG_BT_ACCEPT_CONN_AS_CENTRAL is enabled,
 	 * the role will be updated by the role change event if the role switch is accepted by
 	 * the peer device.
 	 */
 	conn->role = BT_CONN_ROLE_PERIPHERAL;
+	/* From here on the address lookup finds the connection */
 	bt_conn_set_state(conn, BT_CONN_INITIATING);
+
+	err = accept_conn(evt);
+	if (err != BT_HCI_ERR_SUCCESS) {
+		LOG_ERR("Failed to accept conn from %s (err %u)", bt_addr_str(&evt->bdaddr), err);
+		reject_conn(&evt->bdaddr, err);
+		bt_conn_set_state(conn, BT_CONN_DISCONNECTED);
+	}
+
 	bt_conn_unref(conn);
 }
 
@@ -963,6 +964,7 @@ int bt_br_init(void)
 	struct net_buf *rsp;
 	int err;
 	uint16_t default_link_policy_settings;
+	uint16_t policy_setting;
 
 	/* Read extended local features */
 	if (BT_FEAT_EXT_FEATURES(bt_dev.features)) {
@@ -1088,18 +1090,24 @@ int bt_br_init(void)
 	}
 
 	rp = (void *)rsp->data;
-	default_link_policy_settings = rp->default_link_policy_settings;
+	default_link_policy_settings = sys_le16_to_cpu(rp->default_link_policy_settings);
 	net_buf_drop(&rsp);
 
-	bool should_enable = IS_ENABLED(CONFIG_BT_DEFAULT_ROLE_SWITCH_ENABLE);
-	bool is_enabled = (default_link_policy_settings &
-			   BT_HCI_LINK_POLICY_SETTINGS_ENABLE_ROLE_SWITCH);
+	policy_setting = default_link_policy_settings;
 
-	/* Enable/Disable the default role switch */
-	if (should_enable != is_enabled) {
+	policy_setting &= ~BT_HCI_LINK_POLICY_SETTINGS_ENABLE_ROLE_SWITCH;
+	policy_setting &= ~BT_HCI_LINK_POLICY_SETTINGS_ENABLE_SNIFF_SWITCH;
+
+	if (IS_ENABLED(CONFIG_BT_DEFAULT_ROLE_SWITCH_ENABLE)) {
+		policy_setting |= BT_HCI_LINK_POLICY_SETTINGS_ENABLE_ROLE_SWITCH;
+	}
+
+	if (IS_ENABLED(CONFIG_BT_DEFAULT_SNIFF_MODE_ENABLE)) {
+		policy_setting |= BT_HCI_LINK_POLICY_SETTINGS_ENABLE_SNIFF_SWITCH;
+	}
+
+	if (default_link_policy_settings != policy_setting) {
 		struct bt_hci_cp_write_default_link_policy_settings *policy_cp;
-
-		default_link_policy_settings ^= BT_HCI_LINK_POLICY_SETTINGS_ENABLE_ROLE_SWITCH;
 
 		buf = bt_hci_cmd_alloc(K_FOREVER);
 		if (!buf) {
@@ -1107,7 +1115,7 @@ int bt_br_init(void)
 		}
 
 		policy_cp = net_buf_add(buf, sizeof(*policy_cp));
-		policy_cp->default_link_policy_settings = default_link_policy_settings;
+		policy_cp->default_link_policy_settings = sys_cpu_to_le16(policy_setting);
 
 		err = bt_hci_cmd_send_sync(BT_HCI_OP_WRITE_DEFAULT_LINK_POLICY_SETTINGS,
 					   net_buf_take_plain(&buf), NULL);
@@ -1165,6 +1173,10 @@ int bt_br_discovery_start(const struct bt_br_discovery_param *param,
 
 	if (!atomic_test_bit(bt_dev.flags, BT_DEV_READY)) {
 		return -EAGAIN;
+	}
+
+	if (!BT_FEAT_BREDR(bt_dev.features)) {
+		return -ENOTSUP;
 	}
 
 	if (!valid_br_discov_param(param, cnt)) {
@@ -1293,6 +1305,10 @@ int bt_br_set_connectable(bool enable, bt_br_conn_req_func_t func)
 {
 	if (!atomic_test_bit(bt_dev.flags, BT_DEV_READY)) {
 		return -EAGAIN;
+	}
+
+	if (!BT_FEAT_BREDR(bt_dev.features)) {
+		return -ENOTSUP;
 	}
 
 	if (enable) {
@@ -1453,6 +1469,10 @@ int bt_br_set_discoverable(bool enable, bool limited)
 
 	if (!atomic_test_bit(bt_dev.flags, BT_DEV_READY)) {
 		return -EAGAIN;
+	}
+
+	if (!BT_FEAT_BREDR(bt_dev.features)) {
+		return -ENOTSUP;
 	}
 
 	if (enable) {
@@ -1635,6 +1655,14 @@ int bt_br_page_scan_update_param(const struct bt_br_page_scan_param *param)
 		return -EINVAL;
 	}
 
+	if (!atomic_test_bit(bt_dev.flags, BT_DEV_READY)) {
+		return -EAGAIN;
+	}
+
+	if (!BT_FEAT_BREDR(bt_dev.features)) {
+		return -ENOTSUP;
+	}
+
 	err = bt_br_write_page_scan_activity(param->interval, param->window);
 	if (err != 0) {
 		LOG_ERR("write page scan activity failed (err %d)", err);
@@ -1658,6 +1686,14 @@ int bt_br_inquiry_scan_update_param(const struct bt_br_inquiry_scan_param *param
 		return -EINVAL;
 	}
 
+	if (!atomic_test_bit(bt_dev.flags, BT_DEV_READY)) {
+		return -EAGAIN;
+	}
+
+	if (!BT_FEAT_BREDR(bt_dev.features)) {
+		return -ENOTSUP;
+	}
+
 	err = bt_br_write_inquiry_scan_activity(param->interval, param->window);
 	if (err != 0) {
 		LOG_ERR("write inquiry scan activity failed (err %d)", err);
@@ -1679,6 +1715,10 @@ int bt_br_set_class_of_device(uint32_t cod)
 
 	if (!atomic_test_bit(bt_dev.flags, BT_DEV_READY)) {
 		return -EAGAIN;
+	}
+
+	if (!BT_FEAT_BREDR(bt_dev.features)) {
+		return -ENOTSUP;
 	}
 
 	/* Limited discoverable mode could be set with bt_br_set_discoverable */
@@ -1711,6 +1751,10 @@ int bt_br_get_class_of_device(uint32_t *cod)
 
 	if (!atomic_test_bit(bt_dev.flags, BT_DEV_READY)) {
 		return -EAGAIN;
+	}
+
+	if (!BT_FEAT_BREDR(bt_dev.features)) {
+		return -ENOTSUP;
 	}
 
 	err = bt_br_read_cod(cod);
@@ -1797,6 +1841,10 @@ int bt_br_write_eir(const struct bt_data *eir, size_t eir_count, bool fec_requir
 
 	if (!atomic_test_bit(bt_dev.flags, BT_DEV_READY)) {
 		return -EAGAIN;
+	}
+
+	if (!BT_FEAT_BREDR(bt_dev.features)) {
+		return -ENOTSUP;
 	}
 
 	buf = bt_hci_cmd_alloc(K_FOREVER);

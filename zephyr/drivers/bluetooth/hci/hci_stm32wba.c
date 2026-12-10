@@ -444,9 +444,11 @@ static int bt_hci_stm32wba_close(const struct device *dev)
 #if !defined(CONFIG_IEEE802154_STM32WBA)
 
 	/* No radio event scheduled : inform LL to enter in deep sleep */
-	(void)ll_sys_dp_slp_enter(LL_DP_SLP_NO_WAKEUP);
+	if (ll_sys_dp_slp_enter() != LL_SYS_OK) {
+		LOG_ERR("Failed to put radio in low-power sleep mode");
+	}
 
-	link_layer_disable_isr();
+	uint32_t saved_basepri = link_layer_disable_isr();
 
 	/* Disable the clock sources used for the radio */
 	LINKLAYER_PLAT_AclkCtrl(0);
@@ -458,6 +460,7 @@ static int bt_hci_stm32wba_close(const struct device *dev)
 	if (IS_ENABLED(CONFIG_FLASH)) {
 		FD_SetStatus(FD_FLASHACCESS_RFTS_BYPASS, LL_FLASH_ENABLE);
 	}
+	__set_BASEPRI(saved_basepri);
 #endif
 
 	return 0;
@@ -602,9 +605,15 @@ static int bt_hci_stm32wba_open(const struct device *dev)
 #ifdef CONFIG_PM_DEVICE
 static int radio_pm_action(const struct device *dev, enum pm_device_action action)
 {
+	const struct device *const clk = DEVICE_DT_GET(STM32_CLOCK_CONTROL_NODE);
+	static const struct stm32_pclken radio_clk[] =
+		STM32_DT_CLOCKS(DT_PARENT(DT_DRV_INST(0)));
 	switch (action) {
 	case PM_DEVICE_ACTION_RESUME:
-		LL_AHB5_GRP1_EnableClock(LL_AHB5_GRP1_PERIPH_RADIO);
+		if (clock_control_on(clk, (clock_control_subsys_t) &radio_clk[0]) != 0) {
+			LOG_ERR("clock op failed");
+			return -EIO;
+		}
 #if defined(CONFIG_PM_S2RAM)
 		stm32wba_radio_pm_resume();
 #endif /* CONFIG_PM_S2RAM */

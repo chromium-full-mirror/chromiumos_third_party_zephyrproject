@@ -483,6 +483,8 @@ ZTEST(mem_protect_domain, test_mem_domain_migration)
  * -# Try to add overlap_part to the memory domain. When adding the new
  *  partition to the memory domain the system will assert that new partition
  *  overlaps with the existing partition ro_part .
+ * -# Try to initialize a new memory domain with both overlapping partitions
+ *  in its partition array and check that the initialization is rejected too.
  *
  * Expected Test Result:
  * - Must happen an assertion error indicating that the new partition overlaps
@@ -498,14 +500,27 @@ ZTEST(mem_protect_domain, test_mem_domain_migration)
  * @ingroup kernel_memprotect_tests
  *
  * @see k_mem_domain_add_partition()
+ * @see k_mem_domain_init()
  */
 ZTEST(mem_protect_domain, test_mem_part_overlap)
 {
+	static struct k_mem_domain overlap_domain;
+	struct k_mem_partition *overlap_parts[] = { &ro_part, &overlap_part };
+
 	set_fault_valid(false);
 
 	zassert_not_equal(
 		k_mem_domain_add_partition(&test_domain, &overlap_part),
 		0, "should fail to add memory partition");
+
+	/* The partitions are checked before any architecture-specific
+	 * initialization, so the rejected init leaves nothing to
+	 * de-initialize.
+	 */
+	zassert_equal(
+		k_mem_domain_init(&overlap_domain, ARRAY_SIZE(overlap_parts),
+				  overlap_parts),
+		-EINVAL, "should fail to initialize with overlapping partitions");
 }
 
 /**
@@ -597,6 +612,41 @@ ZTEST(mem_protect_domain, test_mem_part_assert_add_overmax)
 	zassert_not_equal(
 		k_mem_domain_add_partition(&test_domain, &exceed_part),
 		0, "should fail to add memory partition");
+}
+
+/**
+ * @brief Test that inheriting partitions into a full domain fails cleanly
+ *
+ * @details
+ * - Put a thread into the test domain, whose partition table is full.
+ * - Try to make the test domain inherit that thread's partitions: there is
+ *   no room for them, so k_mem_domain_inherit_thread_partitions() must return
+ *   -ENOSPC and leave the domain as it was.
+ *
+ * @ingroup kernel_memprotect_tests
+ *
+ * @see k_mem_domain_inherit_thread_partitions()
+ */
+ZTEST(mem_protect_domain, test_mem_domain_inherit_overmax)
+{
+	uint8_t num_partitions = test_domain.num_partitions;
+
+	zassert_equal(num_partitions, arch_mem_domain_max_partitions_get(),
+		      "domain still have room of partitions(%d).", num_partitions);
+
+	set_fault_valid(false);
+
+	k_thread_create(&child_thread, child_stack, K_THREAD_STACK_SIZEOF(child_stack),
+			rw_part_access, NULL, NULL, NULL, 0, K_USER, K_FOREVER);
+	k_thread_name_set(&child_thread, "child_thread");
+	k_mem_domain_add_thread(&test_domain, &child_thread);
+
+	zassert_equal(k_mem_domain_inherit_thread_partitions(&test_domain, &child_thread), -ENOSPC,
+		      "should fail to inherit partitions into a full domain");
+	zassert_equal(test_domain.num_partitions, num_partitions,
+		      "failed call changed the memory domain");
+
+	k_thread_abort(&child_thread);
 }
 
 

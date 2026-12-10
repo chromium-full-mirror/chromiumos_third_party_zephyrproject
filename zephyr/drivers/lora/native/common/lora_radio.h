@@ -25,6 +25,7 @@ enum lora_radio_op {
 	LORA_RADIO_OP_NONE = 0,
 	LORA_RADIO_OP_CONFIG,
 	LORA_RADIO_OP_TX,
+	LORA_RADIO_OP_CAD,
 	LORA_RADIO_OP_CW,
 	LORA_RADIO_OP_RX,
 	LORA_RADIO_OP_RX_DUTY_CYCLE,
@@ -42,9 +43,22 @@ struct lora_radio_ops {
 	uint32_t irq_tx_done;
 	uint32_t irq_rx_done;
 	uint32_t irq_timeout;
+	uint32_t irq_cad_done;
+	uint32_t irq_cad_detected;
 
 	/* The radio sleeps between operations and takes no command then */
 	bool sleeps;
+	/*
+	 * An asynchronous reception, not a duty-cycled one, goes on by itself
+	 * after a packet, so rx_start() is only called again after a failed one
+	 */
+	bool rx_continuous;
+	/*
+	 * Restart an asynchronous reception, not a duty-cycled one, before
+	 * handing the packet to the callback rather than after, so the radio
+	 * is deaf for less time
+	 */
+	bool rx_rearm_before_callback;
 
 	/* Get the radio ready to take commands */
 	int (*wake)(const struct device *dev);
@@ -60,12 +74,17 @@ struct lora_radio_ops {
 
 	/* Optional. Whether the radio can send len bytes as it is configured. */
 	int (*tx_check)(const struct device *dev, uint32_t len);
-	int (*tx_start)(const struct device *dev, const uint8_t *buf, uint32_t len);
+	/* Send len bytes, giving up on them after timeout_ms */
+	int (*tx_start)(const struct device *dev, const uint8_t *buf, uint32_t len,
+			uint32_t timeout_ms);
+
+	/* Optional. Listen once for a LoRa preamble. */
+	int (*cad_start)(const struct device *dev);
 
 	/* Set the radio up for the receptions that follow */
 	int (*rx_prepare)(const struct device *dev);
-	/* Listen for timeout_ms, without limit when 0 */
-	int (*rx_start)(const struct device *dev, uint32_t timeout_ms);
+	/* Listen for one packet, or until stopped when continuous. No timeout either way. */
+	int (*rx_start)(const struct device *dev, bool continuous);
 	/* Listen for rx_ms, sleep for sleep_ms, and over again */
 	int (*rx_duty_cycle_start)(const struct device *dev, uint32_t rx_ms, uint32_t sleep_ms);
 	/* Read the packet behind an RX done interrupt. Returns its length. */
@@ -119,9 +138,19 @@ struct lora_radio_data {
 
 	/* Async TX signal */
 	struct k_poll_signal *tx_async_signal;
+	/* Ends an async TX the radio does not report on in time */
+	struct k_work_delayable tx_watchdog;
+	/* When that is, in ticks of uptime */
+	int64_t tx_deadline;
+
+	/* Async CAD callback */
+	lora_cad_cb cad_cb;
+	void *cad_cb_user_data;
 
 	/* Deferred work for interrupt handling */
 	struct k_work irq_work;
+	/* Queue the work runs on, the system one when NULL; set after lora_radio_init() */
+	struct k_work_q *irq_workq;
 };
 
 void lora_radio_init(const struct device *dev);
@@ -143,6 +172,8 @@ int lora_radio_configure(const struct device *dev, lora_radio_config_fn fn, cons
 int lora_radio_send(const struct device *dev, uint8_t *data_buf, uint32_t data_len);
 int lora_radio_send_async(const struct device *dev, uint8_t *data_buf, uint32_t data_len,
 			  struct k_poll_signal *async);
+int lora_radio_cad(const struct device *dev, k_timeout_t timeout);
+int lora_radio_cad_async(const struct device *dev, lora_cad_cb cb, void *user_data);
 int lora_radio_recv(const struct device *dev, uint8_t *data_buf, uint8_t size,
 		    k_timeout_t timeout, int16_t *rssi, int8_t *snr);
 int lora_radio_recv_async(const struct device *dev, lora_recv_cb cb, void *user_data);
@@ -155,5 +186,40 @@ int lora_radio_test_cw(const struct device *dev, uint32_t frequency, int8_t tx_p
 		       uint16_t duration);
 int lora_radio_rssi(const struct device *dev, int16_t *rssi);
 uint32_t lora_radio_airtime(const struct device *dev, uint32_t data_len);
+
+/**
+ * @brief Time on air of a LoRa packet
+ *
+ * From the Semtech LoRa modem designer's guide.
+ *
+ * @param bw_hz        Bandwidth in Hz
+ * @param sf           Spreading factor
+ * @param cr           Coding rate, 1 to 4 for 4/5 to 4/8
+ * @param preamble_len Preamble length in symbols
+ * @param ldro         Low data rate optimization on
+ * @param explicit_hdr Explicit header on
+ * @param crc          Payload CRC on
+ * @param payload_len  Payload length in bytes
+ *
+ * @return Time on air in milliseconds, rounded to the nearest
+ */
+uint32_t lora_radio_lora_airtime_ms(uint32_t bw_hz, uint8_t sf, uint8_t cr,
+				    uint32_t preamble_len, bool ldro, bool explicit_hdr,
+				    bool crc, uint32_t payload_len);
+
+/**
+ * @brief Time on air of a GFSK packet
+ *
+ * Preamble, sync word, the length header unless the length is fixed, the
+ * payload and the CRC, all at the configured bit rate.
+ *
+ * @param cfg         GFSK configuration
+ * @param data_len    Payload length in bytes, when the length is not fixed
+ * @param header_bits Length of the header of a variable-length packet
+ *
+ * @return Time on air in milliseconds, rounded up
+ */
+uint32_t lora_radio_gfsk_airtime_ms(const struct lora_modem_config_gfsk *cfg,
+				    uint32_t data_len, uint32_t header_bits);
 
 #endif /* ZEPHYR_DRIVERS_LORA_NATIVE_COMMON_LORA_RADIO_H_ */

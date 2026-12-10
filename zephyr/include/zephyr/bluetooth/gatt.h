@@ -17,7 +17,7 @@
  *          information, see @ref bt_gatt_client and @ref bt_gatt_server.
  * @defgroup bt_gatt Generic Attribute Profile (GATT)
  * @since 1.0
- * @version 1.1.0
+ * @version 2.1.0
  * @ingroup bluetooth
  * @{
  */
@@ -537,14 +537,6 @@ struct bt_gatt_authorization_cb {
  * If set, permits indications of a Characteristic Value with acknowledgment.
  */
 #define BT_GATT_CHRC_INDICATE			0x20
-/**
- *  @brief Characteristic Authenticated Signed Writes property.
- *
- *  @deprecated  This API is deprecated.
- *
- *  If set, permits signed writes to the Characteristic Value.
- */
-#define BT_GATT_CHRC_AUTH			0x40 __DEPRECATED_MACRO
 /**
  *  @brief Characteristic Extended Properties property.
  *
@@ -1447,6 +1439,13 @@ ssize_t bt_gatt_attr_read_cpf(struct bt_conn *conn,
 
 /** @brief Notification complete result callback.
  *
+ *  Runs once a notification or Write Without Response has been sent.
+ *
+ *  The callback does not run if the PDU is dropped before it is sent, for
+ *  example if the connection is lost while PDUs are still queued. If the
+ *  callback releases a resource, also release it in
+ *  @ref bt_conn_cb.disconnected in case the callback never runs.
+ *
  *  @param conn Connection object.
  *  @param user_data Data passed in by the user.
  */
@@ -1487,7 +1486,8 @@ struct bt_gatt_notify_params {
  *
  *  This function works in the same way as @ref bt_gatt_notify.
  *  With the addition that after sending the notification the
- *  callback function will be called.
+ *  callback function will be called. The callback is not called if the
+ *  connection is lost first, see @ref bt_gatt_complete_func_t.
  *
  *  The callback runs in a thread context, never in an ISR; see
  *  @rstref{Callback execution contexts <bluetooth_callback_contexts>}.
@@ -1828,6 +1828,9 @@ struct bt_gatt_exchange_params {
  *  by @kconfig{CONFIG_BT_ATT_TX_COUNT}.
  *
  *  @retval -EALREADY The MTU exchange procedure has been already performed.
+ *
+ *  @retval -ENOTSUP @p conn is not an LE connection. On BR/EDR the ATT_MTU is
+ *  negotiated by L2CAP configuration.
  */
 int bt_gatt_exchange_mtu(struct bt_conn *conn,
 			 struct bt_gatt_exchange_params *params);
@@ -2200,7 +2203,8 @@ int bt_gatt_write(struct bt_conn *conn, struct bt_gatt_write_params *params);
  *
  *  This function works in the same way as @ref bt_gatt_write_without_response.
  *  With the addition that after sending the write the callback function will be
- *  called.
+ *  called. The callback is not called if the connection is lost first, see
+ *  @ref bt_gatt_complete_func_t.
  *
  *  The callback runs in a thread context, never in an ISR; see
  *  @rstref{Callback execution contexts <bluetooth_callback_contexts>}.
@@ -2211,11 +2215,15 @@ int bt_gatt_write(struct bt_conn *conn, struct bt_gatt_write_params *params);
  *  @param handle Attribute handle.
  *  @param data Data to be written.
  *  @param length Data length.
- *  @param sign Whether to sign data.
+ *  @param sign Must be false unless the connection is encrypted, since data
+ *  signing was removed in Bluetooth Core Specification 6.3. Has no effect on
+ *  an encrypted connection.
  *  @param func Transmission complete callback.
  *  @param user_data User data to be passed back to callback.
  *
  *  @retval 0 Successfully queued request.
+ *
+ *  @retval -ENOTSUP Signing requested on a connection that is not encrypted.
  *
  *  @retval -ENOMEM ATT request queue is full and blocking would cause deadlock.
  *  Allow a pending request to resolve before retrying, or call this function
@@ -2236,9 +2244,13 @@ int bt_gatt_write_without_response_cb(struct bt_conn *conn, uint16_t handle,
  *  @param handle Attribute handle.
  *  @param data Data to be written.
  *  @param length Data length.
- *  @param sign Whether to sign data.
+ *  @param sign Must be false unless the connection is encrypted, since data
+ *  signing was removed in Bluetooth Core Specification 6.3. Has no effect on
+ *  an encrypted connection.
  *
  *  @retval 0 Successfully queued request.
+ *
+ *  @retval -ENOTSUP Signing requested on a connection that is not encrypted.
  *
  *  @retval -ENOMEM ATT request queue is full and blocking would cause deadlock.
  *  Allow a pending request to resolve before retrying, or call this function

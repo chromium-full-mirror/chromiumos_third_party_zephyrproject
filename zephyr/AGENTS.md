@@ -36,6 +36,16 @@ do not rely on this digest or on training data alone.
 - Change what the task needs, which can mean refactoring the code a fix touches, but keep
   unrelated reformatting, renames and cleanups out of the change; style is enforced on new or
   modified lines only. A wider cleanup is a separate PR.
+- Add a test to a change only when it earns its place there: it is code that reviewers read and
+  maintainers keep working for as long as it exists. New functionality and changes to a feature's
+  behavior earn theirs, and so does a fix for a hardware agnostic bug unless its test would cost
+  far more than the regression it guards against (`doc/contribute/contributor_expectations.rst`).
+  For any other change, name the failure a test would catch and weigh how likely and how harmful
+  that failure is, and whether an existing test or build already catches it, against the test's
+  size, its scaffolding and its ties to internals that may change. Add the smallest test of the
+  intended behavior when that is worth the cost; otherwise leave it out of the change. This limits
+  what is submitted, not how you verify your work: a test written only for that does not have to
+  be part of it.
 
 ## Build and test
 
@@ -170,6 +180,12 @@ Complete lists: `doc/contribute/style/code.rst`, `doc/contribute/coding_guidelin
   branches must compile, so declarations in headers stay unconditional (guideline Rule A.1).
   Use the preprocessor only for real memory or ABI differences, and follow the surrounding
   file's pattern for small edits.
+- Use Zephyr's standard helpers instead of hand-rolling them: `min()`/`max()`/`clamp()` from
+  `<zephyr/sys/minmax.h>` evaluate arguments once (not usable in constant expressions or C++);
+  use `MIN()`/`MAX()`/`CLAMP()` from `<zephyr/sys/util.h>` for constant expressions or
+  side-effect-free arguments. Log failed `device_is_ready()` checks with
+  `LOG_ERR_DEVICE_NOT_READY(dev)` / `LOG_WRN_DEVICE_NOT_READY(dev)` (or the `LOG_INST_*`
+  variants) from `<zephyr/device.h>`.
 - Public symbols carry their subsystem prefix (`k_`, `sys_`, `net_`, `bt_`, `i2c_`, ...). Public
   functions have Doxygen with a brief description, `@param` and `@retval <value> <text>` for
   each discrete return value, success first: `@retval -EINVAL Invalid argument`, not "if the

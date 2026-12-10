@@ -50,6 +50,13 @@ Libraries / Subsystems
     :kconfig:option:`CONFIG_EXTRA_EXCEPTION_INFO` is enabled. The gdbstub
     coredump decoder was updated accordingly.
 
+  * RV64 RAM images can carry a :ref:`RISC-V boot Image header <riscv-boot-image>`
+    for loaders such as Xen.
+
+  * RISC-V supervisor-mode software can query the active SBI provider for
+    its version and supported extensions, including when using Zephyr's
+    built-in machine-mode runtime.
+
   * xtensa: Thread-local storage can now be used on cores without a THREADPTR
     register, such as sample_controller32, by enabling
     :kconfig:option:`CONFIG_XTENSA_EMULATED_TLS`. Userspace is not supported in
@@ -58,18 +65,38 @@ Libraries / Subsystems
 * Bluetooth
 
   * Added a HID Service server (:kconfig:option:`CONFIG_BT_HIDS`), the service
-    the HID Device role of the HID over GATT Profile is built on.
+    the HID Device role of the HID over GATT Profile is built on. It tracks the
+    Protocol Mode and the Suspend state of each Host, read with
+    :c:func:`bt_hids_protocol_mode_get` and :c:func:`bt_hids_suspend_state_get`,
+    and has the Boot Keyboard and Boot Mouse Reports, which the HID Service makes
+    mandatory for a keyboard and for a mouse.
   * :c:func:`bt_addr_matches_irk` is now public, so a scanner can check whether a
     resolvable private address was generated from an IRK it holds.
   * PACS exposes the audio locations through :c:func:`bt_pacs_get_location` and
     reports changes to a registered :c:struct:`bt_pacs_cb`.
   * :c:func:`bt_l2cap_server_unregister` removes a registered L2CAP server.
+  * The host can request the lowest ACL frame space on connection establishment, for any
+    combination of the 1M, 2M and Coded PHYs
+    (:kconfig:option:`CONFIG_BT_AUTO_FRAME_SPACE_UPDATE_1M`,
+    :kconfig:option:`CONFIG_BT_AUTO_FRAME_SPACE_UPDATE_2M`,
+    :kconfig:option:`CONFIG_BT_AUTO_FRAME_SPACE_UPDATE_CODED`), selectable per role
+    (:kconfig:option:`CONFIG_BT_AUTO_FRAME_SPACE_UPDATE_CENTRAL`,
+    :kconfig:option:`CONFIG_BT_AUTO_FRAME_SPACE_UPDATE_PERIPHERAL`).
   * :c:member:`bt_gatt_cb.execute_write_ended` tells the application how an Execute
     Write Request ended: whether the client's prepared values were written, cancelled,
     or discarded after a write failed.
+  * Added experimental support for Decision-Based Advertising Filtering
+    (:kconfig:option:`CONFIG_BT_DECISION_BASED_ADV_FILTERING`), see :c:group:`bt_le_decision`.
   * The ``bt_mcp_media_control_server_`` API controls the local media player and
     replaces the removed ``media_proxy_`` API, see the :ref:`migration guide
     <migration_4.6>`.
+  * With :kconfig:option:`CONFIG_BT_CLASSIC` the Host also runs on BR/EDR-only and
+    on LE-only Controllers, so one build serves whichever transports the
+    Controller supports. The APIs of a transport the Controller does not
+    support return ``-ENOTSUP``.
+  * GATT over BR/EDR (:kconfig:option:`CONFIG_BT_ATT_BR`): the GATT client and
+    server work on BR/EDR connections, over an ATT bearer on the ATT PSM. See
+    :ref:`bt_gatt_over_br`.
 
 * Display
 
@@ -92,6 +119,13 @@ Libraries / Subsystems
     :c:member:`i3c_config_controller.tcas_ps` and the ``tcas-ps`` controller
     Devicetree property.
 
+* Interrupts
+
+  * :kconfig:option:`CONFIG_MAX_IRQ_PER_2ND_LEVEL_AGGREGATOR` and
+    :kconfig:option:`CONFIG_MAX_IRQ_PER_3RD_LEVEL_AGGREGATOR` size the 2nd and 3rd level
+    aggregator windows in the software ISR table independently. Both default to
+    :kconfig:option:`CONFIG_MAX_IRQ_PER_AGGREGATOR`.
+
 * Libc
 
   * ``zephyr_write_stdout()`` no longer converts LF to CRLF. Backends that
@@ -106,10 +140,12 @@ Libraries / Subsystems
 
 * LoRaWAN
 
-  * The native backend now supports the KR920, AS923 and US915 regions
-    (:kconfig:option:`CONFIG_LORAWAN_REGION_KR920`,
+  * The native backend now supports the KR920, AS923, US915, RU864 and AU915
+    regions (:kconfig:option:`CONFIG_LORAWAN_REGION_KR920`,
     :kconfig:option:`CONFIG_LORAWAN_REGION_AS923`,
-    :kconfig:option:`CONFIG_LORAWAN_REGION_US915`).
+    :kconfig:option:`CONFIG_LORAWAN_REGION_US915`,
+    :kconfig:option:`CONFIG_LORAWAN_REGION_RU864`,
+    :kconfig:option:`CONFIG_LORAWAN_REGION_AU915`).
   * The LoRaWAN services restore the device class that was in use before a
     multicast class C session started, instead of always reverting to class A.
     The current class can be read with :c:func:`lorawan_get_class`.
@@ -119,6 +155,11 @@ Libraries / Subsystems
   * The UDP SMP transport can require a client certificate on its DTLS connections
     (:kconfig:option:`CONFIG_MCUMGR_TRANSPORT_UDP_DTLS_CLIENT_AUTH`), so that only clients
     signed by the CA the application provides can send SMP commands.
+
+* Management
+
+  * MCUmgr: an application can connect a bridge between two SMP transports with
+    :c:func:`transport_mgmt_connect_bridge`, as the transport management connect command does.
 
 * Mbed TLS
 
@@ -131,12 +172,25 @@ Libraries / Subsystems
   * TF-PSA-Crypto was updated to version 1.1.2. Release notes (including security fixes) can be
     found `here <https://github.com/Mbed-TLS/TF-PSA-Crypto/releases/tag/tf-psa-crypto-1.1.2>`_.
 
+* Network buffers
+
+  * :c:macro:`NET_BUF_POOL_FIXED_ALIGN_DEFINE` defines a fixed pool whose buffer data is aligned
+    to a given alignment. The data of heap pool buffers is now aligned for any type
+    (``max_align_t``), which costs a few bytes of heap per buffer.
+
 * Networking
 
+  * ARP: the number of packets queued for an unresolved neighbour is now bounded by
+    :kconfig:option:`CONFIG_NET_ARP_PENDING_MAX` (default 3). When the queue is full,
+    the oldest queued packet is dropped, so an unreachable neighbour can no longer
+    exhaust the global TX net_pkt pool.
   * :kconfig:option:`CONFIG_NET_DHCPV6_START_ON_RA` starts the DHCPv6 client
     automatically from the M and O flags of received Router Advertisements, in
     stateful mode with the M flag and in stateless mode (Information-request
     only) with the O flag.
+  * Ethernet interfaces can authenticate to the network with IEEE 802.1X and EAP-TLS. The
+    interface stays dormant until the bridge port is authorized. See
+    :ref:`ethernet_8021x_interface` and :ref:`eap_peer_interface`.
   * HTTP server: accepted connections now have ``TCP_NODELAY`` set, so a response
     sent in several pieces (every TLS response, every websocket frame) is no
     longer held back by the client's delayed acknowledgements. Applications that
@@ -145,6 +199,9 @@ Libraries / Subsystems
   * HTTP server: HTTPS services no longer run the TLS handshake inside ``accept()``. A client that
     opens a connection and then stalls its handshake used to stop the whole server, HTTP services
     included, for up to :kconfig:option:`CONFIG_NET_SOCKETS_TLS_CONNECT_TIMEOUT` per connection.
+  * The :ref:`IEEE 1588 PTP stack <ptp_interface>` can join a domain selected at build time and
+    filters received messages by domain number. PTP instances using different domain numbers can
+    share a network.
   * The native network stack runs its protocol timers and deferred work on a dedicated work queue
     instead of the system work queue, so that a slow system work queue item no longer delays DHCP,
     Neighbor Discovery, address conflict detection or DNS timeouts, and the stack no longer holds
@@ -153,6 +210,12 @@ Libraries / Subsystems
   * The connection manager tracks name resolution readiness, see
     :ref:`conn_mgr_monitoring_dns`: :c:macro:`NET_EVENT_L4_DNS_READY`,
     :c:macro:`NET_EVENT_L4_DNS_LOST` and :c:func:`conn_mgr_dns_is_ready`.
+  * :c:func:`net_url_parse` splits a URL into its components without copying, with helpers
+    to copy a component or the HTTP request target into a buffer and to compare the scheme.
+    See :ref:`net_url_interface`.
+  * :c:func:`net_sockaddr_copy` copies an IPv4 or IPv6 socket address into a
+    :c:struct:`net_sockaddr_storage`, reading only as many bytes of the source as its
+    family defines.
   * Threads can block until the network is ready with :c:func:`conn_mgr_wait_ready`,
     instead of tracking connection manager events, see :ref:`conn_mgr_monitoring_waiting`.
     With a ``last_seen`` value, it also paces retries after a failed connection attempt.
@@ -166,11 +229,34 @@ Libraries / Subsystems
     applications that use the first result now connect over IPv6 when it is
     usable. :kconfig:option:`CONFIG_NET_SOCKETS_DNS_PREFER_IPV4` restores the
     preference of IPv4, see the :ref:`migration guide <migration_4.6>`.
+  * The DHCPv4 client supports the IPv6-Only Preferred option (:rfc:`8925`), enabled with
+    :kconfig:option:`CONFIG_NET_DHCPV4_OPTION_IPV6_ONLY_PREFERRED`. On an IPv6-mostly network
+    the client then requests no IPv4 address for the time the server gives and raises
+    :c:macro:`NET_EVENT_IPV4_DHCP_V6ONLY`. :c:func:`net_dhcpv4_set_ipv6_only_capable` selects
+    the interfaces that can run without IPv4.
+  * UDP sockets can send several datagrams with one call with the ``UDP_SEGMENT`` socket option
+    or control message, as on Linux, when the experimental
+    :kconfig:option:`CONFIG_NET_UDP_GSO` is enabled. The stack handles the call once and splits
+    it into datagrams before they are queued for the network driver. A driver that can split
+    such blocks itself declares it with :c:func:`net_if_set_gso_limits`. zperf sends several
+    datagrams per call with the ``-g`` option of ``zperf udp upload``, see :ref:`zperf`.
   * Added the :ref:`STUN <stun_interface>` library, a codec for the messages of
     :rfc:`8489` with the attributes of ICE (:rfc:`8445`): parsing, building,
     MESSAGE-INTEGRITY, FINGERPRINT and the address attributes. A device finds out
     its public address with the Binding transaction, the blocking socket client
     or the ``net stun`` shell commands.
+
+  * QUIC: an application can reset the sending part of a stream with an application error
+    code, and read the code the peer reset a stream with, through the
+    :c:enumerator:`ZSOCK_QUIC_SO_STREAM_RESET` and
+    :c:enumerator:`ZSOCK_QUIC_SO_STREAM_PEER_RESET_CODE` socket options. An application
+    protocol such as HTTP/3 ends a request or a response this way.
+
+  * New :ref:`multiprotocol HTTP client <http_client_multiprotocol_interface>`
+    (:kconfig:option:`CONFIG_HTTP_CLIENT_MULTIPROTOCOL`), a client API meant to
+    cover HTTP/1.1, HTTP/2 and HTTP/3 over pluggable transports, with any number
+    of requests per connection in a synchronous or an asynchronous mode. HTTP/2
+    over TCP and TLS is supported in this release.
 
   * OCPP: the charge point can authenticate to the central system with HTTP Basic
     authentication (:kconfig:option:`CONFIG_OCPP_BASIC_AUTH`), with the credentials set in the
@@ -178,6 +264,7 @@ Libraries / Subsystems
     point authentication of the security profiles 1 and 2 of the OCPP 1.6 security
     whitepaper. Their ``AuthorizationKey`` configuration key is not implemented, see
     :ref:`ocpp_basic_auth`.
+  * mDNS: Reverse lookups are now answered.
 
   * Ethernet bridge
 
@@ -201,12 +288,24 @@ Libraries / Subsystems
       :c:enumerator:`ETHERNET_HW_STP_PORT_STATE` capability and takes the port state and FDB
       flushes from the protocol.
 
-  * The ``local_in`` packet filter rules can match UDP and TCP packets by source or destination
-    port with :c:macro:`NPF_UDP_SRC_PORT_MATCH`, :c:macro:`NPF_UDP_DST_PORT_MATCH`,
-    :c:macro:`NPF_TCP_SRC_PORT_MATCH` and :c:macro:`NPF_TCP_DST_PORT_MATCH`, and TCP segments by
-    the flags of their header with :c:macro:`NPF_TCP_FLAGS_MATCH`, see
-    :ref:`net_pkt_filter_interface`. A rule list can thus, for example, drop the TCP connection
-    requests to all but some ports.
+  * Packet filter
+
+    * The ``local_in`` rules can match UDP and TCP packets by source or destination port with
+      :c:macro:`NPF_UDP_SRC_PORT_MATCH`, :c:macro:`NPF_UDP_DST_PORT_MATCH`,
+      :c:macro:`NPF_TCP_SRC_PORT_MATCH` and :c:macro:`NPF_TCP_DST_PORT_MATCH`, and TCP segments
+      by the flags of their header with :c:macro:`NPF_TCP_FLAGS_MATCH`. A rule list can thus,
+      for example, drop the TCP connection requests to all but some ports.
+    * The ``local_in`` rules are now applied to received ICMPv4, ICMPv6 and IGMP packets as
+      well, see the :ref:`migration guide <migration_4.6>`. They can match them with
+      :c:macro:`NPF_ICMPV4_MATCH`, :c:macro:`NPF_ICMPV6_MATCH`,
+      :c:macro:`NPF_ICMPV4_TYPE_MATCH`, :c:macro:`NPF_ICMPV6_TYPE_MATCH` and
+      :c:macro:`NPF_IGMP_MATCH`, for example to drop echo requests or router advertisements on
+      an interface.
+
+    See :ref:`net_pkt_filter_interface`.
+
+  * The ICMP message types are now defined in the public
+    :zephyr_file:`include/zephyr/net/icmp.h` header.
 
   * TCP can scale its window (RFC 7323) when :kconfig:option:`CONFIG_NET_TCP_WINDOW_SCALE` is
     enabled, so a connection can use send and receive windows above 64 KB. The window size
@@ -218,6 +317,12 @@ Libraries / Subsystems
     window. The RTO is kept between :kconfig:option:`CONFIG_NET_TCP_MIN_RTO` and
     :kconfig:option:`CONFIG_NET_TCP_MAX_RTO`. The retransmissions, and so the time until an
     unanswered connection fails with ``-ETIMEDOUT``, grow with the RTO of the connection.
+  * TCP can send the payload of a segment from views into its send queue instead of copying it a
+    second time, when :kconfig:option:`CONFIG_NET_TCP_TX_SEGMENT_VIEWS` is enabled. The option
+    is disabled by default. Only interfaces whose driver allows it with
+    :c:func:`net_if_set_tx_sg_frags` use views, at present NXP ENET and loopback. With the option
+    enabled, network drivers and L2 code must not write into the payload of a packet they send,
+    nor pad a frame by adding to the tailroom of its fragments.
   * TCP uses the SACK blocks of the peer when it retransmits (:rfc:`6675`): after a loss it
     resends only the data the peer reports missing, and repairs several losses in one window
     without waiting for the retransmission timer. :kconfig:option:`CONFIG_NET_TCP_SACK` now
@@ -233,6 +338,13 @@ Libraries / Subsystems
       :kconfig:option:`CONFIG_WIFI_MGMT_PMKSA_EXPORT`. New requests query and selectively flush
       the cache, and new events report added and removed entries. The hostap backend
       implements import, export, and selective flush. (:github:`115470`)
+    * A connect request with a timeout no longer reports
+      :c:enumerator:`WIFI_STATUS_CONN_AP_NOT_FOUND` for every connect scan that misses the AP.
+      If the AP is still not found when the timeout expires, the request ends with
+      :c:enumerator:`WIFI_STATUS_CONN_AP_NOT_FOUND` instead of
+      :c:enumerator:`WIFI_STATUS_CONN_TIMEOUT`. The supplicant's own reconnect attempts no
+      longer report AP not found after every scan. Connect requests without a timeout are not
+      affected. (:github:`127474`)
 
 * PTP Clock
 
@@ -268,12 +380,24 @@ Libraries / Subsystems
     command was run without that argument and its remaining arguments, which usually failed
     with a wrong argument count.
 
+* zbus
+
+  * Channel operations, observer notifications, subscriber wake-ups and async listener
+    callbacks can be traced with :kconfig:option:`CONFIG_TRACING_ZBUS`, and the CTF backend
+    records them, see :ref:`zbus_tracing`.
+
 Devicetree
 **********
 
 * New ``var-uint64`` binding property type for variable-length unsigned integers of up to 64
   bits, encoded as one cell (32-bit) or two cells (64-bit, high word first) and read with a scalar
   ``DT_PROP`` macro.
+
+* Counter alarm channels can be referenced from devicetree with a ``counter-alarms`` specifier, for
+  counter nodes that set ``#counter-alarm-cells``. A consumer reads it into a
+  :c:struct:`counter_alarm_dt_spec` with :c:macro:`COUNTER_ALARM_DT_SPEC_GET` and passes it to
+  :c:func:`counter_set_channel_alarm_dt`, so that the channel assignment is made in the devicetree
+  instead of in the driver.
 
 * :dtcompatible:`gnss-nmea-generic` supports optional enable and reset GPIOs, with configurable
   reset pulse and wake-up delays.
@@ -295,6 +419,11 @@ Devicetree
   Configure the optional ``cd-gpios`` property in :dtcompatible:`espressif,esp32-sdhc-slot`.
   An optional sleep pinctrl state controls the signal pins while card power is off.
 
+* On NXP RW61x, the wakeup routes used by the PM, wireless and RD button
+  samples can be configured through ``wakeup-ctrls`` using named wakeup
+  source specifiers. Peripheral alarm, interrupt and pin configuration remain separate
+  from wakeup routing.
+
 Other notable changes
 *********************
 
@@ -303,6 +432,12 @@ Other notable changes
   * ARM Cortex-A/R: with :kconfig:option:`CONFIG_USE_SWITCH`, ISRs run in SYS mode and nested
     interrupts use the interrupt stack, which fixes return address corruption by a nested IRQ
     (:github:`122601`).
+
+* Boards
+
+  * :zephyr:board:`STM32L496G-DISCO <stm32l496g_disco>` supports the 1.54 inch 240x240 ST7789V TFT
+    display, connected over the FMC parallel interface, and its capacitive touch panel. The display
+    accepts RGB565 pixels only; other pixel formats are not supported on this interface yet.
 
 * Bluetooth
 
@@ -331,6 +466,20 @@ Other notable changes
     :kconfig:option:`CONFIG_SCHED_CPU_MASK_DEFAULT_SINGLE_CPU`. A thread's mask can be widened with
     :c:func:`k_thread_cpu_mask_enable` while it is not runnable (before it is started, or while
     it is blocked or suspended).
+
+* NXP
+
+  * RW610 and RW612 SoC clock initialization now applies SVC voltage and
+    voltage-sensor thresholds before raising the CPU clock, including PM3
+    recovery. This applies to all RW6xx boards using the default clock
+    initialization, including builds without system power management. See the
+    :ref:`migration guide <migration_4.6>` for downstream voltage configuration.
+
+* Sensors
+
+  * :dtcompatible:`bosch,bme680` also supports the BME688 and BME690, detected at runtime from
+    the variant ID register, including the BME690 compensation and the high-range gas
+    measurement of both parts.
 
 ..
   Any more descriptive subsystem or driver changes. Do you really want to write

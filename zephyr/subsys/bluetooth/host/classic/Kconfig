@@ -229,6 +229,16 @@ config BT_L2CAP_BR_MONITOR_TIMEOUT
 	  a maximum of 12000 milliseconds.
 endif # BT_L2CAP_RET_FC
 
+config BT_ATT_BR
+	bool "ATT over BR/EDR [EXPERIMENTAL]"
+	select EXPERIMENTAL
+	help
+	  Enable the Unenhanced ATT bearer over BR/EDR, an L2CAP channel on the
+	  ATT PSM (0x001F) in Basic mode. GATT client and server procedures can
+	  then be used on BR/EDR connections. The ATT_MTU is the result of the
+	  L2CAP configuration and the Exchange MTU procedure is not supported
+	  on this bearer.
+
 config BT_RFCOMM
 	bool "Bluetooth RFCOMM protocol support [EXPERIMENTAL]"
 	select EXPERIMENTAL
@@ -799,6 +809,12 @@ config BT_DEFAULT_ROLE_SWITCH_ENABLE
 	help
 	  This option sets the controller's default link policy to
 	  enable/disable the role switch.
+
+config BT_DEFAULT_SNIFF_MODE_ENABLE
+	bool "Default Bluetooth Sniff Mode Enable/Disable State"
+	help
+	  This option sets the controller's default link policy to
+	  enable/disable the sniff mode.
 
 config BT_POWER_MODE_CONTROL
 	bool "Bluetooth Power Mode Control(Active/Sniff)"

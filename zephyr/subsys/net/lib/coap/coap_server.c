@@ -20,6 +20,8 @@ LOG_MODULE_DECLARE(net_coap, CONFIG_COAP_LOG_LEVEL);
 #include <zephyr/sys/fdtable.h>
 #include <zephyr/zvfs/eventfd.h>
 
+#include "coap_internal.h"
+
 #if defined(CONFIG_COAP_OSCORE)
 #include <psa/crypto.h>
 #include <zephyr/net/coap_oscore.h>
@@ -155,6 +157,18 @@ static int coap_service_send_internal(const struct coap_service *service,
 				      struct coap_oscore_protect_params *oscore_params);
 
 #if defined(CONFIG_COAP_OSCORE)
+/* An Empty Acknowledgment or Reset belongs to the messaging layer, which OSCORE
+ * does not protect (RFC 8613, section 4.2). The Code field is compared as
+ * received: coap_header_get_code() reports a code it does not know as 0.00.
+ */
+static bool is_empty_ack_or_reset(const struct coap_packet *cpkt)
+{
+	uint8_t type = coap_header_get_type(cpkt);
+
+	return cpkt->data[1] == COAP_CODE_EMPTY &&
+	       (type == COAP_TYPE_ACK || type == COAP_TYPE_RESET);
+}
+
 static int init_error_response_packet(struct coap_packet *response,
 				      const struct coap_packet *request, uint8_t code, uint8_t *buf,
 				      size_t buf_len)
@@ -162,17 +176,30 @@ static int init_error_response_packet(struct coap_packet *response,
 	uint8_t token[COAP_TOKEN_MAX_LEN];
 	uint8_t tkl = coap_header_get_token(request, token);
 	uint16_t id = coap_header_get_id(request);
-	uint8_t type = (coap_header_get_type(request) == COAP_TYPE_CON) ? COAP_TYPE_ACK
-									: COAP_TYPE_NON_CON;
+	uint8_t request_type = coap_header_get_type(request);
+	uint8_t type = (request_type == COAP_TYPE_CON) ? COAP_TYPE_ACK : COAP_TYPE_NON_CON;
+
+	/* RFC 7252, section 4.2: an Acknowledgment or Reset is never answered. */
+	if (request_type == COAP_TYPE_ACK || request_type == COAP_TYPE_RESET) {
+		return -EINVAL;
+	}
 
 	return coap_packet_init(response, buf, buf_len, COAP_VERSION_1, type, tkl, token, code, id);
 }
 
+/* Send an error response. It is protected with ctx, or sent as a plain CoAP
+ * message if ctx is NULL.
+ */
 static int send_error_response(const struct coap_service *service,
 			       const struct coap_packet *request, uint8_t code,
 			       const struct net_sockaddr *client_addr,
-			       net_socklen_t client_addr_len, uint8_t *buf, size_t buf_len)
+			       net_socklen_t client_addr_len, uint8_t *buf, size_t buf_len,
+			       struct coap_oscore_context *ctx)
 {
+	struct coap_oscore_protect_params oscore_params = {
+		.mode = (ctx != NULL) ? OSCORE_PROTECT_FORCE : OSCORE_PROTECT_SKIP,
+		.ctx = ctx,
+	};
 	struct coap_packet response;
 	int ret;
 
@@ -181,10 +208,6 @@ static int send_error_response(const struct coap_service *service,
 		return ret;
 	}
 
-	struct coap_oscore_protect_params oscore_params = {
-		.mode = OSCORE_PROTECT_SKIP,
-		.ctx = NULL,
-	};
 	return coap_service_send_internal(service, &response, client_addr, client_addr_len, NULL,
 					  &oscore_params);
 }
@@ -287,6 +310,31 @@ static int coap_service_remove_observer(const struct coap_service *service,
 	}
 
 	return 0;
+}
+
+/* RFC 7252, section 4.2: a Reset is Empty, and an Acknowledgment is Empty or
+ * carries a response. Anything else is silently ignored.
+ */
+static bool ack_or_reset_is_valid(const struct coap_packet *cpkt, uint8_t type)
+{
+	uint8_t code = coap_header_get_raw_code(cpkt);
+	uint8_t code_class = code >> 5;
+
+	if (code == COAP_CODE_EMPTY) {
+		return true;
+	}
+
+	return type == COAP_TYPE_ACK && (code_class == 2U || code_class == 4U || code_class == 5U);
+}
+
+/* Class 0 with a non-zero detail is a request, also when the method is unknown,
+ * which is answered with an error response rather than a Reset.
+ */
+static bool code_is_request(const struct coap_packet *cpkt)
+{
+	uint8_t code = coap_header_get_raw_code(cpkt);
+
+	return code != COAP_CODE_EMPTY && (code >> 5) == 0U;
 }
 
 static int coap_server_process(int sock_fd)
@@ -419,12 +467,33 @@ static int coap_server_process(int sock_fd)
 		return ret;
 	}
 
-	/* RFC 7252 Section 5.4.1: Check for unsupported critical options before processing.
-	 * This must happen before any OSCORE-specific logic to ensure fail-closed behavior.
+	/* RFC 7252, section 3: a message with an unknown version number is
+	 * silently ignored.
 	 */
+	if (coap_header_get_version(&request) != COAP_VERSION_1) {
+		LOG_DBG("Ignoring message with unknown version %u",
+			coap_header_get_version(&request));
+		return 0;
+	}
+
 	uint16_t unsupported_opt;
 
-	ret = coap_check_unsupported_critical_options(&request, &unsupported_opt);
+#if defined(CONFIG_COAP_OSCORE)
+	request_has_oscore = coap_oscore_msg_has_oscore(&request);
+#endif
+
+	if (request_has_oscore && coap_packet_is_request(&request)) {
+		/* RFC 8613 Section 8.2: the outer Class E options of an OSCORE request
+		 * are discarded, so its options are checked once it is decrypted.
+		 */
+		ret = 0;
+	} else {
+		/* RFC 7252 Section 5.4.1: Check for unsupported critical options before
+		 * processing.
+		 */
+		ret = coap_check_unsupported_critical_options(&request, &unsupported_opt);
+	}
+
 	if (ret == -ENOTSUP) {
 		/* RFC 7252 Section 5.4.1: Handle unrecognized critical option */
 		uint8_t msg_type = coap_header_get_type(&request);
@@ -508,9 +577,6 @@ static int coap_server_process(int sock_fd)
 	service->data->current_local_ifindex = local_ifindex;
 
 	type = coap_header_get_type(&request);
-#if defined(CONFIG_COAP_OSCORE)
-	request_has_oscore = coap_oscore_msg_has_oscore(&request);
-#endif
 
 	if (received > sizeof(buf) ||
 	    (!request_has_oscore && received > CONFIG_COAP_SERVER_MESSAGE_SIZE)) {
@@ -567,7 +633,8 @@ static int coap_server_process(int sock_fd)
 		 */
 		LOG_WRN("OSCORE request on non-OSCORE service %s, rejecting", service->name);
 		(void)send_error_response(service, &request, COAP_RESPONSE_CODE_BAD_OPTION,
-					  net_sad(&client_addr), client_addr_len, buf, sizeof(buf));
+					  net_sad(&client_addr), client_addr_len, buf, sizeof(buf),
+					  NULL);
 		ret = -ENOTSUP;
 		goto unlock;
 	}
@@ -589,13 +656,19 @@ static int coap_server_process(int sock_fd)
 				(void)send_oscore_echo_challenge(
 					service, &request, net_sad(&client_addr), client_addr_len,
 					buf, sizeof(buf), oscore_ctx);
+			} else if ((ret == -ENOTSUP) &&
+				   (coap_header_get_type(&request) != COAP_TYPE_CON)) {
+				/* RFC 7252 Section 5.4.1: a NON request with a repeated or
+				 * too long OSCORE option is rejected silently.
+				 */
+				LOG_DBG("Rejected NON request with a bad OSCORE option");
 			} else {
 				/* RFC 8613 Section 8.2: OSCORE errors are sent as simple CoAP
 				 * responses without OSCORE processing
 				 */
 				(void)send_error_response(service, &request, error_code,
 							  net_sad(&client_addr), client_addr_len,
-							  buf, sizeof(buf));
+							  buf, sizeof(buf), NULL);
 			}
 			goto unlock;
 		}
@@ -610,6 +683,25 @@ static int coap_server_process(int sock_fd)
 		}
 
 		LOG_DBG("OSCORE request verified and decrypted");
+
+		/* The options of the inner message are only visible now. */
+		ret = coap_check_unsupported_critical_options(&request, &unsupported_opt);
+		if (ret == -ENOTSUP) {
+			LOG_WRN("Unsupported critical option %u in OSCORE request",
+				unsupported_opt);
+
+			if (coap_header_get_type(&request) == COAP_TYPE_CON) {
+				/* RFC 8613 Section 8.2: an error from processing a
+				 * verified request is sent as a protected response.
+				 */
+				(void)send_error_response(service, &request,
+							  COAP_RESPONSE_CODE_BAD_OPTION,
+							  net_sad(&client_addr), client_addr_len,
+							  buf, sizeof(buf), oscore_ctx);
+			}
+
+			goto unlock;
+		}
 
 		/* RFC 8613 Section 8.3: Track OSCORE exchanges to protect responses */
 		uint8_t token[COAP_TOKEN_MAX_LEN];
@@ -629,7 +721,7 @@ static int coap_server_process(int sock_fd)
 						service, &request,
 						COAP_RESPONSE_CODE_SERVICE_UNAVAILABLE,
 						net_sad(&client_addr), client_addr_len, buf,
-						sizeof(buf));
+						sizeof(buf), oscore_ctx);
 					ret = -ENOMEM;
 					goto unlock;
 				}
@@ -643,10 +735,11 @@ static int coap_server_process(int sock_fd)
 				oscore_ctx; /* persists into observer via coap_observer_init */
 		}
 
-	} else if (service->oscore_required) {
+	} else if (service->oscore_required && !is_empty_ack_or_reset(&request)) {
 		LOG_WRN("Service requires OSCORE but request is not protected");
 		(void)send_error_response(service, &request, COAP_RESPONSE_CODE_UNAUTHORIZED,
-					  net_sad(&client_addr), client_addr_len, buf, sizeof(buf));
+					  net_sad(&client_addr), client_addr_len, buf, sizeof(buf),
+					  NULL);
 		ret = -EACCES;
 		goto unlock;
 	}
@@ -654,10 +747,24 @@ static int coap_server_process(int sock_fd)
 
 	type = coap_header_get_type(&request);
 
-	pending = coap_pending_received(&request, service->data->pending, MAX_PENDINGS);
-	if (pending) {
-		switch (type) {
-		case COAP_TYPE_RESET:
+	if (type == COAP_TYPE_ACK || type == COAP_TYPE_RESET) {
+		if (!ack_or_reset_is_valid(&request, type)) {
+			LOG_WRN("Ignoring type %d with code 0x%02x", type,
+				coap_header_get_raw_code(&request));
+			ret = -EINVAL;
+			goto unlock;
+		}
+
+		/* RFC 7252, section 4.4: matched by message ID and endpoint. */
+		pending = coap_pending_received_from(&request, net_sad(&client_addr),
+						     service->data->pending, MAX_PENDINGS);
+		if (pending == NULL) {
+			LOG_WRN("Unexpected type %d without pending packet", type);
+			ret = -EINVAL;
+			goto unlock;
+		}
+
+		if (type == COAP_TYPE_RESET) {
 			/* A reset is an empty message, so it carries no token
 			 * that could say which observer it is about. It answers
 			 * a pending notification, and the address is what
@@ -665,21 +772,35 @@ static int coap_server_process(int sock_fd)
 			 */
 			coap_service_remove_observer(service, NULL, net_sad(&client_addr), NULL,
 						     0U);
-			__fallthrough;
-		case COAP_TYPE_ACK:
-			coap_server_free(pending->data);
-			coap_pending_clear(pending);
-			break;
-		default:
-			LOG_WRN("Unexpected pending type %d", type);
-			ret = -EINVAL;
-			goto unlock;
 		}
 
+		coap_server_free(pending->data);
+		coap_pending_clear(pending);
 		goto unlock;
-	} else if (type == COAP_TYPE_ACK || type == COAP_TYPE_RESET) {
-		LOG_WRN("Unexpected type %d without pending packet", type);
-		ret = -EINVAL;
+	}
+
+	/* RFC 7252, sections 4.2 and 4.3: a server only handles requests. A
+	 * Confirmable message that is Empty (a CoAP ping), carries a response or
+	 * has a code of a reserved class is rejected with a Reset, a
+	 * Non-confirmable one is ignored.
+	 */
+	if (!code_is_request(&request)) {
+		if (type == COAP_TYPE_CON) {
+			uint8_t rst_buf[COAP_FIXED_HEADER_SIZE];
+			struct coap_packet rst;
+
+			ret = coap_rst_init(&rst, &request, rst_buf, sizeof(rst_buf));
+			if (ret < 0) {
+				LOG_ERR("Failed to init RST (%d)", ret);
+				goto unlock;
+			}
+
+			ret = coap_service_send(service, &rst, net_sad(&client_addr),
+						client_addr_len, NULL);
+		} else {
+			ret = -EINVAL;
+		}
+
 		goto unlock;
 	}
 

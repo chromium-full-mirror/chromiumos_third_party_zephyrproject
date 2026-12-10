@@ -22,6 +22,7 @@
 		zephyr,shell-uart = &lpuart1;
 		zephyr,sram = &sram0;
 		zephyr,flash = &flash0;
+		zephyr,canbus = &fdcan1;
 	};
 
 	leds {
@@ -53,10 +54,12 @@
 	};
 
 	aliases {
+		die-temp0 = &die_temp;
 		led0 = &green_led;
 		pwm-led0 = &green_pwm_led;
 		rtc = &rtc;
 		sw0 = &user_button;
+		volt-sensor0 = &vref;
 		watchdog0 = &iwdg;
 	};
 };
@@ -74,11 +77,20 @@
 	status = "okay";
 };
 
+&fdcan1 {
+	clocks = <&rcc STM32_CLOCK(APB1_2, 9)>,
+		 <&rcc STM32_SRC_PLL1_Q FDCAN_SEL(1)>;
+	pinctrl-0 = <&fdcan1_rx_pb12 &fdcan1_tx_pb13>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
 &pll {
 	clocks = <&clk_hse>;
 	div-m = <3>;
 	mul-n = <40>;
 	div-p = <2>;
+	div-q = <4>;
 	div-r = <2>;
 	status = "okay";
 };
@@ -103,10 +115,34 @@
 	};
 };
 
+&adc12_common {
+	clocks = <&rcc STM32_CLOCK(AHB2, 16)>,
+		 <&rcc (STM32_SRC_HCLK4 | STM32_CLOCK_DIV(2)) ADC_SEL(0)>,
+		 <&rcc (STM32_SRC_HCLK4 | STM32_CLOCK_DIV(2)) ADCDIV_SEL(1)>;
+	clock-names = "adcx", "adc_ker", "adc_pre";
+	status = "okay";
+};
+
+&adc1 {
+	status = "okay";
+};
+
+&i2c1 {
+	pinctrl-0 = <&i2c1_scl_pa15 &i2c1_sda_pb9>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
 &lpuart1 {
 	pinctrl-0 = <&lpuart1_tx_pa2 &lpuart1_rx_pa3>;
 	pinctrl-names = "default";
 	current-speed = <115200>;
+	status = "okay";
+};
+
+&spi1 {
+	pinctrl-0 = <&spi1_sck_pg3 &spi1_miso_pc11 &spi1_mosi_pb2>;
+	pinctrl-names = "default";
 	status = "okay";
 };
 
@@ -117,6 +153,18 @@
 };
 
 &iwdg {
+	status = "okay";
+};
+
+&die_temp {
+	status = "okay";
+};
+
+&vref {
+	status = "okay";
+};
+
+&vddcore {
 	status = "okay";
 };
 

@@ -7,6 +7,7 @@
 
 #include <arm/armv8-m.dtsi>
 #include <zephyr/dt-bindings/adc/adc.h>
+#include <zephyr/dt-bindings/adc/stm32_adc.h>
 #include <zephyr/dt-bindings/clock/stm32u3_clock.h>
 #include <zephyr/dt-bindings/dma/stm32_dma.h>
 #include <zephyr/dt-bindings/gpio/gpio.h>
@@ -585,7 +586,7 @@
 				compatible = "st,stm32-nv-flash", "soc-nv-flash";
 				#address-cells = <1>;
 				#size-cells = <1>;
-				write-block-size = <16>;
+				write-block-size = <8>;
 				erase-block-size = <4096>;
 				/* maximum erase time(ms) for a 4KB page */
 				max-erase-time = <14>;

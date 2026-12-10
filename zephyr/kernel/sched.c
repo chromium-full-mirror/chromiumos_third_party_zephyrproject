@@ -502,11 +502,7 @@ static ALWAYS_INLINE int swap_switch(unsigned int key, bool release_global_lock)
 		z_sched_switch_spin(new_thread);
 		z_current_thread_set(new_thread);
 
-#if defined(CONFIG_TIMESLICING) && defined(CONFIG_SMP)
-		/* Uniprocessor builds start it in update_cache() */
-		z_time_slice_reset(new_thread);
-#endif /* CONFIG_TIMESLICING && CONFIG_SMP */
-
+		z_smp_slice_start(new_thread);
 		z_sched_spinlock_transfer_owner(new_thread);
 
 		arch_cohere_stacks(old_thread, NULL, new_thread);
@@ -530,17 +526,15 @@ static ALWAYS_INLINE int swap_switch(unsigned int key, bool release_global_lock)
 	return _current->swap_retval;
 }
 
-#ifdef CONFIG_SMP
-int z_swap_switch(unsigned int key, bool release_global_lock)
-{
-	return swap_switch(key, release_global_lock);
-}
-#else
-int z_swap_switch_up(unsigned int key)
+int z_swap_switch(unsigned int key)
 {
 	return swap_switch(key, false);
 }
-#endif
+
+int z_swap_switch_irqlock(unsigned int key)
+{
+	return swap_switch(key, true);
+}
 #endif /* CONFIG_USE_SWITCH */
 
 #if defined(CONFIG_USE_SWITCH) && !defined(CONFIG_SMP)
@@ -550,7 +544,19 @@ void *z_get_next_switch_handle(void *interrupted)
 
 	struct k_thread *next = _kernel.ready_q.cache;
 
-	z_sched_usage_switch(next);
+	/*
+	 * Interrupt exits come here whether or not they switch threads. Only
+	 * a switch ends the current thread's execution window, as it does on
+	 * the z_swap() path. Otherwise the window continues, and accounting
+	 * that the arch halted on interrupt entry resumes.
+	 */
+	if (next != _current) {
+		z_sched_usage_switch(next);
+	} else {
+		if (IS_ENABLED(CONFIG_SCHED_THREAD_USAGE)) {
+			z_sched_usage_resume();
+		}
+	}
 	_current->switch_handle = interrupted;
 	z_sched_set_current(next);
 	return next->switch_handle;

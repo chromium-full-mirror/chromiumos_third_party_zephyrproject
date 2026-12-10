@@ -15,7 +15,10 @@ supported:
   - gpio
   - hwinfo
   - i2c
+  - i2s
   - led_strip
+  - netif:openthread
+  - netif:wifi
   - pinctrl
   - pulse_io
   - pwm

@@ -16,12 +16,18 @@
 	model = "STMicroelectronics STM32H7P5I-DISCOVERY KIT board";
 
 	aliases {
+		die-temp0 = &die_temp;
 		led0 = &green_led;
 		led1 = &red_led;
 		led2 = &blue_led;
 		pwm-led0 = &red_pwm_led;
 		pwm-led1 = &blue_pwm_led;
+		rtc = &rtc;
 		sw0 = &user_button;
+		volt-sensor0 = &vref1;
+		volt-sensor2 = &vref3;
+		volt-sensor3 = &vddcore;
+		volt-sensor1 = &vbat;
 	};
 
 	chosen {
@@ -170,6 +176,16 @@
 	status = "okay";
 };
 
+&i2c2 {
+	/* Arduino D14 (SDA) / D15 (SCL) */
+	pinctrl-0 = <&i2c2_sda_pb8 &i2c2_scl_pi2>;
+	pinctrl-names = "default";
+	scl-gpios = <&gpioi 2 GPIO_ACTIVE_HIGH>;
+	sda-gpios = <&gpiob 8 GPIO_ACTIVE_HIGH>;
+	clock-frequency = <I2C_BITRATE_FAST>;
+	status = "okay";
+};
+
 &spi1 {
 	pinctrl-0 = <&spi1_sck_pg9 &spi1_mosi_pg5>;
 	pinctrl-names = "default";
@@ -220,4 +236,59 @@
 		pinctrl-names = "default";
 		status = "okay";
 	};
+};
+
+/* ADC1 - used by analog sensors */
+&adc12_common {
+	/* adc_ker_ck = HCLK/4 = 260 MHz / 4 = 65 MHz */
+	clocks = <&rcc STM32_CLOCK(AHB3, 24)>,
+		 <&rcc (STM32_SRC_HCLK3 | STM32_CLOCK_DIV(4)) ADC_SEL(0)>,
+		 <&rcc (STM32_SRC_HCLK3 | STM32_CLOCK_DIV(4)) ADCDIV(2)>;
+	clock-names = "adcx", "adc_ker", "adc_pre";
+	status = "okay";
+};
+
+&adc1 {
+	status = "okay";
+};
+
+&vref1 {
+	status = "okay";
+};
+
+&vbat {
+	status = "okay";
+};
+
+&die_temp {
+	status = "okay";
+};
+
+/* ADC3 - used by analog sensors */
+&adc34_common {
+	/* All ADCs share clocks - this must match adc12_common */
+	clocks = <&rcc STM32_CLOCK(AHB3, 25)>,
+		 <&rcc (STM32_SRC_HCLK3 | STM32_CLOCK_DIV(4)) ADC_SEL(0)>,
+		 <&rcc (STM32_SRC_HCLK3 | STM32_CLOCK_DIV(4)) ADCDIV(2)>;
+	clock-names = "adcx", "adc_ker", "adc_pre";
+	status = "okay";
+};
+
+&adc3 {
+	status = "okay";
+};
+
+&vref3 {
+	status = "okay";
+};
+
+&vddcore {
+	status = "okay";
+};
+
+/* Other internal peripherals */
+&rtc {
+	clocks = <&rcc STM32_CLOCK(APB4, 16)>,
+		 <&rcc STM32_SRC_LSE RTC_SEL(1)>;
+	status = "okay";
 };

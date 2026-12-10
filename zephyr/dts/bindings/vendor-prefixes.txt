@@ -113,6 +113,7 @@ bbc	BBC
 bcdevices	Blue Clover Devices
 beacon	Compass Electronics Group, LLC
 beagle	BeagleBoard.org Foundation
+bearpi	BearPi
 bflb	Bouffalo Lab (Nanjing) Co., Ltd.
 bhf	Beckhoff Automation GmbH & Co. KG
 bitmain	Bitmain Technologies
@@ -274,6 +275,7 @@ fintek	Feature Integration Technology Inc.
 firefly	Firefly
 fitipower	Fitipower Integrated Technology Inc.
 flextechakt	FlextechAKT
+flipper	Flipper Devices Inc.
 flysky	FlySky
 fobe	FoBE Studio
 focaltech	FocalTech Systems Co.,Ltd

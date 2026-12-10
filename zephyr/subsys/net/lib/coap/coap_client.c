@@ -118,6 +118,46 @@ static void release_internal_request(struct coap_client_internal_request *reques
 	request->unreported_error = 0;
 }
 
+/* RFC 9175, section 2.3: an Echo option value is only sent to the endpoint it
+ * came from. The endpoint of a request is its socket and its address, or the
+ * socket alone for a request without address on a connected socket.
+ */
+static bool kept_echo_is_for(const struct coap_client *client, int sock,
+			     const struct coap_client_internal_request *internal_req)
+{
+	if (!client->echo.pending || client->echo.fd != sock ||
+	    client->echo.addrlen != internal_req->addrlen) {
+		return false;
+	}
+
+	return internal_req->addrlen == 0U ||
+	       net_sockaddr_cmp((const struct net_sockaddr *)&client->echo.addr,
+				(const struct net_sockaddr *)&internal_req->addr);
+}
+
+/* Add the Echo option value kept for the endpoint of this request, if there
+ * is one, to the request. The value is sent once.
+ */
+static int append_kept_echo(struct coap_client *client, int sock,
+			    struct coap_client_internal_request *internal_req)
+{
+	int ret;
+
+	if (!kept_echo_is_for(client, sock, internal_req)) {
+		return 0;
+	}
+
+	ret = coap_packet_append_option(&internal_req->request, COAP_OPTION_ECHO,
+					client->echo.option.value, client->echo.option.len);
+	if (ret < 0) {
+		return ret;
+	}
+
+	client->echo.pending = false;
+
+	return 0;
+}
+
 /* Whether the request went to a multicast address, which does not take
  * CONFIG_COAP_CLIENT_MULTICAST.
  */
@@ -223,15 +263,29 @@ static bool has_ongoing_exchange(const struct coap_client *client)
 
 static struct coap_client_internal_request *get_free_request(struct coap_client *client)
 {
+	struct coap_client_internal_request *oldest = NULL;
+
 	for (int i = 0; i < CONFIG_COAP_CLIENT_MAX_REQUESTS; i++) {
-		if (client->requests[i].request_ongoing == false &&
-		    atomic_get(&client->requests[i].in_callback) == 0 &&
-		    exchange_lifetime_exceeded(&client->requests[i])) {
-			return &client->requests[i];
+		struct coap_client_internal_request *req = &client->requests[i];
+
+		if (req->request_ongoing || atomic_get(&req->in_callback) != 0) {
+			continue;
+		}
+
+		if (exchange_lifetime_exceeded(req)) {
+			return req;
+		}
+
+		/* A completed request is only held to recognize a response the
+		 * server sends again. If no request is free, the one that started
+		 * first gives up that role.
+		 */
+		if (oldest == NULL || req->pending.t0 < oldest->pending.t0) {
+			oldest = req;
 		}
 	}
 
-	return NULL;
+	return oldest;
 }
 
 static bool has_ongoing_exchanges(void)
@@ -265,6 +319,17 @@ static enum coap_block_size coap_client_default_block_size(void)
 	}
 
 	return COAP_BLOCK_256;
+}
+
+/* Block size the first request of the exchange asked for, the default if it asked for none */
+static enum coap_block_size
+coap_client_block2_size(struct coap_client_internal_request *internal_req)
+{
+	if (internal_req->block2_req_szx >= 0) {
+		return internal_req->block2_req_szx;
+	}
+
+	return coap_client_default_block_size();
 }
 
 static int coap_client_init_request(struct coap_client *client, struct coap_client_request *req,
@@ -344,6 +409,26 @@ static int coap_client_init_request(struct coap_client *client, struct coap_clie
 
 		if (ret < 0) {
 			LOG_ERR("Failed to append %d option", req->options[i].code);
+			goto out;
+		}
+	}
+
+	if (!block2) {
+		ret = coap_client_prepare_block2(&internal_req->request,
+						 &internal_req->recv_blk_ctx, &internal_req->offset,
+						 req->block2_start_offset, req->block2_size,
+						 coap_client_default_block_size(), false,
+						 &internal_req->block2_req_szx);
+		if (ret < 0) {
+			goto out;
+		}
+
+		/* RFC 7959, section 2.7: a Block2 transfer that follows a Block1 request is
+		 * sequential, so it cannot start at an offset.
+		 */
+		if (internal_req->offset != 0U &&
+		    (req->payload != NULL || req->payload_cb != NULL)) {
+			ret = -EINVAL;
 			goto out;
 		}
 	}
@@ -527,7 +612,7 @@ int coap_client_req(struct coap_client *client, int sock, const struct net_socka
 	/* Don't allow changing to a different socket if there is already request ongoing. */
 	if (client->fd != sock && has_ongoing_request(client)) {
 		ret = -EALREADY;
-		goto release;
+		goto out;
 	}
 
 	reset_internal_request(internal_req);
@@ -578,14 +663,10 @@ int coap_client_req(struct coap_client *client, int sock, const struct net_socka
 		goto release;
 	}
 
-	if (client->send_echo) {
-		ret = coap_packet_append_option(&internal_req->request, COAP_OPTION_ECHO,
-						client->echo_option.value, client->echo_option.len);
-		if (ret < 0) {
-			LOG_ERR("Failed to append echo option");
-			goto release;
-		}
-		client->send_echo = false;
+	ret = append_kept_echo(client, sock, internal_req);
+	if (ret < 0) {
+		LOG_ERR("Failed to append echo option");
+		goto release;
 	}
 
 	coap_client_schedule_poll(client, sock, req, internal_req);
@@ -1174,6 +1255,33 @@ static struct coap_client_internal_request *get_request_with_mid(struct coap_cli
 	return NULL;
 }
 
+/* Keep the Echo option value of a response for the next request to the
+ * endpoint it came from. That is the destination of the request it answers,
+ * as a response from elsewhere does not match the request. Only a multicast
+ * request is answered from another address, the source of the response: a
+ * value without one names no single endpoint, is not kept and leaves an
+ * earlier one in place.
+ */
+static void keep_echo(struct coap_client *client,
+		      const struct coap_client_internal_request *internal_req,
+		      const struct net_sockaddr *from, net_socklen_t fromlen,
+		      const struct coap_option *echo)
+{
+	if (!sent_to_group(internal_req)) {
+		client->echo.addr = internal_req->addr;
+		client->echo.addrlen = internal_req->addrlen;
+	} else if (from->sa_family != NET_AF_UNSPEC) {
+		client->echo.addrlen = MIN(fromlen, sizeof(client->echo.addr));
+		memcpy(&client->echo.addr, from, client->echo.addrlen);
+	} else {
+		return;
+	}
+
+	client->echo.fd = client->fd;
+	client->echo.option = *echo;
+	client->echo.pending = true;
+}
+
 #if CONFIG_COAP_CLIENT_DEDUP_CACHE_SIZE > 0
 /* RFC 7252, section 4.5: whether this message was received before, going by
  * its source and message ID. An Acknowledgment carries a message ID of this
@@ -1246,7 +1354,10 @@ static void dedup_cache_add(struct coap_client *client, const struct net_sockadd
 
 static bool find_echo_option(const struct coap_packet *response, struct coap_option *option)
 {
-	return coap_find_options(response, COAP_OPTION_ECHO, option, 1);
+	/* An error is not an Echo option: one too long for a struct coap_option
+	 * was not copied.
+	 */
+	return coap_find_options(response, COAP_OPTION_ECHO, option, 1) > 0;
 }
 
 /* Resolve the destination for an ACK / RST reply: use the received packet's
@@ -1363,7 +1474,8 @@ static bool awaits_response(const struct coap_client_internal_request *internal_
  * earlier challenge is replaced; a payload stays behind the options.
  */
 static int resend_with_echo(struct coap_client *client,
-			    struct coap_client_internal_request *internal_req)
+			    struct coap_client_internal_request *internal_req,
+			    const struct coap_option *echo)
 {
 	uint16_t mid = coap_next_id();
 	int ret;
@@ -1387,7 +1499,7 @@ static int resend_with_echo(struct coap_client *client,
 	}
 
 	ret = coap_packet_append_option(&internal_req->request, COAP_OPTION_ECHO,
-					client->echo_option.value, client->echo_option.len);
+					echo->value, echo->len);
 	if (ret < 0) {
 		LOG_ERR("Failed to append echo option");
 		return ret;
@@ -1421,7 +1533,6 @@ static int handle_response(struct coap_client *client, const struct net_sockaddr
 {
 	int ret = 0;
 	int block_option;
-	int block_num;
 	bool blockwise_transfer = false;
 	bool last_block = false;
 	struct coap_client_internal_request *internal_req;
@@ -1556,11 +1667,22 @@ static int handle_response(struct coap_client *client, const struct net_sockaddr
 		dedup_cache_add(client, addr, addrlen, response_type, response_id);
 	}
 
-	/* Received echo option */
-	if (find_echo_option(response, &client->echo_option)) {
-		if (response_code != COAP_RESPONSE_CODE_UNAUTHORIZED) {
-			/* Send echo in next request */
-			client->send_echo = true;
+	/* Received echo option. It is looked up apart from the value kept for
+	 * the next request: the lookup writes the options it passes, so that a
+	 * response without Echo option would replace that value by another.
+	 */
+	struct coap_option echo;
+
+	if (find_echo_option(response, &echo)) {
+		if (response_code != COAP_RESPONSE_CODE_UNAUTHORIZED ||
+		    sent_to_group(internal_req)) {
+			/* Send echo in next request to this endpoint. That goes for the
+			 * challenge of a multicast request too: the value is for the
+			 * server it came from, not for the group (RFC 9175, sections
+			 * 2.3 and 2.4), so the request is not retried and the response
+			 * goes to the application.
+			 */
+			keep_echo(client, internal_req, addr, addrlen, &echo);
 		} else if (response_type != COAP_TYPE_ACK &&
 			   internal_req->echo_challenge_id == (int32_t)response_id) {
 			/* The retry of an observation keeps its token, so a
@@ -1576,7 +1698,7 @@ static int handle_response(struct coap_client *client, const struct net_sockaddr
 		} else {
 			internal_req->echo_challenge_id =
 				(response_type != COAP_TYPE_ACK) ? (int32_t)response_id : -1;
-			ret = resend_with_echo(client, internal_req);
+			ret = resend_with_echo(client, internal_req, &echo);
 			if (ret < 0) {
 				goto fail;
 			}
@@ -1609,7 +1731,8 @@ static int handle_response(struct coap_client *client, const struct net_sockaddr
 		int block2 = coap_get_option_int(response, COAP_OPTION_BLOCK2);
 		int64_t now = k_uptime_get();
 
-		if (seq >= 0 && (block2 < 0 || GET_BLOCK_NUM(block2) == 0)) {
+		if (seq >= 0 && (block2 < 0 || GET_BLOCK_NUM(block2) == 0 ||
+				 !internal_req->recv_blockwise)) {
 			if (internal_req->last_observe_seq >= 0 &&
 			    seq != internal_req->last_observe_seq &&
 			    !coap_age_is_newer(internal_req->last_observe_seq, seq) &&
@@ -1634,8 +1757,8 @@ static int handle_response(struct coap_client *client, const struct net_sockaddr
 		 * multicast. Drop any response that carries Block1/Block2 options or is
 		 * truncated (which would otherwise trigger blockwise receive logic).
 		 */
-		if (coap_get_option_int(response, COAP_OPTION_BLOCK2) > 0 ||
-		    coap_get_option_int(response, COAP_OPTION_BLOCK1) > 0 ||
+		if (coap_get_option_int(response, COAP_OPTION_BLOCK2) >= 0 ||
+		    coap_get_option_int(response, COAP_OPTION_BLOCK1) >= 0 ||
 		    response_truncated) {
 			LOG_WRN("Dropping blockwise response in multicast mode (RFC 7959 "
 				"violation)");
@@ -1646,23 +1769,34 @@ static int handle_response(struct coap_client *client, const struct net_sockaddr
 
 	/* Check if block2 exists */
 	block_option = coap_get_option_int(response, COAP_OPTION_BLOCK2);
-	if (block_option > 0 || response_truncated) {
+	if (block_option >= 0 || response_truncated) {
+		bool first_block = !internal_req->recv_blockwise;
+		size_t block_start;
+
+		if (first_block && response_truncated && block_option < 0 &&
+		    internal_req->offset != 0) {
+			ret = -EBADMSG;
+			goto fail;
+		}
+		if (was_observe && block_option >= 0 && GET_BLOCK_NUM(block_option) == 0 &&
+		    internal_req->recv_blockwise) {
+			coap_block_transfer_init(&internal_req->recv_blk_ctx,
+						 coap_client_block2_size(internal_req), 0);
+			internal_req->offset = 0;
+			first_block = true;
+		}
+		if (!first_block && block_option >= 0 && GET_BLOCK_NUM(block_option) == 0 &&
+		    internal_req->recv_blk_ctx.current == 0) {
+			internal_req->offset = 0;
+		}
 		blockwise_transfer = true;
 		internal_req->recv_blockwise = true;
 		last_block = response_truncated ? false : !GET_MORE(block_option);
-		block_num = (block_option > 0) ? GET_BLOCK_NUM(block_option) : 0;
-
-		if (block_num == 0) {
-			coap_block_transfer_init(&internal_req->recv_blk_ctx,
-						 coap_client_default_block_size(),
-						 0);
-			internal_req->offset = 0;
-		}
 
 		/* RFC 7959, section 2.4: blocks reassembled into one representation
 		 * must all carry the same ETag.
 		 */
-		ret = coap_client_check_etag(response, block_num == 0, internal_req->recv_etag,
+		ret = coap_client_check_etag(response, first_block, internal_req->recv_etag,
 					     &internal_req->recv_etag_len);
 		if (ret < 0) {
 			LOG_ERR("ETag changed during block-wise transfer");
@@ -1670,16 +1804,51 @@ static int handle_response(struct coap_client *client, const struct net_sockaddr
 		}
 
 		/* RFC 7959, section 2.2: SZX 7 is reserved outside reliable transports */
-		if (block_option > 0 && GET_BLOCK_SIZE(block_option) == COAP_BLOCK_BERT) {
+		if (block_option >= 0 && GET_BLOCK_SIZE(block_option) == COAP_BLOCK_BERT) {
 			LOG_ERR("Reserved block size in response");
 			ret = -EINVAL;
 			goto fail;
 		}
 
-		if (coap_update_from_block(response, &internal_req->recv_blk_ctx) < 0) {
-			LOG_ERR("Error updating block context");
+		if (first_block && block_option >= 0 && internal_req->block2_req_szx >= 0 &&
+		    GET_BLOCK_SIZE(block_option) > internal_req->block2_req_szx) {
+			LOG_ERR("Block size larger than requested");
+			ret = -EBADMSG;
+			goto fail;
 		}
+
+		if (block_option >= 0 && internal_req->send_blk_ctx.total_size == 0 &&
+		    ((uint32_t)GET_BLOCK_NUM(block_option) > 0xfffffU ||
+		     (uint32_t)GET_BLOCK_NUM(block_option) *
+				     coap_block_size_to_bytes(GET_BLOCK_SIZE(block_option)) !=
+			     internal_req->offset)) {
+			ret = -EBADMSG;
+			goto fail;
+		}
+
+		ret = coap_update_from_block(response, &internal_req->recv_blk_ctx);
+		if (ret < 0 && internal_req->send_blk_ctx.total_size == 0) {
+			LOG_ERR("Error updating block context");
+			goto fail;
+		}
+		ret = 0;
+
+		/* A truncated response did not fit the receive buffer, so continue with blocks
+		 * of the default size, which the buffer is sized for.
+		 */
+		if (response_truncated &&
+		    internal_req->recv_blk_ctx.block_size > coap_client_default_block_size()) {
+			internal_req->recv_blk_ctx.block_size = coap_client_default_block_size();
+		}
+		block_start = internal_req->recv_blk_ctx.current;
 		coap_next_block(response, &internal_req->recv_blk_ctx);
+		if (response_truncated && block_option >= 0) {
+			/* Only up to one block of the default size is delivered to the
+			 * application, so the retry continues right after it.
+			 */
+			internal_req->recv_blk_ctx.current =
+				block_start + MIN(payload_len, CONFIG_COAP_CLIENT_BLOCK_SIZE);
+		}
 
 		/* RFC 7959, section 2.3: with the M bit set, the payload size
 		 * must match the block size exactly, otherwise the transfer
@@ -1693,6 +1862,11 @@ static int handle_response(struct coap_client *client, const struct net_sockaddr
 			goto fail;
 		}
 	} else {
+		if (!internal_req->recv_blockwise && internal_req->offset != 0 &&
+		    (response_code >> 5) == 2) {
+			ret = -EBADMSG;
+			goto fail;
+		}
 		internal_req->recv_blockwise = false;
 		internal_req->offset = 0;
 		last_block = true;
@@ -1772,10 +1946,10 @@ static int handle_response(struct coap_client *client, const struct net_sockaddr
 			reset_internal_request(internal_req);
 			return 0;
 		}
-		/* Update the offset for next callback in a blockwise transfer */
-		if (blockwise_transfer) {
-			internal_req->offset += payload_len;
-		}
+	}
+	/* Update the offset even if no callback was registered. */
+	if (blockwise_transfer) {
+		internal_req->offset += payload_len;
 	}
 
 	/* If this wasn't last block, send the next request */
@@ -1825,6 +1999,12 @@ fail:
 		 * stays matchable in get_request_with_token(), so no token restore is
 		 * needed here.
 		 */
+		if (last_block || ret < 0) {
+			internal_req->recv_blockwise = false;
+			coap_block_transfer_init(&internal_req->recv_blk_ctx,
+						 coap_client_block2_size(internal_req), 0);
+			internal_req->offset = 0;
+		}
 		return ret;
 	}
 
@@ -1866,10 +2046,11 @@ static void cancel_requests_with(struct coap_client *client, int error)
 
 	/* The socket failed, or is given up and may be closed. One opened in
 	 * its place is taken for another endpoint, also when it gets the same
-	 * descriptor, so the responses of this one are forgotten along with
-	 * its requests.
+	 * descriptor, so the responses of this one and the Echo option value
+	 * kept for it are forgotten along with its requests.
 	 */
 	dedup_cache_clear(client);
+	client->echo.pending = false;
 	k_mutex_unlock(&client->lock);
 
 }

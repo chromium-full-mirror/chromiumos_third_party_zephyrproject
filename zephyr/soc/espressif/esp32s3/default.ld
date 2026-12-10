@@ -18,8 +18,8 @@ bootloader_dram_seg_start = BOOTLOADER_DRAM_SEG_START;
 user_dram_end = USER_DRAM_END;
 
 /* User available SRAM memory segments */
-procpu_iram_end = USER_IRAM_END - APPCPU_SRAM_SIZE;
-procpu_dram_end = USER_DRAM_END - APPCPU_SRAM_SIZE;
+procpu_iram_end = APPCPU_IRAM_START;
+procpu_dram_end = APPCPU_DRAM_START;
 
 procpu_iram_org = SRAM_USER_IRAM_START;
 procpu_iram_len = procpu_iram_end - procpu_iram_org;
@@ -28,14 +28,14 @@ procpu_dram_org = SRAM1_DRAM_START;
 procpu_dram_len = procpu_dram_end - procpu_dram_org;
 
 /* User available ROM memory segments */
-procpu_irom_end = ICACHE0_START + ICACHE0_SIZE - APPCPU_ROM_SIZE;
-procpu_drom_end = DCACHE0_START + DCACHE0_SIZE - APPCPU_ROM_SIZE;
+procpu_irom_end = APPCPU_IROM_START;
+procpu_drom_end = APPCPU_DROM_START;
 
 procpu_irom_org = ICACHE0_START;
-procpu_irom_len = ICACHE0_SIZE - APPCPU_ROM_SIZE;
+procpu_irom_len = procpu_irom_end - procpu_irom_org;
 
 procpu_drom_org = DCACHE0_START;
-procpu_drom_len = DCACHE0_SIZE - APPCPU_ROM_SIZE;
+procpu_drom_len = procpu_drom_end - procpu_drom_org;
 
 #if defined(CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM)
 procpu_ext_dram_org = procpu_drom_org;
@@ -1250,6 +1250,22 @@ ASSERT(((_end - ORIGIN(dram0_0_seg)) <= LENGTH(dram0_0_seg)),
           "DRAM segment data does not fit.")
 
 #if defined(CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM)
-ASSERT(((_ext_ram_end - _ext_ram_start) <= CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM_SIZE),
+/* The flash .rodata and .text pages copied to the PSRAM take its first pages */
+#if defined(CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM_RODATA)
+#define SPIRAM_RODATA_COPY_SIZE \
+  (ALIGN(_rodata_reserved_end, CONFIG_MMU_PAGE_SIZE) - \
+   (_rodata_reserved_start & ~(CONFIG_MMU_PAGE_SIZE - 1)))
+#else
+#define SPIRAM_RODATA_COPY_SIZE 0
+#endif
+#if defined(CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM_FETCH_INSTRUCTIONS)
+#define SPIRAM_TEXT_COPY_SIZE \
+  (ALIGN(_instruction_reserved_end, CONFIG_MMU_PAGE_SIZE) - \
+   (_instruction_reserved_start & ~(CONFIG_MMU_PAGE_SIZE - 1)))
+#else
+#define SPIRAM_TEXT_COPY_SIZE 0
+#endif
+ASSERT(((_ext_ram_end - _ext_ram_start) + SPIRAM_RODATA_COPY_SIZE + SPIRAM_TEXT_COPY_SIZE
+          <= CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM_SIZE),
           "External SPIRAM overflowed.")
 #endif

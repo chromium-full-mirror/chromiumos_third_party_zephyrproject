@@ -152,6 +152,23 @@ NET_BUF_POOL_VAR_ALIGN_DEFINE(tx_bufs, CONFIG_NET_BUF_TX_COUNT,
 
 #endif /* CONFIG_NET_BUF_FIXED_DATA_SIZE */
 
+#if defined(CONFIG_NET_PKT_VIEWS)
+static void view_destroy(struct net_buf *view);
+
+/* A view keeps the buffer it points into in its user data, after the part
+ * that other users of the user data of packet buffers may use.
+ */
+#define VIEW_PARENT_OFFSET ROUND_UP(CONFIG_NET_PKT_BUF_USER_DATA_SIZE, sizeof(void *))
+
+NET_BUF_POOL_FIXED_DEFINE(view_bufs, CONFIG_NET_BUF_VIEW_COUNT, 0,
+			  VIEW_PARENT_OFFSET + sizeof(struct net_buf *), view_destroy);
+
+static inline struct net_buf **view_parent(struct net_buf *view)
+{
+	return (struct net_buf **)((uint8_t *)net_buf_user_data(view) + VIEW_PARENT_OFFSET);
+}
+#endif /* CONFIG_NET_PKT_VIEWS */
+
 /* Allocation tracking is only available if separately enabled */
 #if defined(CONFIG_NET_DEBUG_NET_PKT_ALLOC)
 struct net_pkt_alloc {
@@ -168,10 +185,17 @@ struct net_pkt_alloc {
 	bool is_pkt;
 };
 
+#if defined(CONFIG_NET_PKT_VIEWS)
+#define NET_PKT_VIEW_ALLOCS CONFIG_NET_BUF_VIEW_COUNT
+#else
+#define NET_PKT_VIEW_ALLOCS 0
+#endif
+
 #define MAX_NET_PKT_ALLOCS (CONFIG_NET_PKT_RX_COUNT + \
 			    CONFIG_NET_PKT_TX_COUNT + \
 			    CONFIG_NET_BUF_RX_COUNT + \
 			    CONFIG_NET_BUF_TX_COUNT + \
+			    NET_PKT_VIEW_ALLOCS + \
 			    CONFIG_NET_DEBUG_NET_PKT_EXTERNALS)
 
 static struct net_pkt_alloc net_pkt_allocs[MAX_NET_PKT_ALLOCS];
@@ -316,6 +340,12 @@ const char *net_pkt_pool2str(struct net_buf_pool *pool)
 	} else if (pool == &tx_bufs) {
 		return "TDATA";
 	}
+
+#if defined(CONFIG_NET_PKT_VIEWS)
+	if (pool == &view_bufs) {
+		return "VIEW";
+	}
+#endif
 
 	return "EDATA";
 }
@@ -2222,19 +2252,19 @@ int net_pkt_copy(struct net_pkt *pkt_dst,
 }
 
 #if defined(CONFIG_NET_PKT_CONTROL_BLOCK)
-static inline void clone_pkt_cb(struct net_pkt *pkt, struct net_pkt *clone_pkt)
+static inline void clone_pkt_cb(const struct net_pkt *pkt, struct net_pkt *clone_pkt)
 {
-	memcpy(net_pkt_cb(clone_pkt), net_pkt_cb(pkt), sizeof(clone_pkt->cb));
+	memcpy(net_pkt_cb(clone_pkt), &pkt->cb, sizeof(clone_pkt->cb));
 }
 #else
-static inline void clone_pkt_cb(struct net_pkt *pkt, struct net_pkt *clone_pkt)
+static inline void clone_pkt_cb(const struct net_pkt *pkt, struct net_pkt *clone_pkt)
 {
 	ARG_UNUSED(pkt);
 	ARG_UNUSED(clone_pkt);
 }
 #endif
 
-static void clone_pkt_attributes(struct net_pkt *pkt, struct net_pkt *clone_pkt)
+static void clone_pkt_attributes(const struct net_pkt *pkt, struct net_pkt *clone_pkt)
 {
 	net_pkt_set_family(clone_pkt, net_pkt_family(pkt));
 	net_pkt_set_context(clone_pkt, net_pkt_context(pkt));
@@ -2242,7 +2272,6 @@ static void clone_pkt_attributes(struct net_pkt *pkt, struct net_pkt *clone_pkt)
 	net_pkt_set_ip_dscp(clone_pkt, net_pkt_ip_dscp(pkt));
 	net_pkt_set_ip_ecn(clone_pkt, net_pkt_ip_ecn(pkt));
 	net_pkt_set_vlan_tag(clone_pkt, net_pkt_vlan_tag(pkt));
-	net_pkt_set_timestamp(clone_pkt, net_pkt_timestamp(pkt));
 	net_pkt_set_priority(clone_pkt, net_pkt_priority(pkt));
 	net_pkt_set_orig_iface(clone_pkt, net_pkt_orig_iface(pkt));
 	net_pkt_set_captured(clone_pkt, net_pkt_is_captured(pkt));
@@ -2263,15 +2292,19 @@ static void clone_pkt_attributes(struct net_pkt *pkt, struct net_pkt *clone_pkt)
 	net_pkt_set_l2_processed(clone_pkt, net_pkt_is_l2_processed(pkt));
 	net_pkt_set_ll_proto_type(clone_pkt, net_pkt_ll_proto_type(pkt));
 
+#if defined(CONFIG_NET_PKT_TIMESTAMP) || defined(CONFIG_NET_PKT_TXTIME)
+	clone_pkt->timestamp = pkt->timestamp;
+#endif
+
 #if defined(CONFIG_NET_OFFLOAD) || defined(CONFIG_NET_L2_IPIP)
-	net_pkt_set_remote_address(clone_pkt, net_pkt_remote_address(pkt),
+	net_pkt_set_remote_address(clone_pkt, &pkt->remote,
 				   sizeof(struct net_sockaddr_storage));
 #endif
 
 	if (pkt->buffer && clone_pkt->buffer) {
-		memcpy(net_pkt_lladdr_src(clone_pkt), net_pkt_lladdr_src(pkt),
+		memcpy(net_pkt_lladdr_src(clone_pkt), &pkt->lladdr_src,
 		       sizeof(struct net_linkaddr));
-		memcpy(net_pkt_lladdr_dst(clone_pkt), net_pkt_lladdr_dst(pkt),
+		memcpy(net_pkt_lladdr_dst(clone_pkt), &pkt->lladdr_dst,
 		       sizeof(struct net_linkaddr));
 	}
 
@@ -2281,6 +2314,8 @@ static void clone_pkt_attributes(struct net_pkt *pkt, struct net_pkt *clone_pkt)
 					  net_pkt_ipv4_opts_len(pkt));
 	} else if (IS_ENABLED(CONFIG_NET_IPV6) &&
 		   net_pkt_family(pkt) == NET_AF_INET6) {
+		/* IPv6 TCP segments cloned for 6Lo carry the binding without a context. */
+		net_pkt_set_ipv6_iface_bound(clone_pkt, net_pkt_ipv6_iface_bound(pkt));
 		net_pkt_set_ipv6_hop_limit(clone_pkt,
 					   net_pkt_ipv6_hop_limit(pkt));
 		net_pkt_set_ipv6_ext_len(clone_pkt, net_pkt_ipv6_ext_len(pkt));
@@ -2294,6 +2329,38 @@ static void clone_pkt_attributes(struct net_pkt *pkt, struct net_pkt *clone_pkt)
 
 	clone_pkt_cb(pkt, clone_pkt);
 }
+
+#if defined(CONFIG_NET_GSO)
+void net_pkt_copy_attributes(struct net_pkt *pkt, struct net_pkt *dst)
+{
+	clone_pkt_attributes(pkt, dst);
+}
+
+int net_pkt_alloc_buffer_exact(struct net_pkt *pkt, size_t size, k_timeout_t timeout)
+{
+	struct net_buf *prev = pkt->buffer != NULL ? net_buf_frag_last(pkt->buffer) : NULL;
+	struct net_buf *buf;
+	int ret;
+
+	ret = net_pkt_alloc_buffer_raw(pkt, size, timeout);
+	if (ret < 0) {
+		return ret;
+	}
+
+	/* The raw allocation leaves the last buffer at its full size, so
+	 * that more can be written to it. Shrink it back to what was asked.
+	 */
+	for (buf = prev != NULL ? prev->frags : pkt->buffer; buf != NULL; buf = buf->frags) {
+		if (buf->frags == NULL) {
+			buf->size = MIN(buf->size, size);
+		} else {
+			size -= MIN(buf->size, size);
+		}
+	}
+
+	return 0;
+}
+#endif /* CONFIG_NET_GSO */
 
 /* Clone pkt on slab for iface. With l2_reserve the buffer is allocated as
  * for a new packet on iface, so the L2 of a TX packet can reserve its header
@@ -2451,6 +2518,140 @@ struct net_pkt *net_pkt_shallow_clone(struct net_pkt *pkt, k_timeout_t timeout)
 
 	return clone_pkt;
 }
+
+#if defined(CONFIG_NET_PKT_VIEWS)
+/* Drop the reference a view holds on its parent.
+ *
+ * The parent stays linked in the frag chain of its owner for as long as the
+ * owner holds its own reference, and the owner unlinks it before dropping that
+ * reference. net_buf_unref() reads ->frags before its decrement, so a view
+ * dropping the last reference at the same moment could follow a link the
+ * owner is just clearing, and free the rest of the owner's chain. Only a
+ * reference that is not the last one is dropped here directly. The last one
+ * goes through net_pkt_frag_unref(), and by then no one else can reach the
+ * parent and its ->frags is final.
+ */
+static void view_parent_unref(struct net_buf *parent)
+{
+	atomic_val_t old_word;
+	uint8_t old_ref;
+
+	do {
+		old_word = atomic_get(&parent->ref_word);
+		old_ref = (uint8_t)old_word;
+
+		if (old_ref == UINT8_MAX) {
+			/* Saturated, never freed, see net_buf_ref() */
+			return;
+		}
+
+		if (old_ref <= 1U) {
+			net_pkt_frag_unref(parent);
+			return;
+		}
+	} while (!atomic_cas(&parent->ref_word, old_word, old_word - 1));
+}
+
+static void view_destroy(struct net_buf *view)
+{
+	struct net_buf *parent = *view_parent(view);
+
+	net_buf_destroy(view);
+	view_parent_unref(parent);
+}
+
+/* Whether len bytes from pos in buf and the buffers after it are there and
+ * fit in max_frags views
+ */
+static bool view_fits(struct net_buf *buf, size_t pos, size_t len, size_t max_frags)
+{
+	size_t count = 0U;
+
+	for (; buf != NULL && len > 0U; buf = buf->frags) {
+		size_t chunk = MIN((size_t)buf->len - pos, len);
+
+		if (chunk == 0U) {
+			continue;
+		}
+
+		if (count == max_frags) {
+			return false;
+		}
+
+		count++;
+		len -= chunk;
+		pos = 0U;
+	}
+
+	return len == 0U;
+}
+
+struct net_buf *net_pkt_get_view(struct net_pkt *src, size_t pos, size_t len, size_t max_frags)
+{
+	struct net_buf *head = NULL;
+	struct net_buf *tail = NULL;
+	struct net_buf *buf;
+	size_t left = len;
+	size_t count = 0U;
+
+	if (len == 0U) {
+		return NULL;
+	}
+
+	for (buf = src->buffer; buf != NULL && pos >= buf->len; buf = buf->frags) {
+		pos -= buf->len;
+	}
+
+	/* Allocate nothing for a range that cannot be covered */
+	if (!view_fits(buf, pos, len, max_frags)) {
+		return NULL;
+	}
+
+	for (; buf != NULL && left > 0U; buf = buf->frags) {
+		size_t chunk = MIN((size_t)buf->len - pos, left);
+		struct net_buf *view;
+
+		if (chunk == 0U) {
+			continue;
+		}
+
+		/* Another reference must not saturate the count of the parent */
+		if ((count == max_frags) || (buf->ref >= (UINT8_MAX - 1U))) {
+			goto fail;
+		}
+
+		view = net_buf_alloc_with_data(&view_bufs, buf->data + pos, chunk, K_NO_WAIT);
+		if (view == NULL) {
+			goto fail;
+		}
+
+		net_pkt_alloc_add(view, false, __func__, __LINE__);
+		*view_parent(view) = net_buf_ref(buf);
+
+		if (tail == NULL) {
+			head = view;
+		} else {
+			tail->frags = view;
+		}
+
+		tail = view;
+		count++;
+		left -= chunk;
+		pos = 0U;
+	}
+
+	if (left == 0U) {
+		return head;
+	}
+
+fail:
+	if (head != NULL) {
+		net_pkt_frag_unref(head);
+	}
+
+	return NULL;
+}
+#endif /* CONFIG_NET_PKT_VIEWS */
 
 size_t net_pkt_remaining_data(struct net_pkt *pkt)
 {

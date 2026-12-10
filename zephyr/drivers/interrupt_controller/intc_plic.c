@@ -24,9 +24,12 @@
 #include <zephyr/devicetree/interrupt_controller.h>
 #include <zephyr/shell/shell.h>
 
+#include <zephyr/logging/log.h>
 #include <zephyr/sw_isr_table.h>
 #include <zephyr/drivers/interrupt_controller/riscv_plic.h>
 #include <zephyr/irq.h>
+
+LOG_MODULE_REGISTER(intc_plic, CONFIG_LOG_DEFAULT_LEVEL);
 
 #define PLIC_BASE_ADDR(n) DT_INST_REG_ADDR(n)
 /*
@@ -214,7 +217,7 @@ static inline mem_addr_t get_pending_reg(const struct device *dev, uint32_t loca
  */
 static inline const struct device *get_plic_dev_from_irq(uint32_t irq)
 {
-#ifdef CONFIG_DYNAMIC_INTERRUPTS
+#if DT_NUM_INST_STATUS_OKAY(DT_DRV_COMPAT) > 1
 	return z_get_sw_isr_device_from_irq(irq);
 #else
 	return DEVICE_DT_INST_GET(0);
@@ -430,6 +433,16 @@ const struct device *riscv_plic_get_dev(void)
 	return save_dev[arch_curr_cpu()->id];
 }
 
+void z_riscv_log_saved_info(unsigned long cause)
+{
+	if (cause == (IS_ENABLED(CONFIG_RISCV_S_MODE) ? RISCV_IRQ_SEXT : RISCV_IRQ_MEXT)) {
+		unsigned int irq = riscv_plic_get_irq();
+		const struct device *dev = riscv_plic_get_dev();
+
+		LOG_ERR("PLIC interrupt line causing the IRQ: %u (%p)", irq, dev);
+	}
+}
+
 #ifdef CONFIG_PLIC_IRQ_AFFINITY
 /**
  * @brief Set riscv PLIC-specific interrupt enable by cpu bitmask
@@ -508,6 +521,8 @@ static ALWAYS_INLINE uint16_t *get_irq_hit_count_total(const struct device *dev,
 
 static void plic_irq_handler(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct plic_config *config = dev->config;
 	mem_addr_t claim_complete_addr = get_claim_complete_addr(dev);
 	const struct _isr_table_entry *ite;
@@ -622,6 +637,8 @@ static void plic_irq_handler(const struct device *dev)
  */
 static int plic_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct plic_config *config = dev->config;
 	mem_addr_t en_addr, thres_prio_addr;
 #if !defined(CONFIG_PLIC_WARM_BOOT)
@@ -908,7 +925,8 @@ SHELL_CMD_REGISTER(plic, &plic_cmds, "PLIC shell commands", NULL);
 
 /* IRQ ID 0 is reserved, so valid local IRQs are 1..riscv,ndev (ndev + 1 IDs) */
 #define PLIC_NR_IRQS(n)     (DT_INST_PROP(n, riscv_ndev) + 1)
-#define PLIC_MIN_IRQ_NUM(n) MIN(PLIC_NR_IRQS(n), CONFIG_MAX_IRQ_PER_AGGREGATOR)
+#define PLIC_MIN_IRQ_NUM(n) MIN(PLIC_NR_IRQS(n),                                                   \
+	    Z_MAX_IRQ_PER_AGGREGATOR_BY_LEVEL(DT_INST_INTC_GET_AGGREGATOR_LEVEL(n)))
 
 #ifdef CONFIG_PLIC_SHELL_IRQ_COUNT
 #define PLIC_INTC_IRQ_COUNT_BUF_DEFINE(n)                                                          \
@@ -944,19 +962,48 @@ SHELL_CMD_REGISTER(plic, &plic_cmds, "PLIC shell commands", NULL);
 		PLIC_IRQ_CPUMASK_BUF_INIT(n)                                                       \
 	};
 
+#ifdef CONFIG_RISCV_S_MODE
+/* Non-empty when entry @p i of `interrupts-extended` targets the supervisor external interrupt */
+#define PLIC_IRQ_IDX_IS_SEXT(i, n) IF_ENABLED(IS_EQ(DT_INST_IRQN_BY_IDX(n, i), RISCV_IRQ_SEXT), (1))
+
+/*
+ * Hart-local interrupt line the PLIC handler is connected to, and whose `interrupts-extended`
+ * entries select the hart contexts. In S-mode this is the supervisor external interrupt line
+ * when the PLIC lists it, otherwise, as in M-mode, the line of the first entry.
+ *
+ * The multi-level IRQ numbers of the child devices, the parent entry and config->irq keep
+ * using the line of the first entry, DT_INST_IRQN(n), to identify the PLIC.
+ */
+#define PLIC_HART_IRQ(n)                                                                           \
+	COND_CODE_1(IS_EMPTY(LISTIFY(DT_INST_NUM_IRQS(n), PLIC_IRQ_IDX_IS_SEXT, (), n)),          \
+		    (DT_INST_IRQN(n)), (RISCV_IRQ_SEXT))
+#else
+#define PLIC_HART_IRQ(n) DT_INST_IRQN(n)
+#endif /* CONFIG_RISCV_S_MODE */
+
+/* Hart ID of the CPU whose HLIC entry @p i of `interrupts-extended` targets */
+#define PLIC_HART_ID_BY_IDX(n, i) DT_REG_ADDR(DT_PARENT(DT_INST_IRQ_INTC_BY_IDX(n, i)))
+
 #define PLIC_INTC_IRQ_FUNC_DECLARE(n) static void plic_irq_config_func_##n(void)
 
 #define PLIC_INTC_IRQ_FUNC_DEFINE(n)                                                               \
 	static void plic_irq_config_func_##n(void)                                                 \
 	{                                                                                          \
-		IRQ_CONNECT(DT_INST_IRQN(n), 0, plic_irq_handler, DEVICE_DT_INST_GET(n), 0);       \
-		irq_enable(DT_INST_IRQN(n));                                                       \
+		IRQ_CONNECT(PLIC_HART_IRQ(n), 0, plic_irq_handler, DEVICE_DT_INST_GET(n), 0);      \
+		irq_enable(PLIC_HART_IRQ(n));                                                      \
 	}
 
-#define HART_CONTEXTS(i, n) IF_ENABLED(IS_EQ(DT_INST_IRQN_BY_IDX(n, i), DT_INST_IRQN(n)), (i,))
+/*
+ * Context of each hart, indexed by hart ID. A hart without a context on @p hart_irq, such as
+ * the monitor core of the FU540 in S-mode, leaves its slot unset. @p hart_irq is an argument
+ * because PLIC_HART_IRQ() uses LISTIFY(), which does not expand inside another LISTIFY().
+ */
+#define HART_CONTEXTS(i, n, hart_irq)                                                              \
+	IF_ENABLED(IS_EQ(DT_INST_IRQN_BY_IDX(n, i), hart_irq),                                     \
+		   ([PLIC_HART_ID_BY_IDX(n, i)] = i,))
 #define PLIC_HART_CONTEXT_DECLARE(n)                                                               \
 	INTC_PLIC_STATIC const uint32_t plic_hart_contexts_##n[DT_CHILD_NUM(DT_PATH(cpus))] = {    \
-		LISTIFY(DT_INST_NUM_IRQS(n), HART_CONTEXTS, (), n)}
+		LISTIFY(DT_INST_NUM_IRQS(n), HART_CONTEXTS, (), n, PLIC_HART_IRQ(n))}
 
 #define PLIC_INTC_CONFIG_INIT(n)                                                                   \
 	PLIC_INTC_IRQ_FUNC_DECLARE(n);                                                             \

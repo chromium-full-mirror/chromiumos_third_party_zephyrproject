@@ -24,6 +24,18 @@
 #include <usage.h>
 #include <kernel_arch_func.h>
 
+bool z_sched_slice_keeps_current(struct k_thread *curr)
+{
+	struct k_thread *next = runq_best();
+
+	/* _current is not in the run queue; the slice restarts when there
+	 * is no other thread to run.
+	 */
+	ARG_UNUSED(curr);
+
+	return (next == NULL) || z_is_idle_thread_object(next);
+}
+
 static ALWAYS_INLINE struct k_thread *next_up(void)
 {
 	bool ipi_idle_target_rebound = false;
@@ -143,10 +155,10 @@ void *z_get_next_switch_handle(void *interrupted)
 
 		new_thread = next_up();
 
-		z_sched_usage_switch(new_thread);
-
 		if (old_thread != new_thread) {
 			uint8_t  cpu_id;
+
+			z_sched_usage_switch(new_thread);
 
 			z_sched_switch_spin(new_thread);
 			arch_cohere_stacks(old_thread, interrupted, new_thread);
@@ -181,6 +193,10 @@ void *z_get_next_switch_handle(void *interrupted)
 				}
 #endif
 				runq_add(old_thread);
+			}
+		} else {
+			if (IS_ENABLED(CONFIG_SCHED_THREAD_USAGE)) {
+				z_sched_usage_resume();
 			}
 		}
 		old_thread->switch_handle = interrupted;

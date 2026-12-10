@@ -631,7 +631,7 @@ static int i3c_stm32_config_clk_wave(const struct device *dev)
 	clk_wave = ((uint32_t)sclh_i2c << 24) | ((uint32_t)scll_od << 16) |
 		   ((uint32_t)sclh_i3c << 8) | (scll_pp);
 
-	LOG_DBG("TimigReg0 = 0x%08x", clk_wave);
+	LOG_DBG("TimingReg0 = 0x%08x", clk_wave);
 
 	/* TIMINGR0 is read-only while the peripheral is enabled. */
 	i3c_enable_state = LL_I3C_IsEnabled(i3c);
@@ -767,10 +767,12 @@ static int i3c_stm32_config_ctrl_bus_char(const struct device *dev, enum i3c_con
 	I3C_TypeDef *i3c = config->i3c;
 	uint32_t i3c_clock = 0;
 	uint8_t aval = 0;
+	/* Set kern_clk_idx = 1, if independent kernel clock is used */
+	uint32_t kern_clk_idx = (config->pclk_len > 1U) ? 1U : 0U;
 
-	if (clock_control_get_rate(clk, (clock_control_subsys_t)&config->pclken[0], &i3c_clock) <
-	    0) {
-		LOG_ERR("Failed call clock_control_get_rate(pclken[0])");
+	if (clock_control_get_rate(clk, (clock_control_subsys_t)&config->pclken[kern_clk_idx],
+				   &i3c_clock) < 0) {
+		LOG_ERR("Failed call clock_control_get_rate(pclken[%u])", kern_clk_idx);
 		return -EIO;
 	}
 
@@ -830,7 +832,7 @@ static int i3c_stm32_configure(const struct device *dev, enum i3c_config_type ty
 	if (type == I3C_CONFIG_CONTROLLER) {
 		ret = i3c_stm32_config_clk_wave(dev);
 		if (ret != 0) {
-			LOG_ERR("TimigReg0 timing could not be calculated, err=%d", ret);
+			LOG_ERR("TimingReg0 timing could not be calculated, err=%d", ret);
 			return ret;
 		}
 	}

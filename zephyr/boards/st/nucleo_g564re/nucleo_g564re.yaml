@@ -9,10 +9,14 @@ toolchain:
 ram: 112
 flash: 512
 supported:
+  - adc
   - arduino_gpio
+  - can
   - counter
   - gpio
+  - i2c
   - pwm
   - rtc
+  - spi
   - uart
   - watchdog

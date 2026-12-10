@@ -10,13 +10,22 @@
 
 #define TIMEOUT_MS 500
 
-#define POOL_SIZE 28672
-
 #ifdef CONFIG_USERSPACE
 #define STACK_OBJ_SIZE K_THREAD_STACK_LEN(CONFIG_DYNAMIC_THREAD_STACK_SIZE)
 #else
 #define STACK_OBJ_SIZE K_KERNEL_STACK_LEN(CONFIG_DYNAMIC_THREAD_STACK_SIZE)
 #endif
+
+/* Heap taken by one stack. With CONFIG_GEN_PRIV_STACKS, a dynamic user stack
+ * is allocated together with its privileged stack and alignment padding.
+ */
+#if defined(CONFIG_USERSPACE) && defined(CONFIG_GEN_PRIV_STACKS)
+#define STACK_HEAP_SIZE (2 * STACK_OBJ_SIZE + CONFIG_PRIVILEGED_STACK_SIZE)
+#else
+#define STACK_HEAP_SIZE STACK_OBJ_SIZE
+#endif
+
+#define POOL_SIZE MAX(28672, 4 * STACK_HEAP_SIZE)
 
 #define MAX_HEAP_STACKS (POOL_SIZE / STACK_OBJ_SIZE)
 
@@ -96,6 +105,77 @@ ZTEST_USER(dynamic_thread_stack, test_dynamic_thread_stack_userspace_dyn_obj)
 	zassert_ok(k_thread_join(tid, K_MSEC(TIMEOUT_MS)));
 	zassert_true(tflag[0]);
 	zassert_ok(k_thread_stack_free(stack));
+}
+
+/**
+ * @brief Verify that a user thread can be created on a thread object whose
+ *        memory is not zeroed.
+ *
+ * @ingroup kernel_thread_tests
+ *
+ * @details
+ * k_object_alloc() does not zero the memory of the objects it returns, so a
+ * dynamically allocated thread object can hold whatever the heap memory held
+ * before. k_thread_create() must initialize every field of the thread that
+ * the kernel and the architecture read, rather than rely on it being zero.
+ * Reusing heap memory only leaves stale data in some of the fields some of
+ * the time, so the thread object is filled with a non-zero pattern instead.
+ * Skipped unless userspace is enabled and heap allocation is the preferred
+ * allocator.
+ *
+ * Test steps:
+ * - Allocate a thread object and a user-mode thread stack.
+ * - Fill the thread object with a non-zero pattern.
+ * - Create and start a user thread on them.
+ * - Join the thread with a timeout and check its flag.
+ * - Free the stack.
+ *
+ * Expected result:
+ * - The thread runs and sets its flag, and the stack is freed without error.
+ *
+ * @see k_object_alloc()
+ * @see k_thread_create()
+ */
+ZTEST(dynamic_thread_stack, test_dynamic_thread_stack_user_dyn_obj_unzeroed)
+{
+	/* Without userspace, k_object_alloc() is a stub returning NULL, which
+	 * the compiler rejects as the destination of memset().
+	 */
+#ifdef CONFIG_USERSPACE
+	k_tid_t tid;
+	struct k_thread *th;
+	k_thread_stack_t *stack;
+
+	if (!IS_ENABLED(CONFIG_DYNAMIC_THREAD_PREFER_ALLOC)) {
+		ztest_test_skip();
+	}
+
+	if (!IS_ENABLED(CONFIG_DYNAMIC_THREAD_ALLOC)) {
+		ztest_test_skip();
+	}
+
+	stack = k_thread_stack_alloc(CONFIG_DYNAMIC_THREAD_STACK_SIZE, K_USER);
+	zassert_not_null(stack);
+
+	th = k_object_alloc(K_OBJ_THREAD);
+	zassert_not_null(th);
+
+	/* The kernel object metadata is kept outside the thread object */
+	(void)memset(th, 0xa5, sizeof(*th));
+
+	tflag[0] = false;
+	tid = k_thread_create(th, stack, CONFIG_DYNAMIC_THREAD_STACK_SIZE, func,
+			      &tflag[0], NULL, NULL, 0,
+			      K_USER | K_INHERIT_PERMS, K_NO_WAIT);
+
+	zassert_not_null(tid);
+
+	zassert_ok(k_thread_join(tid, K_MSEC(TIMEOUT_MS)));
+	zassert_true(tflag[0]);
+	zassert_ok(k_thread_stack_free(stack));
+#else
+	ztest_test_skip();
+#endif
 }
 
 /**
@@ -256,6 +336,30 @@ ZTEST(dynamic_thread_stack, test_dynamic_thread_stack_size_overflow)
 
 	stack = k_thread_stack_alloc(SIZE_MAX, 0);
 	zassert_is_null(stack, "overflowing stack size must be rejected");
+}
+
+/**
+ * @brief Verify that freeing a NULL thread stack is rejected.
+ *
+ * @ingroup kernel_thread_tests
+ *
+ * @details
+ * k_thread_stack_free() must return -EINVAL for a NULL stack in every
+ * configuration, rather than silently succeeding when heap allocation is
+ * enabled and failing otherwise.
+ *
+ * Test steps:
+ * - Call k_thread_stack_free() with NULL from a supervisor thread.
+ *
+ * Expected result:
+ * - The call returns -EINVAL.
+ *
+ * @see k_thread_stack_free()
+ */
+ZTEST(dynamic_thread_stack, test_dynamic_thread_stack_free_null)
+{
+	zassert_equal(k_thread_stack_free(NULL), -EINVAL,
+		      "freeing a NULL stack must return -EINVAL");
 }
 
 K_SEM_DEFINE(perm_sem, 0, 1);

@@ -143,6 +143,9 @@ struct tls_session_cache {
 	/** Peer address. */
 	struct net_sockaddr_storage peer_addr;
 
+	/** Peer hostname (SNI). */
+	char *hostname;
+
 	/** Session buffer. */
 	uint8_t *session;
 
@@ -247,6 +250,9 @@ __net_socket struct tls_context {
 
 	/* Indicates whether socket is in error state at TLS/DTLS level. */
 	int error;
+
+	/* errno of the last failed send or receive on the underlying socket. */
+	int sock_errno;
 
 	/* TLS socket mutex lock. */
 	struct k_mutex *lock;
@@ -430,6 +436,26 @@ static int tls_session_cache_settings_set(const char *key, size_t len, settings_
 		client_cache[idx].session = buf;
 		client_cache[idx].session_len = len;
 		NET_DBG("TLS session %ld restored from settings", idx);
+	} else if (strcmp(next, "host") == 0) {
+		char *buf;
+
+		if (len == 0 || len > MBEDTLS_SSL_MAX_HOST_NAME_LEN + 1) {
+			rc = -EINVAL;
+			goto out;
+		}
+		buf = mbedtls_calloc(1, len);
+		if (buf == NULL) {
+			rc = -ENOMEM;
+			goto out;
+		}
+		rc = read_cb(cb_arg, buf, len);
+		if (rc < 0) {
+			mbedtls_free(buf);
+			goto out;
+		}
+		buf[len - 1] = '\0';
+		mbedtls_free(client_cache[idx].hostname);
+		client_cache[idx].hostname = buf;
 	} else {
 		rc = -ENOENT;
 		goto out;
@@ -455,11 +481,18 @@ static void tls_session_cache_settings_save(int idx)
 		return;
 	}
 
+	snprintk(key, sizeof(key), TLS_SETTINGS_PREFIX "/%d/host", idx);
+	settings_delete(key);
+
 	snprintk(key, sizeof(key), TLS_SETTINGS_PREFIX "/%d/addr", idx);
 	settings_save_one(key, &client_cache[idx].peer_addr, sizeof(client_cache[idx].peer_addr));
 
 	snprintk(key, sizeof(key), TLS_SETTINGS_PREFIX "/%d/data", idx);
 	settings_save_one(key, client_cache[idx].session, client_cache[idx].session_len);
+
+	snprintk(key, sizeof(key), TLS_SETTINGS_PREFIX "/%d/host", idx);
+	settings_save_one(key, client_cache[idx].hostname,
+			  strlen(client_cache[idx].hostname) + 1);
 
 	NET_DBG("TLS session %d saved to settings", idx);
 }
@@ -489,6 +522,8 @@ static void tls_session_cache_settings_clear(void)
 		settings_delete(key);
 		snprintk(key, sizeof(key), TLS_SETTINGS_PREFIX "/%d/data", i);
 		settings_delete(key);
+		snprintk(key, sizeof(key), TLS_SETTINGS_PREFIX "/%d/host", i);
+		settings_delete(key);
 	}
 }
 
@@ -512,6 +547,7 @@ static void tls_session_cache_reset(void)
 		if (client_cache[i].session != NULL) {
 			mbedtls_free(client_cache[i].session);
 		}
+		mbedtls_free(client_cache[i].hostname);
 	}
 
 	(void)memset(client_cache, 0, sizeof(client_cache));
@@ -1010,8 +1046,13 @@ static bool peer_addr_cmp(const struct net_sockaddr *addr,
 	return false;
 }
 
+static bool hostname_eq(const char *cached, const char *hostname)
+{
+	return cached != NULL && strcmp(cached, hostname) == 0;
+}
+
 static int tls_session_save(const struct net_sockaddr *peer_addr,
-			    mbedtls_ssl_session *session)
+			    const char *hostname, mbedtls_ssl_session *session)
 {
 	struct tls_session_cache *entry = NULL;
 	size_t session_len;
@@ -1026,7 +1067,8 @@ static int tls_session_save(const struct net_sockaddr *peer_addr,
 				entry = &client_cache[i];
 			}
 		} else {
-			if (peer_addr_cmp(net_sad(&client_cache[i].peer_addr), peer_addr)) {
+			if (peer_addr_cmp(net_sad(&client_cache[i].peer_addr), peer_addr) &&
+			    hostname_eq(client_cache[i].hostname, hostname)) {
 				/* Reuse old entry for given address. */
 				entry = &client_cache[i];
 				break;
@@ -1035,7 +1077,7 @@ static int tls_session_save(const struct net_sockaddr *peer_addr,
 			/* Remember the oldest entry and reuse if needed. */
 			if (entry == NULL ||
 			    (entry->session != NULL &&
-			     entry->timestamp < client_cache[i].timestamp)) {
+			     entry->timestamp > client_cache[i].timestamp)) {
 				entry = &client_cache[i];
 			}
 		}
@@ -1047,6 +1089,8 @@ static int tls_session_save(const struct net_sockaddr *peer_addr,
 		mbedtls_free(entry->session);
 		entry->session = NULL;
 	}
+	mbedtls_free(entry->hostname);
+	entry->hostname = NULL;
 
 	(void)mbedtls_ssl_session_save(session, NULL, 0, &session_len);
 
@@ -1071,6 +1115,15 @@ static int tls_session_save(const struct net_sockaddr *peer_addr,
 	entry->timestamp = k_uptime_get();
 	memcpy(&entry->peer_addr, peer_addr, sizeof(*peer_addr));
 
+	entry->hostname = mbedtls_calloc(1, strlen(hostname) + 1);
+	if (entry->hostname == NULL) {
+		mbedtls_free(entry->session);
+		entry->session = NULL;
+		ret = -ENOMEM;
+		goto out;
+	}
+	memcpy(entry->hostname, hostname, strlen(hostname) + 1);
+
 #if defined(CONFIG_NET_SOCKETS_TLS_SESSION_CACHE_PERSISTENT)
 	tls_session_cache_settings_save(entry - client_cache);
 #endif
@@ -1084,7 +1137,7 @@ out:
 }
 
 static int tls_session_get(const struct net_sockaddr *peer_addr,
-			   mbedtls_ssl_session *session)
+			   const char *hostname, mbedtls_ssl_session *session)
 {
 	struct tls_session_cache *entry = NULL;
 	int ret = 0;
@@ -1093,7 +1146,8 @@ static int tls_session_get(const struct net_sockaddr *peer_addr,
 
 	for (int i = 0; i < ARRAY_SIZE(client_cache); i++) {
 		if (client_cache[i].session != NULL &&
-		    peer_addr_cmp(net_sad(&client_cache[i].peer_addr), peer_addr)) {
+		    peer_addr_cmp(net_sad(&client_cache[i].peer_addr), peer_addr) &&
+		    hostname_eq(client_cache[i].hostname, hostname)) {
 			entry = &client_cache[i];
 			break;
 		}
@@ -1110,6 +1164,8 @@ static int tls_session_get(const struct net_sockaddr *peer_addr,
 		/* Discard corrupted session data. */
 		mbedtls_free(entry->session);
 		entry->session = NULL;
+		mbedtls_free(entry->hostname);
+		entry->hostname = NULL;
 		NET_ERR("Failed to load TLS session %d", ret);
 		ret = -EIO;
 		goto out;
@@ -1121,6 +1177,19 @@ out:
 	k_mutex_unlock(&session_cache_lock);
 
 	return ret;
+}
+
+static const char *tls_session_hostname(struct tls_context *context)
+{
+#if defined(CONFIG_MBEDTLS_X509_CRT_PARSE_C)
+	const char *hostname = mbedtls_ssl_get_hostname(&context->active_session->ssl);
+
+	return (hostname != NULL) ? hostname : "";
+#else
+	ARG_UNUSED(context);
+
+	return "";
+#endif
 }
 
 static void tls_session_store(struct tls_context *context,
@@ -1152,7 +1221,8 @@ static void tls_session_store(struct tls_context *context,
 		goto exit;
 	}
 
-	ret = tls_session_save(net_sad(&peer_addr), &session);
+	ret = tls_session_save(net_sad(&peer_addr), tls_session_hostname(context),
+			       &session);
 	if (ret < 0) {
 		NET_ERR("Failed to save session for %p", context);
 	}
@@ -1196,7 +1266,8 @@ static void tls_session_restore(struct tls_context *context,
 	memcpy(&peer_addr, addr, addrlen);
 	mbedtls_ssl_session_init(&session);
 
-	ret = tls_session_get(net_sad(&peer_addr), &session);
+	ret = tls_session_get(net_sad(&peer_addr), tls_session_hostname(context),
+			      &session);
 	if (ret < 0) {
 		NET_DBG("Session not found for %p", context);
 		goto exit;
@@ -1361,6 +1432,25 @@ static void ctx_set_lock(struct tls_context *ctx, struct k_mutex *lock)
 	ctx->lock = lock;
 }
 
+/* Save errno for tls_sock_errno(), all tx/rx callbacks must fail through here */
+static int tls_net_err(struct tls_context *ctx, int mbedtls_err)
+{
+	ctx->sock_errno = errno;
+	return mbedtls_err;
+}
+
+/* Return the underlying socket errno if it caused the mbedTLS error, 0 otherwise. */
+static int tls_sock_errno(struct tls_context *ctx, int mbedtls_err)
+{
+	/* sock_errno is only valid if this error came from the tx/rx callbacks */
+	if (mbedtls_err == MBEDTLS_ERR_NET_SEND_FAILED ||
+	    mbedtls_err == MBEDTLS_ERR_NET_RECV_FAILED) {
+		return ctx->sock_errno;
+	}
+
+	return 0;
+}
+
 #if defined(CONFIG_NET_SOCKETS_ENABLE_DTLS)
 static bool dtls_is_peer_addr_valid(struct tls_session_context *session_ctx,
 				    const struct net_sockaddr *peer_addr,
@@ -1459,7 +1549,7 @@ static int dtls_tx(void *ctx, const unsigned char *buf, size_t len)
 			return MBEDTLS_ERR_SSL_WANT_WRITE;
 		}
 
-		return MBEDTLS_ERR_NET_SEND_FAILED;
+		return tls_net_err(tls_ctx, MBEDTLS_ERR_NET_SEND_FAILED);
 	}
 
 	return sent;
@@ -1534,7 +1624,7 @@ static int dtls_server_rx(void *ctx, unsigned char *buf, size_t len)
 		}
 
 		NET_ERR("DTLS server RX: failure %d", errno);
-		return MBEDTLS_ERR_NET_RECV_FAILED;
+		return tls_net_err(tls_ctx, MBEDTLS_ERR_NET_RECV_FAILED);
 	}
 
 	/* Check if the peer address matches the current session. */
@@ -1563,7 +1653,7 @@ static int dtls_server_rx(void *ctx, unsigned char *buf, size_t len)
 	received = zsock_recvmsg(tls_ctx->sock, &msg, ZSOCK_MSG_DONTWAIT);
 	if (received < 0) {
 		NET_ERR("DTLS server RX: failure %d", errno);
-		return MBEDTLS_ERR_NET_RECV_FAILED;
+		return tls_net_err(tls_ctx, MBEDTLS_ERR_NET_RECV_FAILED);
 	}
 
 	addrlen = msg.msg_namelen;
@@ -1603,7 +1693,7 @@ static int dtls_client_rx(void *ctx, unsigned char *buf, size_t len)
 			return MBEDTLS_ERR_SSL_WANT_READ;
 		}
 
-		return MBEDTLS_ERR_NET_RECV_FAILED;
+		return tls_net_err(tls_ctx, MBEDTLS_ERR_NET_RECV_FAILED);
 	}
 
 	if (tls_ctx->active_session->dtls_peer_addrlen == 0) {
@@ -1875,7 +1965,7 @@ static int tls_tx(void *ctx, const unsigned char *buf, size_t len)
 			return MBEDTLS_ERR_SSL_WANT_WRITE;
 		}
 
-		return MBEDTLS_ERR_NET_SEND_FAILED;
+		return tls_net_err(tls_ctx, MBEDTLS_ERR_NET_SEND_FAILED);
 	}
 
 	return sent;
@@ -1893,7 +1983,7 @@ static int tls_rx(void *ctx, unsigned char *buf, size_t len)
 			return MBEDTLS_ERR_SSL_WANT_READ;
 		}
 
-		return MBEDTLS_ERR_NET_RECV_FAILED;
+		return tls_net_err(tls_ctx, MBEDTLS_ERR_NET_RECV_FAILED);
 	}
 
 	return received;
@@ -2240,8 +2330,13 @@ static int tls_mbedtls_reset_session(struct tls_context *context)
 	return 0;
 }
 
+/* Run the handshake, waiting at most timeout. With unlocked_wait, the waits
+ * release the socket lock, so close() and shutdown() from another thread are
+ * not held up; the caller must then handle TLS_WAIT_CTX_RELEASED, after which
+ * the context must not be touched, and TLS_WAIT_RX_SHUTDOWN.
+ */
 static int tls_mbedtls_handshake(struct tls_context *context,
-				 k_timeout_t timeout)
+				 k_timeout_t timeout, bool unlocked_wait)
 {
 	k_timepoint_t end;
 	int ret;
@@ -2296,7 +2391,15 @@ static int tls_mbedtls_handshake(struct tls_context *context,
 			}
 #endif /* CONFIG_NET_SOCKETS_ENABLE_DTLS */
 
-			ret = wait_for_reason(context->sock, timeout_ms, ret);
+			if (unlocked_wait) {
+				ret = tls_wait_unlocked(context, timeout_ms, ret);
+				if (ret == TLS_WAIT_CTX_RELEASED) {
+					return ret;
+				}
+			} else {
+				ret = wait_for_reason(context->sock, timeout_ms, ret);
+			}
+
 			if (ret != 0) {
 				break;
 			}
@@ -2382,7 +2485,7 @@ static int tls_deferred_handshake(struct tls_context *ctx, k_timeout_t timeout)
 			return 0;
 		}
 
-		ret = tls_mbedtls_handshake(ctx, K_NO_WAIT);
+		ret = tls_mbedtls_handshake(ctx, K_NO_WAIT, false);
 		if (ret == 0) {
 			/* From now on the socket behaves like one accepted with
 			 * the handshake done.
@@ -3734,7 +3837,7 @@ int ztls_connect_ctx(struct tls_context *ctx, const struct net_sockaddr *addr,
 		 * even for non-blocking socket.
 		 */
 		ret = tls_mbedtls_handshake(
-			ctx, K_MSEC(CONFIG_NET_SOCKETS_TLS_CONNECT_TIMEOUT));
+			ctx, K_MSEC(CONFIG_NET_SOCKETS_TLS_CONNECT_TIMEOUT), false);
 		if (ret < 0) {
 			if ((ret == -EAGAIN) && !is_non_block) {
 				ret = -ETIMEDOUT;
@@ -3823,7 +3926,7 @@ int ztls_accept_ctx(struct tls_context *parent, struct net_sockaddr *addr,
 	 * non-blocking socket, unless TLS_HANDSHAKE_ON_ACCEPT is cleared.
 	 */
 	ret = tls_mbedtls_handshake(
-		child, K_MSEC(CONFIG_NET_SOCKETS_TLS_CONNECT_TIMEOUT));
+		child, K_MSEC(CONFIG_NET_SOCKETS_TLS_CONNECT_TIMEOUT), false);
 	if (ret < 0) {
 		if ((ret == -EAGAIN) && is_blocking(parent->sock, 0)) {
 			ret = -ETIMEDOUT;
@@ -3917,7 +4020,9 @@ static ssize_t send_tls(struct tls_context *ctx, const void *buf,
 				break;
 			}
 		} else {
-			NET_ERR("TLS send error: -%x", -ret);
+			int sock_err = tls_sock_errno(ctx, ret);
+
+			NET_DBG("TLS send error: -%x", -ret);
 
 			/* MbedTLS API documentation requires session to
 			 * be reset in other error cases
@@ -3927,8 +4032,9 @@ static ssize_t send_tls(struct tls_context *ctx, const void *buf,
 				ctx->error = ENOMEM;
 				errno = ENOMEM;
 			} else {
+				/* The session is reset, so later calls get ECONNABORTED */
 				ctx->error = ECONNABORTED;
-				errno = ECONNABORTED;
+				errno = sock_err != 0 ? sock_err : ECONNABORTED;
 			}
 
 			break;
@@ -3985,7 +4091,7 @@ static ssize_t sendto_dtls_client(struct tls_context *ctx, const void *buf,
 		 * mbed TLS, so K_FOREVER is fine here, the function will not
 		 * block indefinitely.
 		 */
-		ret = tls_mbedtls_handshake(ctx, K_FOREVER);
+		ret = tls_mbedtls_handshake(ctx, K_FOREVER, false);
 		if (ret < 0) {
 			goto error;
 		}
@@ -4267,8 +4373,10 @@ static ssize_t recv_tls(struct tls_context *ctx, void *buf,
 					ret = -EINTR;
 				}
 			} else {
-				NET_ERR("TLS recv error: -%x", -ret);
-				ret = -EIO;
+				int sock_err = tls_sock_errno(ctx, ret);
+
+				NET_DBG("TLS recv error: -%x", -ret);
+				ret = sock_err != 0 ? -sock_err : -EIO;
 			}
 
 err:
@@ -4422,6 +4530,7 @@ static ssize_t recvfrom_dtls_client(struct tls_context *ctx, void *buf,
 				    struct net_sockaddr *src_addr,
 				    net_socklen_t *addrlen)
 {
+	int sock_err;
 	int ret;
 
 	if (ctx->is_rx_shutdown) {
@@ -4474,7 +4583,8 @@ static ssize_t recvfrom_dtls_client(struct tls_context *ctx, void *buf,
 		break;
 
 	default:
-		NET_ERR("DTLS client recv error: -%x", -ret);
+		sock_err = tls_sock_errno(ctx, ret);
+		NET_DBG("DTLS client recv error: -%x", -ret);
 
 		/* MbedTLS API documentation requires session to
 		 * be reset in other error cases
@@ -4485,7 +4595,7 @@ static ssize_t recvfrom_dtls_client(struct tls_context *ctx, void *buf,
 			errno = ENOMEM;
 		} else {
 			ctx->error = ECONNABORTED;
-			ret = -ECONNABORTED;
+			ret = sock_err != 0 ? -sock_err : -ECONNABORTED;
 		}
 
 		break;
@@ -4534,7 +4644,19 @@ static ssize_t recvfrom_dtls_server(struct tls_context *ctx, void *buf,
 		(void)dtls_server_check_expired_sessions(ctx);
 
 		if (!is_handshake_complete(ctx->active_session)) {
-			ret = tls_mbedtls_handshake(ctx, timeout);
+			/* With no client, this waits until one connects, so
+			 * wait without the socket lock, as the data loop does.
+			 */
+			ret = tls_mbedtls_handshake(ctx, timeout, true);
+			if (ret == TLS_WAIT_CTX_RELEASED) {
+				ret = -EINTR;
+				break;
+			}
+
+			if (ret == TLS_WAIT_RX_SHUTDOWN) {
+				return 0;
+			}
+
 			if (ret < 0) {
 				/* In case of EAGAIN, check if it's needed to swap sessions,
 				 * otherwise just exit.
@@ -4844,8 +4966,13 @@ static int tls_poll_prepare_handshake(struct tls_context *ctx, const struct fd_o
  */
 static bool tls_poll_can_prepare_in_update(const struct fd_op_vtable *vtable)
 {
-	return IS_ENABLED(CONFIG_NET_NATIVE) &&
-	       (vtable == (const struct fd_op_vtable *)&sock_fd_op_vtable);
+#if defined(CONFIG_NET_NATIVE)
+	return vtable == (const struct fd_op_vtable *)&sock_fd_op_vtable;
+#else
+	ARG_UNUSED(vtable);
+
+	return false;
+#endif
 }
 
 static int tls_poll_update_handshake(struct tls_context *ctx, const struct fd_op_vtable *vtable,
@@ -5028,13 +5155,21 @@ static int tls_data_check(struct tls_context *ctx)
 			return 0;
 		}
 
-		NET_ERR("%s data check error: -%x", "TLS", -ret);
+		int sock_err = tls_sock_errno(ctx, ret);
+
+		NET_DBG("%s data check error: -%x", "TLS", -ret);
 
 		/* MbedTLS API documentation requires session to
 		 * be reset in other error cases
 		 */
 		if (tls_mbedtls_reset_session(ctx) != 0) {
 			return -ENOMEM;
+		}
+
+		if (sock_err != 0) {
+			/* Later calls report the error of the underlying socket */
+			ctx->error = sock_err;
+			return -sock_err;
 		}
 
 		return -ECONNABORTED;
@@ -5120,7 +5255,7 @@ again:
 	}
 
 	if (!is_handshake_complete(ctx->active_session)) {
-		ret = tls_mbedtls_handshake(ctx, K_NO_WAIT);
+		ret = tls_mbedtls_handshake(ctx, K_NO_WAIT, false);
 		if (ret < 0) {
 			if (ret == -EAGAIN) {
 				if (is_server) {
@@ -5192,7 +5327,9 @@ again:
 			return 0;
 		}
 
-		NET_ERR("TLS data check error: -%x", -ret);
+		int sock_err = tls_sock_errno(ctx, ret);
+
+		NET_DBG("%s data check error: -%x", "DTLS", -ret);
 
 		if (ret == MBEDTLS_ERR_SSL_TIMEOUT) {
 			/* Send close notification before session is released. */
@@ -5215,6 +5352,10 @@ again:
 		if (ret == MBEDTLS_ERR_SSL_TIMEOUT) {
 			/* DTLS timeout interpreted as closing of connection. */
 			return -ENOTCONN;
+		}
+
+		if (sock_err != 0) {
+			return -sock_err;
 		}
 
 		return -ECONNABORTED;
@@ -5895,7 +6036,7 @@ int ztls_get_cached_session(int fd, mbedtls_ssl_session *session)
 		return -errno;
 	}
 
-	return tls_session_get(net_sad(&peer_addr), session);
+	return tls_session_get(net_sad(&peer_addr), tls_session_hostname(ctx), session);
 }
 #endif /* CONFIG_NET_SOCKETS_TEST_SESSION_CACHE */
 

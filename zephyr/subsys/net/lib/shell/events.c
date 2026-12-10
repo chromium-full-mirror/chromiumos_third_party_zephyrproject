@@ -14,6 +14,7 @@ LOG_MODULE_DECLARE(net_shell);
 #include <zephyr/net/net_event.h>
 #include <zephyr/net/net_log.h>
 #include <zephyr/net/coap_mgmt.h>
+#include <zephyr/net/ethernet_8021x.h>
 #include <zephyr/net/ethernet_mgmt.h>
 #if defined(CONFIG_NET_ETHERNET_BRIDGE_STP)
 #include <zephyr/net/ethernet_bridge_stp.h>
@@ -185,6 +186,22 @@ static char *get_l2_desc(struct event_msg *msg,
 #if defined(CONFIG_NET_L2_ETHERNET_MGMT)
 		*desc = "Ethernet";
 		*desc2 = "carrier off";
+#endif
+		break;
+	case NET_EVENT_ETHERNET_8021X_AUTHORIZED: {
+#if defined(CONFIG_NET_L2_ETHERNET_MGMT)
+		const struct net_eth_8021x_status *status = (const void *)msg->data;
+
+		*desc = "IEEE 802.1X";
+		*desc2 = status->authenticated ? "port authorized"
+					       : "port authorized, no authenticator";
+#endif
+		break;
+	}
+	case NET_EVENT_ETHERNET_8021X_FAILED:
+#if defined(CONFIG_NET_L2_ETHERNET_MGMT)
+		*desc = "IEEE 802.1X";
+		*desc2 = "authentication failed";
 #endif
 		break;
 	case NET_EVENT_ETHERNET_VLAN_TAG_ENABLED: {
@@ -441,6 +458,17 @@ static char *get_l3_desc(struct event_msg *msg,
 	case NET_EVENT_IPV4_DHCP_STOP:
 		*desc = "DHCPv4";
 		*desc2 = "stop";
+		break;
+	case NET_EVENT_IPV4_DHCP_V6ONLY:
+		*desc = "DHCPv4";
+		*desc2 = "IPv6-only preferred";
+		if (msg->len >= sizeof(uint32_t)) {
+			uint32_t wait;
+
+			memcpy(&wait, msg->data, sizeof(wait));
+			snprintk(extra_info, extra_info_len, "wait %us", wait);
+			info = extra_info;
+		}
 		break;
 	case NET_EVENT_IPV4_MCAST_JOIN:
 		*desc = "IPv4 mcast";

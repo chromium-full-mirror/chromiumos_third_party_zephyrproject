@@ -150,7 +150,7 @@ static const uint8_t rfc8489_request[] = {
 
 /* The long-term key of rfc8489_request. With the SHA-256 password algorithm it
  * is SHA-256(username ":" realm ":" password) (RFC 8489 section 18.5.1.2); the
- * codec does not derive long-term keys, so the tests do, with PSA.
+ * tests compute it with PSA, apart from stun_long_term_key_sha256().
  */
 static void rfc8489_long_term_key(uint8_t key[PSA_HASH_LENGTH(PSA_ALG_SHA_256)])
 {
@@ -2106,8 +2106,8 @@ ZTEST(stun, test_rfc5769_long_term_request_byte_exact)
 	static const char nonce[] = "f//499k954d6OL34oL9FSTvy64sA";
 	static const char realm[] = "example.org";
 	/* MD5(username ":" realm ":" password) with the password "TheMatrIX"
-	 * (RFC 8489 section 9.2.2). The codec does not derive long-term keys, so
-	 * the key is given as computed.
+	 * (RFC 8489 section 9.2.2), given as computed; test_long_term_key has
+	 * stun_long_term_key() compute it.
 	 */
 	static const uint8_t key[] = {
 		0xe8, 0xca, 0x7a, 0xd5, 0x9d, 0x5e, 0xb0, 0x51,
@@ -3568,13 +3568,108 @@ ZTEST(stun, test_integrity_sha256_rfc8489_vector)
 	zassert_equal(unknown[1], TEST_ATTR_PASSWORD_ALGORITHM, "PASSWORD-ALGORITHM");
 }
 
-/*---------------------------------- TEST BINDING TRANSACTION ----------------------------------- */
-
-/* The Binding transaction (RFC 8489 section 6): the request, the retransmission
- * schedule, which datagrams are believed, and how the server's answer ends it.
- * No sockets and no clock: the test plays both.
+/* stun_long_term_key() computes the key that signs the sample request of
+ * RFC 5769 section 2.4 and refuses a NULL argument, a string that is not UTF-8
+ * and a user name or realm longer than its limit. Without MD5 in the backend it
+ * returns -EIO.
  */
-#if defined(CONFIG_STUN_CLIENT)
+ZTEST(stun, test_long_term_key)
+{
+	/* The six katakana characters of the RFC, in UTF-8. */
+	static const char username[] = "\xe3\x83\x9e\xe3\x83\x88\xe3\x83\xaa"
+				       "\xe3\x83\x83\xe3\x82\xaf\xe3\x82\xb9";
+	static const char realm[] = "example.org";
+	static const char password[] = "TheMatrIX";
+	static const char not_utf8[] = "\xff";
+	static const uint8_t expected[STUN_LONG_TERM_KEY_LEN] = {
+		0xe8, 0xca, 0x7a, 0xd5, 0x9d, 0x5e, 0xb0, 0x51,
+		0x8e, 0x31, 0x29, 0x11, 0xd2, 0xda, 0xb2, 0xa9,
+	};
+	static char long_username[STUN_USERNAME_MAX_LEN + 2U];
+	static char long_realm[STUN_TEXT_MAX_LEN + 2U];
+	uint8_t key[STUN_LONG_TERM_KEY_LEN] = {0};
+	struct stun_msg m = {0};
+
+	zassert_equal(stun_long_term_key(NULL, realm, password, key), -EINVAL);
+	zassert_equal(stun_long_term_key(username, NULL, password, key), -EINVAL);
+	zassert_equal(stun_long_term_key(username, realm, NULL, key), -EINVAL);
+	zassert_equal(stun_long_term_key(username, realm, password, NULL), -EINVAL);
+
+	zassert_equal(stun_long_term_key(not_utf8, realm, password, key), -EINVAL);
+	zassert_equal(stun_long_term_key(username, not_utf8, password, key), -EINVAL);
+	zassert_equal(stun_long_term_key(username, realm, not_utf8, key), -EINVAL);
+
+	/* One byte more than the limit is refused. */
+	memset(long_username, 'a', STUN_USERNAME_MAX_LEN + 1U);
+	memset(long_realm, 'a', STUN_TEXT_MAX_LEN + 1U);
+	zassert_equal(stun_long_term_key(long_username, realm, password, key), -EINVAL);
+	zassert_equal(stun_long_term_key(username, long_realm, password, key), -EINVAL);
+
+	if (!IS_ENABLED(CONFIG_PSA_WANT_ALG_MD5)) {
+		zassert_equal(stun_long_term_key(username, realm, password, key), -EIO);
+		return;
+	}
+
+	/* The longest user name and realm are taken, and so are empty strings. */
+	long_username[STUN_USERNAME_MAX_LEN] = '\0';
+	long_realm[STUN_TEXT_MAX_LEN] = '\0';
+	zassert_ok(stun_long_term_key(long_username, long_realm, password, key));
+	zassert_ok(stun_long_term_key("", "", "", key));
+
+	zassert_ok(stun_long_term_key(username, realm, password, key));
+	zassert_mem_equal(key, expected, sizeof(expected));
+
+	/* The sample request passes MESSAGE-INTEGRITY with the key. */
+	zassert_ok(stun_parse(rfc5769_long_term_request, sizeof(rfc5769_long_term_request), &m));
+	zassert_ok(stun_verify_integrity(&m, key, sizeof(key)));
+}
+
+/* stun_long_term_key_sha256() computes the key that signs the sample request of
+ * RFC 8489 Appendix B.1 and refuses what stun_long_term_key() refuses.
+ */
+ZTEST(stun, test_long_term_key_sha256)
+{
+	/* The six katakana characters of the RFC, in UTF-8. */
+	static const char username[] = "\xe3\x83\x9e\xe3\x83\x88\xe3\x83\xaa"
+				       "\xe3\x83\x83\xe3\x82\xaf\xe3\x82\xb9";
+	static const char realm[] = "example.org";
+	static const char password[] = "TheMatrIX";
+	static const char not_utf8[] = "\xff";
+	static char long_username[STUN_USERNAME_MAX_LEN + 2U];
+	static char long_realm[STUN_TEXT_MAX_LEN + 2U];
+	uint8_t expected[STUN_LONG_TERM_KEY_SHA256_LEN] = {0};
+	uint8_t key[STUN_LONG_TERM_KEY_SHA256_LEN] = {0};
+	struct stun_msg m = {0};
+
+	zassert_equal(stun_long_term_key_sha256(NULL, realm, password, key), -EINVAL);
+	zassert_equal(stun_long_term_key_sha256(username, NULL, password, key), -EINVAL);
+	zassert_equal(stun_long_term_key_sha256(username, realm, NULL, key), -EINVAL);
+	zassert_equal(stun_long_term_key_sha256(username, realm, password, NULL), -EINVAL);
+
+	zassert_equal(stun_long_term_key_sha256(not_utf8, realm, password, key), -EINVAL);
+	zassert_equal(stun_long_term_key_sha256(username, not_utf8, password, key), -EINVAL);
+	zassert_equal(stun_long_term_key_sha256(username, realm, not_utf8, key), -EINVAL);
+
+	/* One byte more than the limit is refused, the limit itself is taken. */
+	memset(long_username, 'a', STUN_USERNAME_MAX_LEN + 1U);
+	memset(long_realm, 'a', STUN_TEXT_MAX_LEN + 1U);
+	zassert_equal(stun_long_term_key_sha256(long_username, realm, password, key), -EINVAL);
+	zassert_equal(stun_long_term_key_sha256(username, long_realm, password, key), -EINVAL);
+	long_username[STUN_USERNAME_MAX_LEN] = '\0';
+	long_realm[STUN_TEXT_MAX_LEN] = '\0';
+	zassert_ok(stun_long_term_key_sha256(long_username, long_realm, password, key));
+
+	rfc8489_long_term_key(expected);
+	zassert_ok(stun_long_term_key_sha256(username, realm, password, key));
+	zassert_mem_equal(key, expected, sizeof(expected));
+
+	/* The sample request passes MESSAGE-INTEGRITY-SHA256 with the key. */
+	zassert_ok(stun_parse(rfc8489_request, sizeof(rfc8489_request), &m));
+	zassert_ok(stun_verify_integrity_sha256(&m, key, sizeof(key),
+						STUN_INTEGRITY_SHA256_MAX_LEN));
+}
+
+/*---------------------------------- TEST RETRANSMISSION TIMER ---------------------------------- */
 
 /* When the tests start their transactions, on the caller's clock. */
 #define T0 1000U
@@ -3585,9 +3680,9 @@ ZTEST(stun, test_integrity_sha256_rfc8489_vector)
 #define RFC_RM     16U
 
 /* The RTO, Rc and Rm the transaction is built with. */
-#define BINDING_RTO_MS ((uint32_t)CONFIG_STUN_BINDING_RTO_MS)
-#define BINDING_RC     ((uint32_t)CONFIG_STUN_BINDING_MAX_TRANSMITS)
-#define BINDING_RM     ((uint32_t)CONFIG_STUN_BINDING_FINAL_WAIT_RTO)
+#define BINDING_RTO_MS ((uint32_t)CONFIG_STUN_RTO_MS)
+#define BINDING_RC     ((uint32_t)CONFIG_STUN_MAX_TRANSMITS)
+#define BINDING_RM     ((uint32_t)CONFIG_STUN_FINAL_WAIT_RTO)
 
 /* How long an unanswered transaction lasts: transmission Rc is made
  * (2^(Rc - 1) - 1) RTO after the first, and Rm RTO follow it.
@@ -3596,6 +3691,100 @@ ZTEST(stun, test_integrity_sha256_rfc8489_vector)
 
 /* A time past the end of the schedule: a minute after it. */
 #define BINDING_LONG_AFTER (BINDING_SCHEDULE_MS + 60000U)
+
+/* When transmission number n of a transaction that is asked in time is made,
+ * counted from the first: every interval is twice the one before it, so
+ * (2^(n - 1) - 1) RTO.
+ */
+static uint32_t binding_send_at(uint32_t n)
+{
+	return BINDING_RTO_MS * ((1U << (n - 1U)) - 1U);
+}
+
+/* The wait after transmission number n: the interval to the next one, or
+ * Rm RTO after the last.
+ */
+static uint32_t binding_wait_after(uint32_t n)
+{
+	if (n >= BINDING_RC) {
+		return BINDING_RM * BINDING_RTO_MS;
+	}
+	return binding_send_at(n + 1U) - binding_send_at(n);
+}
+
+/* The retransmission timer alone gives the schedule of the configured RTO, Rc
+ * and Rm: it says to wait until each deadline, to send again at it, and to give
+ * up Rm RTO after the last transmission, then for good.
+ */
+ZTEST(stun, test_txn_timer_schedule)
+{
+	const uint32_t fail_at = T0 + BINDING_SCHEDULE_MS;
+	struct stun_txn_timer timer = {0};
+
+	stun_txn_timer_start(&timer, T0);
+	zassert_equal(timer.attempt, 1U);
+	zassert_equal(timer.deadline_ms, T0 + binding_wait_after(1U));
+
+	for (uint32_t n = 2U; n <= BINDING_RC; n++) {
+		const uint32_t at = T0 + binding_send_at(n);
+
+		zassert_equal(stun_txn_timer_refresh(&timer, at - 1U), STUN_TXN_TIMER_WAIT);
+		zassert_equal(timer.deadline_ms, at, "transmission %u", n);
+		zassert_equal(stun_txn_timer_refresh(&timer, at), STUN_TXN_TIMER_RETRANSMIT);
+		zassert_equal(timer.attempt, n);
+	}
+
+	zassert_equal(stun_txn_timer_refresh(&timer, fail_at - 1U), STUN_TXN_TIMER_WAIT);
+	zassert_equal(timer.deadline_ms, fail_at);
+	zassert_equal(stun_txn_timer_refresh(&timer, fail_at), STUN_TXN_TIMER_TIMEOUT);
+	zassert_equal(stun_txn_timer_refresh(&timer, T0 + BINDING_LONG_AFTER),
+		      STUN_TXN_TIMER_TIMEOUT);
+	zassert_equal(timer.attempt, BINDING_RC);
+}
+
+/* A caller that comes after the deadline gets the next interval counted from
+ * its call; a clock that wraps around between two calls changes nothing; and a
+ * timer that was not started has nothing to send.
+ */
+ZTEST(stun, test_txn_timer_late_caller_and_clock)
+{
+	const uint32_t near_wrap = UINT32_MAX - 100U;
+	const uint32_t late = T0 + binding_wait_after(1U) + 200U;
+	struct stun_txn_timer timer = {0};
+
+	zassert_equal(stun_txn_timer_refresh(&timer, T0), STUN_TXN_TIMER_TIMEOUT);
+
+	stun_txn_timer_start(&timer, T0);
+	if (BINDING_RC > 1U) {
+		zassert_equal(stun_txn_timer_refresh(&timer, late), STUN_TXN_TIMER_RETRANSMIT);
+		zassert_equal(timer.deadline_ms, late + binding_wait_after(2U));
+	} else {
+		zassert_equal(stun_txn_timer_refresh(&timer, late), STUN_TXN_TIMER_TIMEOUT);
+	}
+
+	stun_txn_timer_start(&timer, near_wrap);
+	zassert_equal(timer.deadline_ms, near_wrap + binding_wait_after(1U));
+	zassert_equal(stun_txn_timer_refresh(&timer, near_wrap + 1U), STUN_TXN_TIMER_WAIT);
+	zassert_equal(stun_txn_timer_refresh(&timer, near_wrap + binding_wait_after(1U) - 1U),
+		      STUN_TXN_TIMER_WAIT);
+	if (BINDING_RC > 1U) {
+		zassert_equal(stun_txn_timer_refresh(&timer, near_wrap + binding_wait_after(1U)),
+			      STUN_TXN_TIMER_RETRANSMIT);
+		zassert_equal(timer.deadline_ms,
+			      near_wrap + binding_wait_after(1U) + binding_wait_after(2U));
+	} else {
+		zassert_equal(stun_txn_timer_refresh(&timer, near_wrap + binding_wait_after(1U)),
+			      STUN_TXN_TIMER_TIMEOUT);
+	}
+}
+
+/*---------------------------------- TEST BINDING TRANSACTION ----------------------------------- */
+
+/* The Binding transaction (RFC 8489 section 6): the request, the retransmission
+ * schedule, which datagrams are believed, and how the server's answer ends it.
+ * No sockets and no clock: the test plays both.
+ */
+#if defined(CONFIG_STUN_CLIENT)
 
 /* Room for the SOFTWARE value in the request of a transaction: the request
  * buffer less the header, the attribute header and FINGERPRINT.
@@ -3879,26 +4068,6 @@ static void expect_wait(struct binding_fixture *f, uint32_t at, uint32_t until)
 	zassert_ok(stun_binding_next_step(&f->b, at, &f->step));
 	zassert_equal(f->step.action, STUN_TXN_WAIT, "nothing is due at +%u", at - T0);
 	zassert_equal(f->step.wait_until_ms, until);
-}
-
-/* When transmission number n of a transaction that is asked in time is made,
- * counted from the first: every interval is twice the one before it, so
- * (2^(n - 1) - 1) RTO.
- */
-static uint32_t binding_send_at(uint32_t n)
-{
-	return BINDING_RTO_MS * ((1U << (n - 1U)) - 1U);
-}
-
-/* The wait after transmission number n: the interval to the next one, or
- * Rm RTO after the last.
- */
-static uint32_t binding_wait_after(uint32_t n)
-{
-	if (n >= BINDING_RC) {
-		return BINDING_RM * BINDING_RTO_MS;
-	}
-	return binding_send_at(n + 1U) - binding_send_at(n);
 }
 
 /* Ask for the step at `at`, where the wait after transmission number n ends,

@@ -72,6 +72,7 @@
 	esp32_bt_hci: esp32_bt_hci {
 		compatible = "espressif,esp32-bt-hci";
 		bt-hci-vs-ext;
+		bt-hci-quirks = "no-auto-dle", "no-flow-control";
 		status = "disabled";
 	};
 
@@ -85,6 +86,11 @@
 
 	wifi: wifi {
 		compatible = "espressif,esp32-wifi";
+		status = "disabled";
+	};
+
+	ieee802154: ieee802154 {
+		compatible = "espressif,esp32-ieee802154";
 		status = "disabled";
 	};
 
@@ -209,6 +215,34 @@
 			status = "disabled";
 		};
 
+		i2s0: i2s@20387000 {
+			compatible = "espressif,esp32-i2s";
+			reg = <0x20387000 0x1000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			interrupts = <I2S0_INTR_SOURCE IRQ_DEFAULT_PRIORITY 0>;
+			interrupt-parent = <&intc>;
+			clocks = <&clock ESP32_I2S0_MODULE>;
+			dmas = <&dma 2>, <&dma 3>;
+			dma-names = "rx", "tx";
+			unit = <0>;
+			status = "disabled";
+		};
+
+		i2s1: i2s@20388000 {
+			compatible = "espressif,esp32-i2s";
+			reg = <0x20388000 0x1000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			interrupts = <I2S1_INTR_SOURCE IRQ_DEFAULT_PRIORITY 0>;
+			interrupt-parent = <&intc>;
+			clocks = <&clock ESP32_I2S1_MODULE>;
+			dmas = <&dma 4>, <&dma 5>;
+			dma-names = "rx", "tx";
+			unit = <1>;
+			status = "disabled";
+		};
+
 		pcnt: pcnt@20389000 {
 			compatible = "espressif,esp32-pcnt";
 			reg = <0x20389000 DT_SIZE_K(4)>;
@@ -306,6 +340,7 @@
 		systimer0: systimer@20399000 {
 			compatible = "espressif,esp32-systimer";
 			reg = <0x20399000 DT_SIZE_K(4)>;
+			clock-frequency = <DT_FREQ_M(16)>;
 			interrupts = <SYSTIMER_TARGET0_INTR_SOURCE IRQ_DEFAULT_PRIORITY 0>;
 			interrupt-parent = <&intc>;
 			status = "okay";
@@ -433,6 +468,15 @@
 			status = "disabled";
 		};
 
+		rtc_wdt: watchdog@20801000 {
+			compatible = "espressif,esp32-rtc-wdt";
+			reg = <0x20801000 DT_SIZE_K(1)>;
+			clocks = <&clock ESP32_MODULE_MAX>;
+			interrupts = <LP_WDT_INTR_SOURCE IRQ_DEFAULT_PRIORITY 0>;
+			interrupt-parent = <&intc>;
+			status = "disabled";
+		};
+
 		lp_uart: uart@20810000 {
 			compatible = "espressif,esp32-lpuart";
 			reg = <0x20810000 DT_SIZE_K(4)>;
@@ -470,6 +514,14 @@
 			unit = <2>;
 			channel-count = <8>;
 			#io-channel-cells = <1>;
+			status = "disabled";
+		};
+
+		touch: touch@20816000 {
+			compatible = "espressif,esp32-touch";
+			reg = <0x20816000 0x1000 0x20705000 0x1000>;
+			interrupts = <LP_TOUCH_INTR_SOURCE IRQ_DEFAULT_PRIORITY 0>;
+			interrupt-parent = <&intc>;
 			status = "disabled";
 		};
 

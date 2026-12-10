@@ -6,6 +6,7 @@
 
 import argparse
 import collections
+import html
 import json
 import logging
 import multiprocessing
@@ -2633,6 +2634,143 @@ class CMakeStyle(StyleCheckMixin, ComplianceTest):
         )
 
 
+class CodingGuidelines(StyleCheckMixin, ComplianceTest):
+    """
+    Checks added/modified C files against the subset of the coding guidelines
+    that scripts/coding_guidelines/coding_guidelines.py can decide from the
+    syntax of a file. Issues on lines touched by the change are reported, as
+    are issues elsewhere in the file that the change introduced; issues that
+    were there before the change are not.
+    """
+
+    name = "CodingGuidelines"
+    doc = zephyr_doc_detail_builder("/contribute/coding_guidelines/index.html")
+
+    def run(self):
+        from importlib.util import find_spec
+
+        if any(find_spec(m) is None for m in ("tree_sitter", "tree_sitter_c")):
+            self.skip(
+                "coding_guidelines requires tree-sitter; install it with "
+                "'pip install tree-sitter tree-sitter-c'"
+            )
+
+        tool = ZEPHYR_BASE / "scripts" / "coding_guidelines" / "coding_guidelines.py"
+        renamed = self._renamed_from()
+        for file in get_files(filter="d"):
+            if file.endswith((".c", ".h")):
+                self._check_file(tool, file, renamed.get(file))
+
+    def _extra_args(self, path):
+        # The checker options for the file at 'path', as it is named in the tree.
+        return ()
+
+    # An issue on a line the change did not touch is still reported when the
+    # change made it, as deleting the default label of a switch leaves the issue
+    # on the unchanged 'switch' line, and not when the line had it before the
+    # change: unchanged lines are mapped back to their place in the file before
+    # the change and the issues there compared. A renamed file is compared with
+    # the file it was renamed from. An include guard is a property of the
+    # header, not of a line, and its issues are compared by message alone.
+    GUARD_RULE = "include-guard"
+
+    def _issues(self, tool, path, name, extra_args):
+        # The issues 'tool' reports on the file at 'path' as (line, col, rule,
+        # message) tuples. 'name' is the file name used in error messages.
+        result = subprocess.run(
+            [sys.executable, str(tool), *extra_args, str(path)],
+            cwd=GIT_TOP,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode not in (0, 1) or result.stderr.strip():
+            self.error(
+                f"{tool.name} failed on '{name}' (exit {result.returncode}):\n{result.stderr}"
+            )
+        issues = []
+        for line in result.stdout.splitlines():
+            m = self._ISSUE_RE.match(line)
+            if m:
+                issues.append((int(m[1]), int(m[2]), m[3], m[4]))
+        return issues
+
+    def _renamed_from(self):
+        # The files the change renamed, mapped to their path before the change.
+        renamed = {}
+        for line in git(
+            "diff", "-M", "--name-status", "--diff-filter=R", COMMIT_RANGE
+        ).splitlines():
+            fields = line.split("\t")
+            if len(fields) == 3:
+                renamed[fields[2]] = fields[1]
+        return renamed
+
+    def _diff_lines(self, file, source):
+        # The lines of 'file' the change touched, and a function mapping any
+        # other line to its number before the change. 'source' is the path of
+        # the file before the change if the change renamed it.
+        paths = (source, file) if source else (file,)
+        diff = git("diff", "-M", "-U0", "--no-color", COMMIT_RANGE, "--", *paths)
+        changed = set()
+        ends = []
+        if diff.strip():
+            for patch in unidiff.PatchSet.from_string(diff):
+                for hunk in patch:
+                    for line in hunk:
+                        if line.is_added and line.target_line_no is not None:
+                            changed.add(line.target_line_no)
+                    # A pure deletion can introduce an issue on the lines now
+                    # around the gap, as in StyleCheckMixin._changed_lines().
+                    if hunk.removed:
+                        changed.update((hunk.target_start, hunk.target_start + 1))
+                    # The last line of the hunk in the new file; for a pure
+                    # deletion, the line after which the lines were removed.
+                    end = hunk.target_start + max(hunk.target_length, 1) - 1
+                    ends.append((end, hunk.source_length - hunk.target_length))
+        return changed, lambda line: line + sum(delta for end, delta in ends if end < line)
+
+    def _check_file(self, tool, file, source=None):
+        changed, old_line = self._diff_lines(file, source)
+        if not changed and source is None:
+            # A renamed file is checked even when unchanged: its new name can
+            # make rules apply that did not before (a source file renamed to a
+            # header, a file moved out of the C library).
+            return
+        issues = self._issues(tool, Path(GIT_TOP) / file, file, self._extra_args(file))
+        if not issues:
+            return
+        before = collections.Counter()
+        base = COMMIT_RANGE.split("..")[0]
+        old_path = source or file
+        old = subprocess.run(
+            ("git", "show", f"{base}:{old_path}"), cwd=GIT_TOP, capture_output=True
+        )
+        if old.returncode == 0:
+            # Checked under its own path, so that its suffix and directory
+            # select the rules that applied to it.
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / old_path
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(old.stdout)
+                old_issues = self._issues(tool, path, old_path, self._extra_args(old_path))
+                for lineno, _, rule, message in old_issues:
+                    if rule == self.GUARD_RULE:
+                        before[(rule, message)] += 1
+                    else:
+                        before[(lineno, rule, message)] += 1
+        for lineno, col, rule, message in issues:
+            if rule == self.GUARD_RULE:
+                key = (rule, message)
+            elif lineno in changed:
+                key = None
+            else:
+                key = (old_line(lineno), rule, message)
+            if key is not None and before[key] > 0:
+                before[key] -= 1
+                continue
+            self.fmtd_failure("error", f"{self.name} ({rule})", file, lineno, col=col, desc=message)
+
+
 class BinaryFiles(ComplianceTest):
     """
     Check that the diff contains no binary files.
@@ -3404,6 +3542,81 @@ class DeviceAPICheck(ComplianceTest):
                         )
 
 
+class DevicetreeClassCheck(ComplianceTest):
+    """
+    Checks that the device classes that devicetree bindings declare with
+    the "class" key are device API classes, declared as "__subsystem struct
+    <class>_driver_api".
+    """
+
+    name = "DevicetreeClasses"
+    doc = zephyr_doc_detail_builder("/build/dts/bindings-syntax.html#class")
+
+    BINDINGS_DIR = "dts/bindings/"
+    TEST_BINDINGS_DIR = "dts/bindings/test/"
+
+    @staticmethod
+    def api_classes():
+        """
+        Returns the device API classes: the "__subsystem struct
+        <class>_driver_api" declarations that the build collects into its
+        list of device classes, in the headers of the repository and, for a
+        repository other than Zephyr, under include/ of Zephyr.
+        """
+        from glob import glob
+
+        sys.path.insert(0, os.fspath(ZEPHYR_BASE / "scripts" / "build"))
+        import parse_syscalls
+
+        found = git("grep", "-l", "__subsystem", "--", "*.h", cwd=GIT_TOP, ignore_non_zero=True)
+        headers = [GIT_TOP / fname for fname in found.splitlines()]
+        if not ZEPHYR_BASE.samefile(GIT_TOP):
+            headers += glob(f"{os.fspath(ZEPHYR_BASE / 'include')}/**/*.h", recursive=True)
+
+        structs = []
+        for fname in headers:
+            with open(fname, encoding="utf-8", errors="replace") as f:
+                parse_syscalls.tagged_struct_update(structs, "__subsystem", f.read())
+        suffix = "_driver_api"
+        return {name[: -len(suffix)] for name in structs if name.endswith(suffix)}
+
+    def run(self):
+        bindings = [
+            fname
+            for fname in get_files(filter="d")
+            if fname.endswith(".yaml")
+            and self.BINDINGS_DIR in fname
+            and self.TEST_BINDINGS_DIR not in fname
+        ]
+        if not bindings:
+            self.skip("no changes to devicetree bindings were made")
+
+        api_classes = self.api_classes()
+        for fname in bindings:
+            try:
+                with open(GIT_TOP / fname, encoding="utf-8") as f:
+                    binding = yaml.load(f, Loader=SafeLoader)
+            except yaml.YAMLError:
+                # Reported by the DevicetreeBindings check.
+                continue
+
+            # A binding declares classes for its nodes and, in its child
+            # bindings, for their child nodes.
+            while isinstance(binding, dict):
+                classes = binding.get("class") or []
+                for cls in [classes] if isinstance(classes, str) else classes:
+                    ident = str(cls).replace("-", "_")
+                    if ident not in api_classes:
+                        self.fmtd_failure(
+                            "error",
+                            "DevicetreeClasses",
+                            fname,
+                            desc=f"unknown device class '{cls}': no '__subsystem "
+                            f"struct {ident}_driver_api' declaration exists.",
+                        )
+                binding = binding.get("child-binding")
+
+
 def init_logs(cli_arg):
     # Initializes logging
 
@@ -3454,6 +3667,150 @@ def annotate(res, doc=None):
         + f',title={res.title}::{msg}'
     )
     print(notice)
+
+
+# GitHub rejects a job summary over 1 MiB. Leave room for the overview table.
+SUMMARY_MAX_BYTES = 900 * 1024
+SUMMARY_MAX_CASE_BYTES = 64 * 1024
+
+
+def _md_cell(text):
+    # Escapes 'text' for use in one cell of a Markdown table.
+    text = html.escape(str(text), quote=False).replace('|', '\\|')
+    return '<br>'.join(line.strip() for line in text.strip().splitlines())
+
+
+def _md_code_block(text):
+    # Returns 'text' as a fenced code block, with a fence longer than any run of
+    # backticks within it.
+    runs = re.findall(r'`+', text)
+    fence = '`' * max(3, max((len(run) for run in runs), default=0) + 1)
+    return f'{fence}text\n{text}\n{fence}\n'
+
+
+def _truncate(text, max_bytes):
+    data = text.encode('utf-8')
+    if len(data) <= max_bytes:
+        return text
+    return data[:max_bytes].decode('utf-8', errors='ignore') + '\n[...truncated]'
+
+
+def _case_details(case, fmtd_failures, doc):
+    # Returns the Markdown details of the failures and warnings of 'case',
+    # within SUMMARY_MAX_CASE_BYTES. Rows and text are cut before they are put
+    # in Markdown, so that no table or code block is left unterminated.
+    out = []
+    used = 0
+
+    def add(text):
+        nonlocal used
+        out.append(text)
+        used += len(text.encode('utf-8'))
+
+    if doc:
+        add(f'{doc}\n\n')
+
+    if fmtd_failures:
+        add('| Severity | Location | Issue |\n| --- | --- | --- |\n')
+        for i, f in enumerate(fmtd_failures):
+            loc = f.file + (f':{f.line}' if f.line else '') + (f':{f.col}' if f.col else '')
+            issue = f'**{_md_cell(f.title)}**' + (f'<br>{_md_cell(f.desc)}' if f.desc else '')
+            row = f'| {f.severity} | `{_md_cell(loc)}` | {issue} |\n'
+            if used + len(row.encode('utf-8')) > SUMMARY_MAX_CASE_BYTES:
+                add(f'\n{len(fmtd_failures) - i} more issue(s) left out, see the log of the job.\n')
+                break
+            add(row)
+        add('\n')
+
+    # Results reported with failure() and error() carry free-form text.
+    fmtd_texts = {f.text.strip() for f in fmtd_failures}
+    texts = [
+        res.text.strip() for res in case.result if res.text and res.text.strip() not in fmtd_texts
+    ]
+    if texts:
+        text = _truncate('\n\n'.join(texts), max(0, SUMMARY_MAX_CASE_BYTES - used))
+        add(_md_code_block(text))
+
+    return ''.join(out)
+
+
+def write_summary(path, suite, fmtd_failures_by_name, name2doc):
+    """
+    Appends a Markdown summary of the results in 'suite' to 'path', in the
+    format of a GitHub Actions job summary.
+    """
+    rows = []
+    details = []
+    counts = {'failed': 0, 'warning': 0}
+
+    for case in suite:
+        fmtd_failures = fmtd_failures_by_name.get(case.name, [])
+        if not case.result:
+            status = 'passed'
+        elif case.is_skipped:
+            status = 'skipped'
+        elif any(res.type in ('error', 'failure') for res in case.result):
+            status = 'failed'
+        else:
+            status = 'warning'
+
+        if status in counts:
+            counts[status] += 1
+            n_issues = len(fmtd_failures) or len(case.result)
+            rows.append((status, case.name, n_issues))
+            details.append(
+                (
+                    status != 'failed',
+                    case.name,
+                    f'<details{" open" if status == "failed" else ""}>\n'
+                    f'<summary><b>{html.escape(case.name)}</b> ({status}, {n_issues} issue(s))'
+                    '</summary>\n\n'
+                    f'{_case_details(case, fmtd_failures, name2doc.get(case.name))}\n'
+                    '</details>\n\n',
+                )
+            )
+        else:
+            rows.append((status, case.name, None))
+
+    icon = {
+        'passed': ':white_check_mark:',
+        'skipped': ':fast_forward:',
+        'failed': ':x:',
+        'warning': ':warning:',
+    }
+
+    out = ['## Compliance checks\n\n']
+    if counts['failed']:
+        out.append(f'**{counts["failed"]} check(s) failed.**')
+    else:
+        out.append('**All checks passed.**')
+    if counts['warning']:
+        out.append(f' {counts["warning"]} check(s) reported warnings.')
+    out.append(
+        '\n\nRun the checks locally with `./scripts/ci/check_compliance.py -c <base>..HEAD`.\n\n'
+    )
+
+    # Failed checks first, then warnings, then the rest.
+    order = {'failed': 0, 'warning': 1, 'skipped': 2, 'passed': 3}
+    out.append('| | Check | Result | Issues |\n| --- | --- | --- | --- |\n')
+    for status, name, n_issues in sorted(rows, key=lambda r: (order[r[0]], r[1])):
+        out.append(f'| {icon[status]} | {name} | {status} | {n_issues if n_issues else ""} |\n')
+    out.append('\n')
+
+    used = len(''.join(out).encode('utf-8'))
+    for _, _, detail in sorted(details, key=lambda d: d[:2]):
+        size = len(detail.encode('utf-8'))
+        if used + size > SUMMARY_MAX_BYTES:
+            out.append(
+                'Details of the remaining checks were left out to stay within the '
+                'size limit of the summary. See the log of the job.\n'
+            )
+            break
+        out.append(detail)
+        used += size
+
+    with open(path, 'a', encoding='utf-8') as f:
+        f.write(''.join(out))
 
 
 def resolve_path_hint(hint):
@@ -3692,6 +4049,12 @@ def parse_args(argv):
         '--annotate', action="store_true", help="Print GitHub Actions-compatible annotations."
     )
     parser.add_argument(
+        '--summary',
+        metavar='FILE',
+        help='''Append a Markdown summary of the failures and warnings to FILE,
+                for example $GITHUB_STEP_SUMMARY in GitHub Actions.''',
+    )
+    parser.add_argument(
         '-p',
         '--parallel',
         nargs='?',
@@ -3793,6 +4156,10 @@ def _main(args):
     warning_cases = []
     name2doc = {testcase.name: testcase.doc for testcase in inheritors(ComplianceTest)}
 
+    if args.summary:
+        fmtd_failures_by_name = {case.name: fmtd for _, case, fmtd in results}
+        write_summary(args.summary, suite, fmtd_failures_by_name, name2doc)
+
     for case in suite:
         if case.result:
             if case.is_skipped:
@@ -3848,7 +4215,11 @@ def main(argv=None):
     except BaseException:
         # Catch BaseException instead of Exception to include stuff like
         # SystemExit (raised by sys.exit())
-        print(f"Python exception in `{__file__}`:\n\n```\n{traceback.format_exc()}\n```")
+        msg = f"Python exception in `{__file__}`:\n\n```\n{traceback.format_exc()}\n```"
+        print(msg)
+        if args.summary:
+            with open(args.summary, 'a', encoding='utf-8') as f:
+                f.write(f'## Compliance checks\n\n{msg}\n')
 
         raise
 

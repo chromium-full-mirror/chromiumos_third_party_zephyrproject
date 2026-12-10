@@ -89,6 +89,15 @@ tests:
     platform_allow:
       - frdm_rw612
       - rd_rw612_bga
+  sample.net.wifi.nxp.11ac_disabled:
+    extra_configs:
+      - CONFIG_BUILD_ONLY_NO_BLOBS=y
+      - CONFIG_NXP_WIFI_11AX=y
+      - CONFIG_NXP_WIFI_11AC=n
+      - CONFIG_NXP_WIFI_5GHz_SUPPORT=n
+    platform_allow:
+      - frdm_rw612
+      - rd_rw612_bga
   sample.net.wifi.esp32:
     extra_args:
       - CONFIG_BUILD_ONLY_NO_BLOBS=y
@@ -120,6 +129,7 @@ tests:
       - esp32c5_devkitc/esp32c5/hpcore
       - esp32c6_devkitc/esp32c6/hpcore
       - esp32c61_devkitc
+      - esp32s31_function_coreboard/esp32s31/hpcore
     integration_platforms:
       - esp32c6_devkitc/esp32c6/hpcore
   sample.net.wifi.siwx91x_offloaded:

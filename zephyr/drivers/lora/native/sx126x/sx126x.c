@@ -289,9 +289,6 @@ static int sx126x_set_modulation_params(const struct device *dev,
  * for 500 kHz LoRa; every other LoRa bandwidth and every GFSK setup wants
  * it set.
  */
-/* The bit is cleared for one LoRa bandwidth and set for everything else,
- * GFSK included (DS.SX1261-2.W.APP Rev 2.2, 15.1).
- */
 static int sx126x_apply_tx_modulation_workaround(const struct device *dev, bool lora_bw_500)
 {
 	uint8_t reg_val;
@@ -376,8 +373,13 @@ int sx126x_set_rx_gain(const struct device *dev, bool boosted)
 
 static int sx126x_set_tx(const struct device *dev, uint32_t timeout_ms)
 {
-	uint32_t timeout = SX126X_MS_TO_TIMEOUT(timeout_ms);
+	uint32_t timeout = SX126X_TX_TIMEOUT_NONE;
 	uint8_t buf[3];
+
+	/* A timeout the radio cannot count is left out */
+	if (timeout_ms <= SX126X_TIMEOUT_MAX_MS) {
+		timeout = SX126X_MS_TO_TIMEOUT(timeout_ms);
+	}
 
 	sys_put_be24(timeout, buf);
 	return sx126x_hal_write_cmd(dev, SX126X_CMD_SET_TX, buf, 3);
@@ -436,6 +438,11 @@ static int sx126x_set_rx_duty_cycle(const struct device *dev,
 	uint8_t buf[6];
 	int ret;
 
+	if (rx_ms > SX126X_TIMEOUT_MAX_MS || sleep_ms > SX126X_TIMEOUT_MAX_MS) {
+		LOG_ERR("Duty-cycle period too long: %u ms, %u ms", rx_ms, sleep_ms);
+		return -EINVAL;
+	}
+
 	sys_put_be24(SX126X_MS_TO_TIMEOUT(rx_ms), &buf[0]);
 	sys_put_be24(SX126X_MS_TO_TIMEOUT(sleep_ms), &buf[3]);
 
@@ -447,19 +454,11 @@ static int sx126x_set_rx_duty_cycle(const struct device *dev,
 	return sx126x_hal_write_cmd(dev, SX126X_CMD_SET_RX_DUTY_CYCLE, buf, 6);
 }
 
-static int sx126x_set_rx(const struct device *dev, uint32_t timeout_ms)
+static int sx126x_set_rx(const struct device *dev, bool continuous)
 {
-	uint32_t timeout;
-
-	if (timeout_ms == 0) {
-		timeout = SX126X_RX_TIMEOUT_CONTINUOUS;
-	} else {
-		timeout = SX126X_MS_TO_TIMEOUT(timeout_ms);
-	}
-
 	uint8_t buf[3];
 
-	sys_put_be24(timeout, buf);
+	sys_put_be24(continuous ? SX126X_RX_TIMEOUT_CONTINUOUS : SX126X_RX_TIMEOUT_SINGLE, buf);
 	return sx126x_hal_write_cmd(dev, SX126X_CMD_SET_RX, buf, 3);
 }
 
@@ -842,7 +841,7 @@ static int sx126x_get_and_clear_irq(const struct device *dev, uint32_t *irq)
 }
 
 static int sx126x_set_configured_packet_params(const struct device *dev, uint8_t payload_len,
-				  bool adjust_len_implicit)
+					       bool adjust_len_implicit)
 {
 	struct sx126x_data *data = dev->data;
 
@@ -850,9 +849,8 @@ static int sx126x_set_configured_packet_params(const struct device *dev, uint8_t
 		return sx126x_set_gfsk_packet_params(dev, &data->gfsk_config, payload_len);
 	}
 
-	if (data->config.explicit_header_disable &&
-		!adjust_len_implicit &&
-		payload_len != data->config.implicit_packet_length) {
+	if (data->config.explicit_header_disable && !adjust_len_implicit &&
+	    payload_len != data->config.implicit_packet_length) {
 		return -EINVAL;
 	}
 
@@ -992,7 +990,7 @@ static int sx126x_tx_check(const struct device *dev, uint32_t data_len)
 }
 
 static int sx126x_send_packet(const struct device *dev, const uint8_t *data_buf,
-			      uint32_t data_len)
+			      uint32_t data_len, uint32_t timeout_ms)
 {
 	struct sx126x_data *data = dev->data;
 	int ret;
@@ -1018,8 +1016,8 @@ static int sx126x_send_packet(const struct device *dev, const uint8_t *data_buf,
 	/* Enable antenna and set TX path */
 	sx126x_set_rf_path(dev, true, true);
 
-	/* Start transmission with 10 second timeout */
-	return sx126x_set_tx(dev, 10000);
+	/* Start transmission */
+	return sx126x_set_tx(dev, timeout_ms);
 }
 
 /* Set the radio up for the receptions that follow */
@@ -1040,58 +1038,22 @@ static int sx126x_rx_prepare(const struct device *dev)
 static uint32_t sx126x_airtime(const struct device *dev, uint32_t data_len)
 {
 	struct sx126x_data *data = dev->data;
-	uint32_t t_preamble_us, t_payload_us, t_sym_us, n_payload, bw_hz;
-	uint8_t sf, cr, hdr_len;
-	int32_t tmp;
-	bool de, crc;
+	uint32_t bw_hz;
 	int ret;
 
 	if (IS_ENABLED(CONFIG_LORA_GFSK) && data->gfsk) {
-		/*
-		 * A GFSK frame is preamble, sync word, an optional length
-		 * byte, the payload and an optional CRC, all clocked out at
-		 * the configured bit rate.
-		 */
-		uint32_t pld_len =
-			data->gfsk_config.fixed_len ? data->gfsk_config.payload_len : data_len;
-		uint32_t bits = (data->gfsk_config.preamble_len + data->gfsk_config.sync_word_len +
-				 (data->gfsk_config.fixed_len ? 0 : 1) + pld_len +
-				 (data->gfsk_config.packet_crc_disable ? 0 : 2)) *
-				BITS_PER_BYTE;
-
-		return DIV_ROUND_UP(bits * MSEC_PER_SEC, data->gfsk_config.bitrate);
+		return lora_radio_gfsk_airtime_ms(&data->gfsk_config, data_len, 8U);
 	}
 
-	/* Calculate symbol time in microseconds */
 	ret = bandwidth_to_hz(data->config.bandwidth, &bw_hz);
 	__ASSERT_NO_MSG(ret == 0);
-	sf = data->config.datarate;
 
-	/* Symbol time = 2^SF / BW (seconds) */
-	/* In microseconds: (2^SF * 1000000) / BW */
-	t_sym_us = ((1UL << sf) * 1000000UL) / bw_hz;
-
-	/* Preamble time (4.25 extra symbols) */
-	t_preamble_us = (data->config.preamble_len + 4) * t_sym_us +
-			(t_sym_us / 4);
-
-	/* Payload symbol count calculation (from LoRa modem designer's guide) */
-	de = should_enable_ldro(sf, data->config.bandwidth, dev->config);
-	crc = !data->config.packet_crc_disable;
-	cr = data->config.coding_rate;
-	hdr_len = data->config.explicit_header_disable ? 0 : 20;
-
-	tmp = 8 * data_len - 4 * sf + 8 + hdr_len + 16 * crc;
-	if (tmp < 0) {
-		tmp = 0;
-	}
-
-	n_payload = 8 + (((tmp + 4 * (sf - 2 * de) - 1) /
-			  (4 * (sf - 2 * de))) * (cr + 4));
-	t_payload_us = n_payload * t_sym_us;
-
-	/* Total airtime in milliseconds */
-	return (t_preamble_us + t_payload_us + 500) / 1000;
+	return lora_radio_lora_airtime_ms(bw_hz, data->config.datarate,
+					data->config.coding_rate, data->config.preamble_len,
+					should_enable_ldro(data->config.datarate,
+							   data->config.bandwidth, dev->config),
+					!data->config.explicit_header_disable,
+					!data->config.packet_crc_disable, data_len);
 }
 
 static int sx126x_get_rssi_inst(const struct device *dev, int16_t *rssi)

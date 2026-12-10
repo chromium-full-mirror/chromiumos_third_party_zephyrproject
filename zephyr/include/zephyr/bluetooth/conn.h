@@ -15,7 +15,7 @@
  * @brief Connection management
  * @defgroup bt_conn Connection management
  * @since 1.0
- * @version 1.0.2
+ * @version 1.1.1
  * @ingroup bluetooth
  * @{
  */
@@ -1112,7 +1112,8 @@ struct bt_conn_le_info {
 	/** Source (Local) Identity Address */
 	const bt_addr_le_t *src;
 	/** Destination (Remote) Identity Address or remote Resolvable Private
-	 *  Address (RPA) before identity has been resolved.
+	 *  Address (RPA) before identity has been resolved. For a CIS, the
+	 *  address of the peer when the CIS was set up.
 	 */
 	const bt_addr_le_t *dst;
 	/** Local device address used during connection setup. */
@@ -1818,6 +1819,59 @@ enum {
 	 *  @note Requires @ref BT_CONN_LE_OPT_CODED.
 	 */
 	BT_CONN_LE_OPT_NO_1M = BIT(1),
+
+	/**
+	 * @brief Connect to devices in the Filter Accept List or accepted by the decision
+	 *        instructions.
+	 *
+	 * Connectable advertisements that use decision PDUs are accepted from any device whose
+	 * decision data passes the instructions set with
+	 * @ref bt_le_scan_set_decision_instructions. Other connectable advertisements are
+	 * accepted only from devices in the Filter Accept List. This matches scanning with
+	 * @ref BT_LE_SCAN_OPT_DECISIONS and @ref BT_LE_SCAN_OPT_FILTER_ACCEPT_LIST.
+	 *
+	 * @note Cannot be used together with @ref BT_CONN_LE_OPT_DECISIONS_ONLY or
+	 *       @ref BT_CONN_LE_OPT_DECISIONS_LIST_ONLY.
+	 *
+	 * @note Only valid with @ref bt_conn_le_create_auto.
+	 *
+	 * @kconfig_dep{CONFIG_BT_DECISION_BASED_ADV_FILTERING}
+	 */
+	BT_CONN_LE_OPT_DECISIONS = BIT(2),
+
+	/**
+	 * @brief Connect only to devices accepted by the decision instructions.
+	 *
+	 * Only connectable advertisements that use decision PDUs are considered, and they are
+	 * accepted from any device whose decision data passes the instructions. The Filter
+	 * Accept List is not used.
+	 *
+	 * @note Cannot be used together with @ref BT_CONN_LE_OPT_DECISIONS or
+	 *       @ref BT_CONN_LE_OPT_DECISIONS_LIST_ONLY.
+	 *
+	 * @note Only valid with @ref bt_conn_le_create_auto.
+	 *
+	 * @kconfig_dep{CONFIG_BT_DECISION_BASED_ADV_FILTERING}
+	 */
+	BT_CONN_LE_OPT_DECISIONS_ONLY = BIT(3),
+
+	/**
+	 * @brief Connect only to devices in the Filter Accept List, checking their decision
+	 *        PDUs against the decision instructions.
+	 *
+	 * Connectable advertisements that use decision PDUs are accepted from devices in the
+	 * Filter Accept List only if their decision data passes the instructions.
+	 * Other connectable advertisements from devices in the Filter Accept List are accepted
+	 * without checking the instructions. Devices not in the list are ignored.
+	 *
+	 * @note Cannot be used together with @ref BT_CONN_LE_OPT_DECISIONS or
+	 *       @ref BT_CONN_LE_OPT_DECISIONS_ONLY.
+	 *
+	 * @note Only valid with @ref bt_conn_le_create_auto.
+	 *
+	 * @kconfig_dep{CONFIG_BT_DECISION_BASED_ADV_FILTERING}
+	 */
+	BT_CONN_LE_OPT_DECISIONS_LIST_ONLY = BIT(4),
 };
 
 struct bt_conn_le_create_param {
@@ -1984,11 +2038,18 @@ int bt_conn_le_create_synced(const struct bt_le_ext_adv *adv,
  *  procedure should be started again in the connected callback after a
  *  new connection has been established.
  *
+ *  The BT_CONN_LE_OPT_DECISIONS* options let the decision instructions select
+ *  devices to connect to, either together with the filter accept list or in
+ *  place of it. At most one of them can be set.
+ *
  *  @param create_param Create connection parameters
  *  @param conn_param   Initial connection parameters.
  *
  *  @return Zero on success or (negative) error code on failure.
  *  @return -ENOMEM No free connection object available.
+ *  @retval -ENOTSUP If the Controller does not support LE, or if a BT_CONN_LE_OPT_DECISIONS*
+ *                   option is set and the Controller does not support Decision-Based
+ *                   Advertising Filtering.
  */
 int bt_conn_le_create_auto(const struct bt_conn_le_create_param *create_param,
 			   const struct bt_le_conn_param *conn_param);
@@ -2083,7 +2144,7 @@ enum bt_security_err {
 	/** Pairing is not supported */
 	BT_SECURITY_ERR_PAIR_NOT_SUPPORTED,
 
-	/** Pairing is not allowed. */
+	/** Pairing is not allowed, or not at this time, for example because the peer is busy. */
 	BT_SECURITY_ERR_PAIR_NOT_ALLOWED,
 
 	/** Invalid parameters. */
@@ -3389,7 +3450,8 @@ struct bt_br_conn_param {
 
 /** @brief Initiate an BR/EDR connection to a remote device.
  *
- *  Allows initiate new BR/EDR link to remote peer using its address.
+ *  Allows initiate new BR/EDR link to remote peer using its address. The object
+ *  of an earlier connection to the peer, when still referenced, is not used.
  *
  *  The caller gets a new reference to the connection object which must be
  *  released with bt_conn_unref() once done using the object.
@@ -3404,7 +3466,9 @@ struct bt_conn *bt_conn_create_br(const bt_addr_t *peer,
 
 /** @brief Look up an existing BR connection by address.
  *
- *  Look up an existing BR connection based on the remote address.
+ *  Look up an existing BR connection based on the remote address. A connection
+ *  that has been disconnected is not found, also when its object is still
+ *  referenced.
  *
  *  The caller gets a new reference to the connection object which must be
  *  released with bt_conn_unref() once done using the object.

@@ -89,14 +89,22 @@
 /** Clock enable register offset in CGU */
 #define ALIF_CLK_ENA_REG		0x14U
 
+/** CDC200 clock control register offset in CLKCTL_PER_MST */
+#define ALIF_CDC200_PIXCLK_CTRL_REG	0x04U
 /** Peripheral clock enable register offset in CLKCTL_PER_MST */
 #define ALIF_PERIPH_CLK_ENA_REG		0x0CU
+/** MIPI-DPHY clock enable register offset in CLKCTL_PER_MST */
+#define ALIF_MIPI_CKEN_REG		0x40U
 /** Ethernet control register offset in CLKCTL_PER_MST */
 #define ALIF_ETH_CTRL0_REG		0x80U
 
 /** UART control register offset in CLKCTL_PER_SLV */
 #define ALIF_UART_CTRL_REG		0x08U
 
+/** I3C control register offset in CLKCTL_PER_SLV */
+#define ALIF_I3C_CTRL_REG		0x24U
+/** OSPI control register offset in CLKCTL_PER_SLV */
+#define ALIF_OSPI_CTRL_REG		0x3CU
 /** I2C0 control register offset in CLKCTL_PER_SLV */
 #define ALIF_I2C0_CTRL_REG		0x50U
 /** I2C1 control register offset in CLKCTL_PER_SLV */
@@ -108,6 +116,9 @@
 
 /** LPTIMER clock select register offset in VBAT */
 #define ALIF_TIMER_CLKSEL_REG		0x04U
+
+/** HE_CLK_ENA register offset in M55HE_CFG */
+#define ALIF_HE_CLK_ENA_REG		0x10U
 
 /** @} */
 
@@ -174,6 +185,36 @@
 /** @} */
 
 /**
+ * @name CRC peripheral clocks
+ *
+ * The CRC accelerator has no clock-enable bit. It runs from the system HCLK.
+ * @{
+ */
+
+/** CRC clock sourced from system HCLK */
+#define ALIF_CRC_SYST_HCLK          ALIF_CLK_CFG_FIXED(ALIF_PARENT_CLK_SYST_HCLK)
+
+/** @} */
+
+/**
+ * @name OSPI peripheral clocks
+ *
+ * The CGU MISC_CLK_CTRL register selects the OSPI clock source, which is
+ * SYST_ACLK out of reset. That source is assumed here.
+ *
+ * @{
+ */
+
+/** OSPI0 clock sourced from system ACLK */
+#define ALIF_OSPI0_SYST_ACLK        \
+	ALIF_CLK_CFG(CLKCTL_PER_SLV, OSPI_CTRL, 0U, 1U, 0U, 0U, 0U, ALIF_PARENT_CLK_SYST_ACLK)
+/** OSPI1 clock sourced from system ACLK */
+#define ALIF_OSPI1_SYST_ACLK        \
+	ALIF_CLK_CFG(CLKCTL_PER_SLV, OSPI_CTRL, 1U, 1U, 0U, 0U, 0U, ALIF_PARENT_CLK_SYST_ACLK)
+
+/** @} */
+
+/**
  * @name LPTIMER peripheral clocks
  *
  * The channels have no clock enable bit; only the source selection is
@@ -206,6 +247,25 @@
 /** LPTIMER3 clock sourced from 128K_CLK */
 #define ALIF_LPTIMER3_128K_CLK      \
 	ALIF_CLK_CFG(VBAT, TIMER_CLKSEL, 0U, 0U, 1U, 2U, 12U, ALIF_PARENT_CLK_128K)
+
+/** @} */
+
+/**
+ * @name I3C peripheral clock
+ * @{
+ */
+
+/** I3C0 clock sourced from system PCLK (E4/E6/E8) */
+#define ALIF_I3C0_SYST_PCLK        \
+	ALIF_CLK_CFG(CLKCTL_PER_SLV, I3C_CTRL, 0U, 1U, 0U, 0U, 0U, ALIF_PARENT_CLK_SYST_PCLK)
+
+/** I3C0 clock sourced from system ACLK (E1C) */
+#define ALIF_I3C0_SYST_ACLK        \
+	ALIF_CLK_CFG(CLKCTL_PER_SLV, I3C_CTRL, 0U, 1U, 0U, 0U, 0U, ALIF_PARENT_CLK_SYST_ACLK)
+
+/** LPI3C0 clock enable in M55HE_CFG HE_CLK_ENA bit 14 */
+#define ALIF_LPI3C0_RTSS_HE_CLK    \
+	ALIF_CLK_CFG(M55HE_CFG, HE_CLK_ENA, 14U, 1U, 0U, 0U, 0U, ALIF_PARENT_CLK_RTSS_HE)
 
 /** @} */
 
@@ -246,5 +306,52 @@
 	ALIF_CLK_CFG(CGU, CLK_ENA, 7U, 1U, 0U, 0U, 0U, ALIF_PARENT_CLK_100M)
 
 /** @} */
+
+
+/**
+ * @name Display subsystem clocks
+ *
+ * The CDC200 Pixel clock, which is sourced from either the ACLK or 400M fixed
+ * clock, drives the pixel processing pipeline of the CDC200 and MIPI DSI.
+ *
+ * The DPI clock drives the CDC200 register logic.
+ * The DSI clock drives the MIPI DSI register logic.
+ * The TX-DPHY clock is used as the configure clock for the MIPI TX D-PHY
+ * The RX-DPHY clock is used as the configure clock for the MIPI RX D-PHY
+ * The PLL reference clock provides the reference for the MIPI PLL.
+ * The bypass clock is used to bypass the MIPI PLL.
+ * @{
+ */
+/** Pixel clock, sourced through ACLK */
+#define ALIF_CDC200_PIX_SYST_ACLK  \
+	ALIF_CLK_CFG(CLKCTL_PER_MST, CDC200_PIXCLK_CTRL, 0U, 1U, 0U, 1U, 4U, \
+		     ALIF_PARENT_CLK_SYST_ACLK)
+/** Pixel clock, sourced through 400M fixed clock */
+#define ALIF_CDC200_PIX_CLK_400M \
+	ALIF_CLK_CFG(CLKCTL_PER_MST, CDC200_PIXCLK_CTRL, 0U, 1U, 1U, 1U, 4U, ALIF_PARENT_CLK_400M)
+
+/** DPI clock */
+#define ALIF_CDC200_DPI_SYST_PCLK                \
+	ALIF_CLK_CFG(CLKCTL_PER_MST, PERIPH_CLK_ENA, 1U, 1U, 0U, 0U, 0U, ALIF_PARENT_CLK_SYST_PCLK)
+
+/** DSI clock */
+#define ALIF_MIPI_DSI_PCLK_SYST_PCLK     \
+	ALIF_CLK_CFG(CLKCTL_PER_MST, PERIPH_CLK_ENA, 28U, 1U, 0U, 0U, 0U, ALIF_PARENT_CLK_SYST_PCLK)
+
+/** MIPI TX D-PHY clock */
+#define ALIF_MIPI_DSI_TXDPHY_CLK_25M    \
+	ALIF_CLK_CFG(CLKCTL_PER_MST, MIPI_CKEN, 0U, 1U, 0U, 0U, 0U, ALIF_PARENT_CLK_25M)
+/** MIPI RX D-PHY clock */
+#define ALIF_MIPI_DSI_RXDPHY_CLK_25M     \
+	ALIF_CLK_CFG(CLKCTL_PER_MST, MIPI_CKEN, 4U, 1U, 0U, 0U, 0U, ALIF_PARENT_CLK_25M)
+/** MIPI PLL reference clock */
+#define ALIF_MIPI_DSI_PLLREF_CLK_HFOSC    \
+	ALIF_CLK_CFG(CLKCTL_PER_MST, MIPI_CKEN, 8U, 1U, 0U, 0U, 0U, ALIF_PARENT_CLK_HFOSC)
+/** MIPI bypass clock (800MHz) */
+#define ALIF_MIPI_BYPASS_CLK_PLL1        \
+	ALIF_CLK_CFG(CLKCTL_PER_MST, MIPI_CKEN, 12U, 1U, 0U, 0U, 0U, ALIF_PARENT_CLK_PLL_CLK1)
+
+/** @} */
+
 
 #endif /* ZEPHYR_INCLUDE_DT_BINDINGS_CLOCK_ALIF_ENSEMBLE_CLOCKS_H_ */

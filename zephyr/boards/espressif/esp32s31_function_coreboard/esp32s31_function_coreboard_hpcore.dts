@@ -23,6 +23,7 @@
 		zephyr,flash = &flash0;
 		zephyr,code-partition = &slot0_partition;
 		zephyr,canbus = &twai0;
+		zephyr,ieee802154 = &ieee802154;
 	};
 
 	aliases {
@@ -75,6 +76,11 @@
 	status = "okay";
 };
 
+&i2s0 {
+	pinctrl-0 = <&i2s0_default>;
+	pinctrl-names = "default";
+};
+
 &gpio0 {
 	status = "okay";
 };
@@ -107,6 +113,14 @@
 	status = "okay";
 };
 
+&wifi {
+	status = "okay";
+};
+
+&ieee802154 {
+	status = "okay";
+};
+
 /* Internal LDO channel 1 powers the on-board PSRAM at 1.8 V. */
 &ldo {
 	status = "okay";
@@ -116,4 +130,8 @@
 		regulator-boot-on;
 		regulator-always-on;
 	};
+};
+
+&esp32_bt_hci {
+	status = "okay";
 };

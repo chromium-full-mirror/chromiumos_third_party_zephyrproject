@@ -300,7 +300,7 @@ ZTEST(net_socket_unreachable, test_udp_sendto_through_route)
 }
 
 #if defined(CONFIG_NET_VLAN)
-#define VLAN_TAG 100
+#define VLAN_TEST_TAG 100
 
 static const struct net_in_addr vlan_my_addr = { { { 203, 0, 113, 2 } } };
 static const struct net_in_addr vlan_neighbor_addr = { { { 203, 0, 113, 1 } } };
@@ -320,8 +320,8 @@ static struct net_if *vlan_iface_get(void)
 		return vlan_iface;
 	}
 
-	zassert_equal(net_eth_vlan_enable(eth_iface, VLAN_TAG), 0, "Cannot enable VLAN");
-	vlan_iface = net_eth_get_vlan_iface(eth_iface, VLAN_TAG);
+	zassert_equal(net_eth_vlan_enable(eth_iface, VLAN_TEST_TAG), 0, "Cannot enable VLAN");
+	vlan_iface = net_eth_get_vlan_iface(eth_iface, VLAN_TEST_TAG);
 	zassert_not_null(vlan_iface, "No VLAN interface");
 
 	zassert_not_null(net_if_ipv4_addr_add(vlan_iface, &vlan_my_addr, NET_ADDR_MANUAL, 0),
@@ -333,6 +333,23 @@ static struct net_if *vlan_iface_get(void)
 	zassert_true(ret == 0 || ret == -EALREADY, "Cannot bring VLAN interface up (%d)", ret);
 
 	return vlan_iface;
+}
+
+ZTEST(net_socket_unreachable, test_udp_reconnect_keeps_vlan_iface)
+{
+	static const struct net_in_addr peer_addr = {{{203, 0, 113, 4}}};
+	struct net_if *vlan_iface = vlan_iface_get();
+	struct net_sockaddr_in peer;
+	int sock = udp_socket();
+
+	net_if_ipv4_set_gw(vlan_iface, net_ipv4_unspecified_address());
+	make_peer(&peer, &peer_addr);
+	zexpect_ok(zsock_connect(sock, (struct net_sockaddr *)&peer, sizeof(peer)));
+	make_peer(&peer, &remote_addr);
+	zexpect_equal(zsock_connect(sock, (struct net_sockaddr *)&peer, sizeof(peer)), -1);
+	zexpect_equal(errno, ENETUNREACH);
+	zexpect_equal(zsock_send(sock, "x", 1, 0), 1, "Lost the route to the VLAN peer");
+	zexpect_ok(zsock_close(sock));
 }
 
 /* A VLAN interface hands its packets to the Ethernet interface it is attached

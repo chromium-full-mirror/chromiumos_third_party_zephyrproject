@@ -1090,7 +1090,9 @@ static void tcp_conn_clear_accepted(struct tcp *accepted_conn)
 	SYS_SLIST_FOR_EACH_CONTAINER(&tcp_conns, conn, next) {
 		k_mutex_lock(&conn->lock, K_FOREVER);
 
-		if (net_context_get_state(conn->context) != NET_CONTEXT_LISTENING &&
+		/* A connection is on the list before it gets its context */
+		if (conn->context != NULL &&
+		    net_context_get_state(conn->context) != NET_CONTEXT_LISTENING &&
 		    conn->accepted_conn == accepted_conn) {
 			conn->accepted_conn = NULL;
 		}
@@ -1122,9 +1124,14 @@ static void tcp_conn_release(struct k_work *work)
 	if (net_context_get_state(conn->context) == NET_CONTEXT_LISTENING) {
 		/* If listening context, loop over active connections and clear
 		 * any `accepted_conn` backpointer if set to current context.
+		 * The context stops referring to the listener under the same
+		 * lock, so that tcp_recv() cannot set such a pointer after
+		 * the loop.
 		 */
-
+		k_mutex_lock(&tcp_lock, K_FOREVER);
+		conn->context->tcp = NULL;
 		tcp_conn_clear_accepted(conn);
+		k_mutex_unlock(&tcp_lock);
 	}
 
 	k_mutex_lock(&conn->lock, K_FOREVER);
@@ -1749,6 +1756,7 @@ static int ip_header_add(struct tcp *conn, struct net_pkt *pkt)
 	}
 
 	if (IS_ENABLED(CONFIG_NET_IPV6) && net_pkt_family(pkt) == NET_AF_INET6) {
+		net_pkt_set_ipv6_iface_bound(pkt, net_context_is_bound_to_iface(conn->context));
 		return net_context_create_ipv6_new(conn->context, pkt,
 						&conn->src.sin6.sin6_addr,
 						&conn->dst.sin6.sin6_addr);
@@ -2067,18 +2075,61 @@ err:
 	tcp_pkt_unref(rst);
 }
 
+#if defined(CONFIG_NET_TCP_TX_SEGMENT_VIEWS)
+/* A segment from views has a buffer for its IP and TCP headers, and may get
+ * one more for the link layer header.
+ */
+#define TCP_TX_VIEW_HDR_FRAGS 2U
+
+/* Views of len bytes of the send queue from pos, or NULL to copy them */
+static struct net_buf *tcp_payload_views(struct tcp *conn, size_t pos, size_t len)
+{
+	uint8_t if_frags = net_if_get_tx_sg_frags(conn->iface);
+	size_t max_views;
+
+	if (if_frags <= TCP_TX_VIEW_HDR_FRAGS) {
+		return NULL;
+	}
+
+	/* Each view has to carry the minimum length on average */
+	max_views = MIN((size_t)if_frags - TCP_TX_VIEW_HDR_FRAGS,
+			len / CONFIG_NET_TCP_TX_SEGMENT_VIEW_MIN_LEN);
+	if (max_views == 0U) {
+		return NULL;
+	}
+
+	return net_pkt_get_view(&conn->send_data, pos, len, max_views);
+}
+#else
+static struct net_buf *tcp_payload_views(struct tcp *conn, size_t pos, size_t len)
+{
+	ARG_UNUSED(conn);
+	ARG_UNUSED(pos);
+	ARG_UNUSED(len);
+
+	return NULL;
+}
+#endif /* CONFIG_NET_TCP_TX_SEGMENT_VIEWS */
+
 static int tcp_out_ext(struct tcp *conn, uint8_t flags, size_t data_len, uint32_t seq)
 {
+	struct net_buf *views;
 	struct net_pkt *pkt;
 	int ret = 0;
 
+	/* The payload is sent from views into the send queue when it can be.
+	 * The queued data is dropped only when the peer acknowledges it, and
+	 * each view keeps its part allocated until the segment is sent.
+	 */
+	views = tcp_payload_views(conn, (size_t)(seq - conn->seq), data_len);
+
 	/* The allocation adds the IP and TCP header estimate on top of the
-	 * requested length, so the headers written below and the copied
+	 * requested length, so the headers written below and a copied
 	 * payload share the same buffer. The whole segment ends up in a
 	 * single net_buf when it fits in one buffer, larger segments span
 	 * multiple fragments.
 	 */
-	pkt = tcp_pkt_alloc(conn, data_len);
+	pkt = tcp_pkt_alloc(conn, (views != NULL) ? 0U : data_len);
 	if (pkt == NULL) {
 		ret = -ENOBUFS;
 		goto out;
@@ -2126,10 +2177,19 @@ static int tcp_out_ext(struct tcp *conn, uint8_t flags, size_t data_len, uint32_
 		}
 	}
 
-	if (data_len > 0) {
+	if (views != NULL) {
+		/* The headers are complete, so nothing below writes past them
+		 * into the views. Header buffers left unused are dropped first.
+		 */
+		if (pkt->buffer->frags != NULL) {
+			net_pkt_trim_buffer(pkt);
+		}
+
+		net_pkt_append_buffer(pkt, views);
+		views = NULL;
+	} else if (data_len > 0) {
 		/* Copy the payload right after the headers, without
-		 * consuming the send queue: the queued data is dropped
-		 * only when the peer acknowledges it.
+		 * consuming the send queue.
 		 */
 		ret = tcp_pkt_peek(pkt, &conn->send_data, (size_t)(seq - conn->seq), data_len);
 		if (ret < 0) {
@@ -2171,6 +2231,10 @@ static int tcp_out_ext(struct tcp *conn, uint8_t flags, size_t data_len, uint32_
 		tcp_send(pkt);
 	}
 out:
+	if (views != NULL) {
+		net_pkt_frag_unref(views);
+	}
+
 	return ret;
 }
 
@@ -3348,6 +3412,21 @@ static void tcp_conn_ref(struct tcp *conn)
 	NET_DBG("[%p] ref_count: %d", conn, ref_count);
 }
 
+/* Take a reference to a connection, unless it is already about to be released */
+static bool tcp_conn_ref_unless_released(struct tcp *conn)
+{
+	atomic_val_t ref_count;
+
+	do {
+		ref_count = atomic_get(&conn->ref_count);
+		if (ref_count == 0) {
+			return false;
+		}
+	} while (!atomic_cas(&conn->ref_count, ref_count, ref_count + 1));
+
+	return true;
+}
+
 static struct tcp *tcp_conn_alloc(void)
 {
 	struct tcp *conn = NULL;
@@ -3469,7 +3548,9 @@ static struct tcp *tcp_conn_search(struct net_pkt *pkt, struct tcphdr *th)
 
 	SYS_SLIST_FOR_EACH_CONTAINER_SAFE(&tcp_conns, conn, tmp, next) {
 		found = tcp_endpoint_cmp(&conn->src, &dst_ep) &&
-			tcp_endpoint_cmp(&conn->dst, &src_ep);
+			tcp_endpoint_cmp(&conn->dst, &src_ep) &&
+			(!net_context_is_bound_to_iface(conn->context) ||
+			 net_context_get_iface(conn->context) == net_pkt_iface(pkt));
 		if (found) {
 			break;
 		}
@@ -3480,7 +3561,8 @@ static struct tcp *tcp_conn_search(struct net_pkt *pkt, struct tcphdr *th)
 	return found ? conn : NULL;
 }
 
-static struct tcp *tcp_conn_new(struct net_pkt *pkt, struct tcphdr *th);
+static struct tcp *tcp_conn_new(struct net_pkt *pkt, struct tcphdr *th,
+				struct net_context *listener);
 
 static enum net_verdict tcp_recv(struct net_conn *net_conn,
 				 struct net_pkt *pkt,
@@ -3507,22 +3589,41 @@ static enum net_verdict tcp_recv(struct net_conn *net_conn,
 
 
 	if (th_flags(th) & SYN && !(th_flags(th) & ACK)) {
-		struct tcp *conn_old = ((struct net_context *)user_data)->tcp;
+		struct net_context *listen_ctx = user_data;
+		struct tcp *conn_old;
+
+		/* A listening connection is released under tcp_lock. The
+		 * reference keeps it and its context from being released,
+		 * and used for another listener, until the new connection
+		 * points to it.
+		 */
+		k_mutex_lock(&tcp_lock, K_FOREVER);
+		conn_old = listen_ctx->tcp;
+		if (conn_old != NULL && !tcp_conn_ref_unless_released(conn_old)) {
+			conn_old = NULL;
+		}
+		k_mutex_unlock(&tcp_lock);
 
 		if (conn_old == NULL || tcp_backlog_is_full(conn_old)) {
 			/* If the connection backlog is full, ignore the SYN
 			 * packet (same behavior as on Linux). Retransmitted SYN
 			 * attempts may be successful later.
 			 */
+			if (conn_old != NULL) {
+				(void)tcp_conn_unref(conn_old);
+			}
+
 			goto out;
 		}
 
-		conn = tcp_conn_new(pkt, th);
+		conn = tcp_conn_new(pkt, th, conn_old->context);
 		if (!conn) {
 			NET_ERR("Cannot allocate a new TCP connection");
+			(void)tcp_conn_unref(conn_old);
 			goto in;
 		}
 
+		k_mutex_lock(&tcp_lock, K_FOREVER);
 		conn->accepted_conn = conn_old;
 
 		/* The buffer sizes set on the listener apply to the
@@ -3535,6 +3636,9 @@ static enum net_verdict tcp_recv(struct net_conn *net_conn,
 #if defined(CONFIG_NET_CONTEXT_SNDBUF)
 		conn->context->options.sndbuf = conn_old->context->options.sndbuf;
 #endif
+		k_mutex_unlock(&tcp_lock);
+
+		(void)tcp_conn_unref(conn_old);
 	}
 in:
 	if (conn) {
@@ -3689,7 +3793,8 @@ static uint32_t tcp_init_isn(struct net_sockaddr *saddr, struct net_sockaddr *da
 /* Create a new tcp connection, as a part of it, create and register
  * net_context
  */
-static struct tcp *tcp_conn_new(struct net_pkt *pkt, struct tcphdr *th)
+static struct tcp *tcp_conn_new(struct net_pkt *pkt, struct tcphdr *th,
+				struct net_context *listener)
 {
 	struct tcp *conn = NULL;
 	struct net_context *context = NULL;
@@ -3754,6 +3859,13 @@ static struct tcp *tcp_conn_new(struct net_pkt *pkt, struct tcphdr *th)
 		net_context_put(context);
 		conn = NULL;
 		goto err;
+	}
+
+	/* Look up the local address on any interface before restricting the child
+	 * connection to the listener's device for registration and traffic.
+	 */
+	if (net_context_is_bound_to_iface(listener)) {
+		net_context_bind_iface(context, net_context_get_iface(listener));
 	}
 
 	/* The newly created context object for the new TCP client connection needs
@@ -4402,13 +4514,19 @@ static enum net_verdict tcp_in(struct tcp *conn, struct net_pkt *pkt,
 		break;
 	case TCP_SYN_RECEIVED:
 		if (th_ack(th) == conn->seq && th_seq(th) == conn->ack) {
+			struct tcp *listener = conn->accepted_conn;
 			net_tcp_accept_cb_t accept_cb = NULL;
 			struct net_context *context = NULL;
 
-			if (conn->accepted_conn != NULL) {
-				accept_cb = conn->accepted_conn->accept_cb;
-				context = conn->accepted_conn->context;
-				keep_alive_param_copy(conn, conn->accepted_conn);
+			if (listener != NULL) {
+				/* Held until the callback has returned, so that
+				 * net_tcp_accept() cannot take the callback
+				 * away while it is being called.
+				 */
+				k_mutex_lock(&listener->lock, K_FOREVER);
+				accept_cb = listener->accept_cb;
+				context = listener->context;
+				keep_alive_param_copy(conn, listener);
 			}
 
 			k_work_cancel_delayable(&conn->establish_timer);
@@ -4425,6 +4543,10 @@ static enum net_verdict tcp_in(struct tcp *conn, struct net_pkt *pkt,
 				 * the TCP context and put the connection into
 				 * active close (TCP_FIN_WAIT_1).
 				 */
+				if (listener != NULL) {
+					k_mutex_unlock(&listener->lock);
+				}
+
 				net_tcp_put(conn->context, false);
 				break;
 			}
@@ -4478,6 +4600,8 @@ static enum net_verdict tcp_in(struct tcp *conn, struct net_pkt *pkt,
 				  net_context_get_family(context) == NET_AF_INET6 ?
 				  sizeof(struct net_sockaddr_in6) : sizeof(struct net_sockaddr_in),
 				  0, context->user_data);
+
+			k_mutex_unlock(&listener->lock);
 
 			next = TCP_ESTABLISHED;
 			conn->send_max = conn->seq;
@@ -5522,7 +5646,12 @@ int net_tcp_accept(struct net_context *context, net_tcp_accept_cb_t cb,
 		return -EINVAL;
 	}
 
+	/* tcp_in() calls the callback with the lock held */
+	k_mutex_lock(&conn->lock, K_FOREVER);
 	conn->accept_cb = cb;
+	context->user_data = user_data;
+	k_mutex_unlock(&conn->lock);
+
 	local_addr->sa_family = net_context_get_family(context);
 
 	switch (local_addr->sa_family) {
@@ -5570,8 +5699,6 @@ int net_tcp_accept(struct net_context *context, net_tcp_accept_cb_t cb,
 	default:
 		return -EINVAL;
 	}
-
-	context->user_data = user_data;
 
 	/* Remove the temporary connection handler and register
 	 * a proper now as we have an established connection.

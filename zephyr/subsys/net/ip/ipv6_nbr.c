@@ -311,6 +311,9 @@ static void nbr_send_pending(struct net_ipv6_nbr_data *data)
 	struct net_pkt *pkt;
 
 	while (!k_fifo_is_empty(&data->pending_queue)) {
+		k_timeout_t timeout = K_FOREVER;
+		int ret;
+
 		pkt = k_fifo_get(&data->pending_queue, K_FOREVER);
 
 		NET_DBG("Sending pending pkt %p to %s", pkt,
@@ -319,8 +322,22 @@ static void nbr_send_pending(struct net_ipv6_nbr_data *data)
 		/* Reference taken when queued */
 		net_pkt_unref(pkt);
 
-		if (net_send_data(pkt) < 0) {
-			NET_DBG("Cannot send pkt %p", pkt);
+		/* This is not the thread of the sender, and the neighbor lock
+		 * is held. Do not wait for the packets a block is split to.
+		 */
+		if (net_pkt_gso_type(pkt) != NET_GSO_NONE) {
+			timeout = K_NO_WAIT;
+		}
+
+		ret = net_try_send_data(pkt, timeout);
+		if (ret < 0) {
+			NET_DBG("Cannot send pkt %p (%d)", pkt, ret);
+
+			/* The send call of the block has returned already */
+			if (ret == -ENOBUFS && net_pkt_gso_type(pkt) != NET_GSO_NONE) {
+				net_gso_update_drop_stats(pkt, net_gso_segment_count(pkt));
+			}
+
 			net_pkt_unref(pkt);
 		}
 	}
@@ -852,8 +869,8 @@ static inline bool dad_failed(struct net_if *iface, struct net_in6_addr *addr)
 #endif /* CONFIG_NET_IPV6_DAD */
 
 #if defined(CONFIG_NET_IPV6_NBR_CACHE)
-/* pref_iface, if not NULL, is the interface whose default router is tried
- * first, when no route matches.
+/* iface restricts the route and default router lookup. When iface is NULL,
+ * pref_iface selects the default router to try first.
  */
 static struct net_in6_addr *check_route(struct net_if *iface,
 				    struct net_if *pref_iface,
@@ -897,7 +914,7 @@ static struct net_in6_addr *check_route(struct net_if *iface,
 			router = net_if_ipv6_router_find_default(pref_iface, dst);
 		}
 
-		if (router == NULL) {
+		if (router == NULL && iface == NULL) {
 			router = net_if_ipv6_router_find_default(NULL, dst);
 		}
 
@@ -925,14 +942,12 @@ static struct net_in6_addr *check_route(struct net_if *iface,
 
 /* Whether a packet whose destination has the longest on-link prefix on best
  * stays on its own interface instead: if the destination is on-link there
- * too, and the packet's context is bound to that interface (SO_BINDTODEVICE)
- * or the prefix there is as long.
+ * too, and the prefix there is at least as long.
  */
 static bool keep_onlink_pkt_iface(struct net_pkt *pkt, struct net_if *best,
 				  const struct net_in6_addr *dst)
 {
 	struct net_if *pkt_iface = net_pkt_iface(pkt);
-	struct net_context *context = net_pkt_context(pkt);
 	struct net_if_ipv6_prefix *own;
 	struct net_if_ipv6_prefix *other;
 
@@ -943,10 +958,6 @@ static bool keep_onlink_pkt_iface(struct net_pkt *pkt, struct net_if *best,
 	own = net_if_ipv6_prefix_get(pkt_iface, dst);
 	if (own == NULL) {
 		return false;
-	}
-
-	if (context != NULL && net_context_is_bound_to_iface(context)) {
-		return true;
 	}
 
 	other = net_if_ipv6_prefix_get(best, dst);
@@ -967,6 +978,11 @@ enum net_verdict net_ipv6_prepare_for_send(struct net_pkt *pkt)
 	int ret;
 
 	NET_ASSERT(pkt && pkt->buffer);
+
+	pkt_iface = net_pkt_iface(pkt);
+	if (net_ipv6_pkt_iface_bound(pkt)) {
+		iface = pkt_iface;
+	}
 
 	ip_hdr = (struct net_ipv6_hdr *)net_pkt_get_data(pkt, &ipv6_access);
 	if (!ip_hdr) {
@@ -989,7 +1005,7 @@ enum net_verdict net_ipv6_prepare_for_send(struct net_pkt *pkt)
 	if ((net_pkt_lladdr_dst(pkt)->len > 0 &&
 	     ((IS_ENABLED(CONFIG_NET_IPV6_FORWARDING) &&
 	      (net_ipv6_is_ll_addr(&dst_ip) ||
-	       net_if_ipv6_addr_onlink(NULL, &dst_ip) ||
+	       net_if_ipv6_addr_onlink(iface != NULL ? &iface : NULL, &dst_ip) ||
 	       net_pkt_forwarding(pkt))) ||
 	      !IS_ENABLED(CONFIG_NET_IPV6_FORWARDING))) ||
 	    net_ipv6_is_addr_mcast(&dst_ip) ||
@@ -1002,12 +1018,11 @@ enum net_verdict net_ipv6_prepare_for_send(struct net_pkt *pkt)
 	}
 
 	/* Several interfaces can have the destination on-link, for example two
-	 * on one subnet. The longest prefix decides, but on a tie, or with
-	 * SO_BINDTODEVICE, the packet keeps the interface it was given, which
-	 * may have been chosen for its source address. Off-link, its default
-	 * router and neighbours are tried first, for the same reason.
+	 * on one subnet. The longest prefix decides. On a tie the packet keeps
+	 * its interface, which may have been chosen for its source address.
+	 * Off-link, try its default router and neighbours first. An explicit
+	 * binding restricts the route and default router lookup to that interface.
 	 */
-	pkt_iface = net_pkt_iface(pkt);
 	if (net_if_ipv6_addr_onlink(&iface, &dst_ip)) {
 		if (keep_onlink_pkt_iface(pkt, iface, &dst_ip)) {
 			iface = pkt_iface;
@@ -1023,7 +1038,7 @@ enum net_verdict net_ipv6_prepare_for_send(struct net_pkt *pkt)
 		 */
 		bool try_route = false;
 
-		nexthop = check_route(NULL, pkt_iface, &dst_ip, &try_route);
+		nexthop = check_route(iface, pkt_iface, &dst_ip, &try_route);
 		if (!nexthop) {
 			return NET_DROP;
 		}
@@ -2845,7 +2860,8 @@ static inline struct net_nbr *handle_ra_neighbor(struct net_pkt *pkt, uint8_t le
 }
 
 static inline void handle_prefix_onlink(struct net_pkt *pkt,
-			struct net_icmpv6_nd_opt_prefix_info *prefix_info)
+					struct net_icmpv6_nd_opt_prefix_info *prefix_info,
+					uint32_t valid_lifetime)
 {
 	struct net_if_ipv6_prefix *prefix;
 	struct net_in6_addr received_prefix;
@@ -2855,21 +2871,20 @@ static inline void handle_prefix_onlink(struct net_pkt *pkt,
 	prefix = net_if_ipv6_prefix_lookup(net_pkt_iface(pkt), &received_prefix,
 					   prefix_info->prefix_len);
 	if (!prefix) {
-		if (!prefix_info->valid_lifetime) {
+		if (valid_lifetime == 0U) {
 			return;
 		}
 
 		prefix = net_if_ipv6_prefix_add(net_pkt_iface(pkt),
 						(struct net_in6_addr *)prefix_info->prefix,
-						prefix_info->prefix_len,
-						prefix_info->valid_lifetime);
+						prefix_info->prefix_len, valid_lifetime);
 		if (prefix) {
 			NET_DBG("Interface %p/%d add prefix %s/%d lifetime %u",
 				net_pkt_iface(pkt),
 				net_if_get_by_iface(net_pkt_iface(pkt)),
 				net_sprint_ipv6_addr(&prefix_info->prefix),
 				prefix_info->prefix_len,
-				prefix_info->valid_lifetime);
+				valid_lifetime);
 		} else {
 			NET_ERR("Prefix %s/%d could not be added to "
 				"iface %p/%d",
@@ -2882,7 +2897,7 @@ static inline void handle_prefix_onlink(struct net_pkt *pkt,
 		}
 	}
 
-	switch (prefix_info->valid_lifetime) {
+	switch (valid_lifetime) {
 	case 0:
 		NET_DBG("Interface %p/%d delete prefix %s/%d",
 			net_pkt_iface(pkt),
@@ -2902,6 +2917,10 @@ static inline void handle_prefix_onlink(struct net_pkt *pkt,
 			net_sprint_ipv6_addr(&prefix->prefix),
 			prefix->len);
 
+		/* The timer of a previous finite lifetime is not to expire the
+		 * prefix.
+		 */
+		net_if_ipv6_prefix_unset_timer(prefix);
 		net_if_ipv6_prefix_set_lf(prefix, true);
 		break;
 
@@ -2910,24 +2929,17 @@ static inline void handle_prefix_onlink(struct net_pkt *pkt,
 			net_pkt_iface(pkt),
 			net_if_get_by_iface(net_pkt_iface(pkt)),
 			net_sprint_ipv6_addr(&prefix_info->prefix),
-			prefix_info->prefix_len, prefix_info->valid_lifetime);
+			prefix_info->prefix_len, valid_lifetime);
 
 		net_if_ipv6_prefix_set_lf(prefix, false);
-		net_if_ipv6_prefix_set_timer(prefix,
-					     prefix_info->valid_lifetime);
+		net_if_ipv6_prefix_set_timer(prefix, valid_lifetime);
 		break;
 	}
 }
 
-#define TWO_HOURS (2 * 60 * 60)
-
-static inline uint32_t remaining_lifetime(struct net_if_addr *ifaddr)
-{
-	return net_timeout_remaining(&ifaddr->lifetime, k_uptime_get_32());
-}
-
 static inline void handle_prefix_autonomous(struct net_pkt *pkt,
-			struct net_icmpv6_nd_opt_prefix_info *prefix_info)
+					    struct net_icmpv6_nd_opt_prefix_info *prefix_info,
+					    uint32_t valid_lifetime, uint32_t preferred_lifetime)
 {
 	struct net_if *iface = net_pkt_iface(pkt);
 	struct net_in6_addr received_prefix;
@@ -2956,44 +2968,33 @@ static inline void handle_prefix_autonomous(struct net_pkt *pkt,
 
 	ifaddr = net_if_ipv6_addr_lookup(&addr, NULL);
 	if (ifaddr && ifaddr->addr_type == NET_ADDR_AUTOCONF) {
-		if (prefix_info->valid_lifetime ==
-		    NET_IPV6_ND_INFINITE_LIFETIME) {
-			net_if_addr_set_lf(ifaddr, true);
-			return;
-		}
+		uint32_t lifetime;
 
-		/* RFC 4862 ch 5.5.3 */
-		if ((prefix_info->valid_lifetime > TWO_HOURS) ||
-		    (prefix_info->valid_lifetime >
-		     remaining_lifetime(ifaddr))) {
-			NET_DBG("Timer updating for address %s "
-				"long lifetime %u secs",
-				net_sprint_ipv6_addr(&addr),
-				prefix_info->valid_lifetime);
-
-			net_if_ipv6_addr_update_lifetime(
-				ifaddr, prefix_info->valid_lifetime);
+		if (valid_lifetime == NET_IPV6_ND_INFINITE_LIFETIME) {
+			net_if_ipv6_addr_infinite_lifetime(ifaddr);
 		} else {
-			NET_DBG("Timer updating for address %s "
-				"lifetime %u secs",
-				net_sprint_ipv6_addr(&addr),
-				TWO_HOURS);
+			/* RFC 4862 ch 5.5.3 */
+			if (net_ipv6_slaac_valid_lifetime(ifaddr, valid_lifetime, &lifetime)) {
+				NET_DBG("Timer updating for address %s lifetime %u secs",
+					net_sprint_ipv6_addr(&addr), lifetime);
 
-			net_if_ipv6_addr_update_lifetime(ifaddr, TWO_HOURS);
+				net_if_ipv6_addr_update_lifetime(ifaddr, lifetime);
+			} else {
+				NET_DBG("Lifetime %u secs ignored for address %s",
+					valid_lifetime, net_sprint_ipv6_addr(&addr));
+			}
+
+			net_if_addr_set_lf(ifaddr, false);
 		}
-
-		net_if_addr_set_lf(ifaddr, false);
 	} else {
 		struct net_if_addr *new_ifaddr;
 
-		if (prefix_info->valid_lifetime ==
-		    NET_IPV6_ND_INFINITE_LIFETIME) {
+		if (valid_lifetime == NET_IPV6_ND_INFINITE_LIFETIME) {
 			new_ifaddr = net_if_ipv6_addr_add(iface, &addr,
 							  NET_ADDR_AUTOCONF, 0);
 		} else {
-			new_ifaddr = net_if_ipv6_addr_add(
-				iface, &addr, NET_ADDR_AUTOCONF,
-				prefix_info->valid_lifetime);
+			new_ifaddr = net_if_ipv6_addr_add(iface, &addr, NET_ADDR_AUTOCONF,
+							  valid_lifetime);
 		}
 
 		if (new_ifaddr == NULL) {
@@ -3008,9 +3009,7 @@ static inline void handle_prefix_autonomous(struct net_pkt *pkt,
 	 * too.
 	 */
 	if (IS_ENABLED(CONFIG_NET_IPV6_PE) && iface->pe_enabled) {
-		net_ipv6_pe_start(iface, &received_prefix,
-				  prefix_info->valid_lifetime,
-				  prefix_info->preferred_lifetime);
+		net_ipv6_pe_start(iface, &received_prefix, valid_lifetime, preferred_lifetime);
 	}
 }
 
@@ -3039,13 +3038,13 @@ static inline bool handle_ra_prefix(struct net_pkt *pkt)
 	if (valid_lifetime >= preferred_lifetime &&
 	    !net_ipv6_is_ll_addr_raw(pfx_info->prefix)) {
 		if (pfx_info->flags & NET_ICMPV6_RA_FLAG_ONLINK) {
-			handle_prefix_onlink(pkt, pfx_info);
+			handle_prefix_onlink(pkt, pfx_info, valid_lifetime);
 		}
 
 		if ((pfx_info->flags & NET_ICMPV6_RA_FLAG_AUTONOMOUS) &&
 		    valid_lifetime &&
 		    (pfx_info->prefix_len == NET_IPV6_DEFAULT_PREFIX_LEN)) {
-			handle_prefix_autonomous(pkt, pfx_info);
+			handle_prefix_autonomous(pkt, pfx_info, valid_lifetime, preferred_lifetime);
 		}
 	}
 
@@ -3133,16 +3132,23 @@ static inline bool handle_ra_route_info(struct net_pkt *pkt, uint8_t len,
 		return false;
 	}
 
+	/* RFC 4191 ch 2.3, the option is ignored */
+	if (preference == NET_ROUTE_PREFERENCE_RESERVED) {
+		NET_DBG("Reserved preference, route info option ignored");
+		return true;
+	}
+
 	if (route_lifetime == 0) {
-		route = net_route_ipv6_lookup(net_pkt_orig_iface(pkt), &prefix_buf);
-		if (route != NULL) {
-			ret = net_route_ipv6_del(route);
-			if (ret < 0) {
-				NET_DBG("Failed to delete route");
-			}
+		/* RFC 4191 ch 3.1, the route is located by the prefix, the
+		 * prefix length and the next hop router.
+		 */
+		ret = net_route_ipv6_del_exact(net_pkt_iface(pkt), &prefix_buf,
+					       prefix_len, ra_src);
+		if (ret < 0) {
+			NET_DBG("No route to delete (%d)", ret);
 		}
 	} else {
-		route = net_route_ipv6_add(net_pkt_orig_iface(pkt),
+		route = net_route_ipv6_add(net_pkt_iface(pkt),
 					   &prefix_buf,
 					   prefix_len,
 					   ra_src,
@@ -3451,9 +3457,12 @@ static enum net_verdict handle_ra_input(struct net_icmp_ctx *ctx,
 			net_if_ipv6_router_update_lifetime(
 					router, router_lifetime);
 		}
-	} else {
-		net_if_ipv6_router_add(net_pkt_iface(pkt), &ra_src,
-				       router_lifetime != 0, router_lifetime);
+	} else if (router_lifetime != 0U) {
+		/* RFC 4861 ch 6.3.4, a router with a zero lifetime is not a
+		 * default router and no entry is created for it.
+		 */
+		net_if_ipv6_router_add(net_pkt_iface(pkt), &ra_src, true,
+				       router_lifetime);
 	}
 
 	net_ipv6_nbr_lock();
