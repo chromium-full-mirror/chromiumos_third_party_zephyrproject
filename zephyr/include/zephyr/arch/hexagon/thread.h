@@ -15,9 +15,40 @@
 /* Hexagon requires 8-byte stack alignment. */
 #define ARCH_STACK_PTR_ALIGN 8
 
+#ifdef CONFIG_HW_STACK_PROTECTION
+/*
+ * FRAMELIMIT sits at the start of a thread's stack buffer. The event
+ * frame pushed for the stack-limit exception itself lands in this area
+ * below it, so the thread keeps all of the stack size it asked for.
+ */
+#ifdef CONFIG_DEBUG_COREDUMP
+/* Coredump adds r16-r27 to the event frame. */
+#define ARCH_KERNEL_STACK_RESERVED 192
+#define ARCH_THREAD_STACK_RESERVED 192
+#else
+#define ARCH_KERNEL_STACK_RESERVED 128
+#define ARCH_THREAD_STACK_RESERVED 128
+#endif
+#endif
+
 #ifndef _ASMLANGUAGE
+#include <stdbool.h>
 #include <zephyr/types.h>
 #include <zephyr/arch/arch_interface.h>
+#include <hexagon_vm.h>
+
+#ifdef CONFIG_USERSPACE
+/*
+ * Per-partition entry budget for the greedy largest-aligned-size-class
+ * decomposition hexagon_mem_domain_rebuild() uses to turn an arbitrary
+ * [start, start+size) range into VM_TRANS_TYPE_LINEAR entries. A
+ * well-aligned region (the common case) needs exactly one entry. The
+ * budget also covers oddly-aligned or sized regions. Running out
+ * mid-region is logged and stops early rather than treating it as
+ * fatal.
+ */
+#define HEXAGON_MEM_DOMAIN_PARTITION_ENTRIES 4
+#endif
 
 /**
  * @brief Callee-saved register context for cooperative context switching.
@@ -63,6 +94,23 @@ typedef struct _callee_saved _callee_saved_t;
 #define HEXAGON_THREAD_FLAG_STACK_PROT 0x04
 
 /**
+ * @brief HVX registers of a thread that lost its hardware context.
+ *
+ * Vector aligned so save and restore can use aligned vmem.
+ */
+struct _hvx_context {
+	/** V0-V31 */
+	uint8_t v[32][128];
+	/** Q0-Q3, Q<n> in bit n of each byte */
+	uint8_t q[128];
+} __aligned(128);
+
+#ifdef CONFIG_HEXAGON_HVX
+/* struct k_thread inherits the alignment of saved_hvx_context */
+#define ARCH_DYNAMIC_OBJ_K_THREAD_ALIGNMENT 128
+#endif
+
+/**
  * @brief Architecture-specific thread data.
  */
 struct _thread_arch {
@@ -73,8 +121,24 @@ struct _thread_arch {
 	uint8_t flags;
 
 #ifdef CONFIG_HW_STACK_PROTECTION
-	/* Stack protection FRAMELIMIT value */
+	/*
+	 * FRAMELIMIT while this thread runs in guest (kernel) mode: set
+	 * just above its stack's lowest address, or priv_stack's once it
+	 * has entered user mode.
+	 */
 	uint32_t framelimit;
+#ifdef CONFIG_USERSPACE
+	/* FRAMELIMIT while this thread runs in user mode */
+	uint32_t user_framelimit;
+#endif
+#endif
+
+#ifdef CONFIG_HEXAGON_HVX
+	struct _hvx_context saved_hvx_context;
+	/* saved_hvx_context holds the registers to restore on next use */
+	bool hvx_saved;
+	/* HVX context (SSR.XA) this thread owns, -1 if none */
+	int8_t hvx_ctx;
 #endif
 
 #ifdef CONFIG_USERSPACE
@@ -100,6 +164,15 @@ struct _thread_arch {
 	void *user_p1;
 	void *user_p2;
 	void *user_p3;
+
+	/*
+	 * Linear map installed while this thread runs in user mode: its own
+	 * stack, then a chain entry to its memory domain's list. map_stale
+	 * is set whenever either changes, so the next install invalidates
+	 * this map's H2 ASID.
+	 */
+	uint8_t map_stale;
+	struct hexagon_linear_entry map[CONFIG_HEXAGON_USER_STACK_ENTRIES + 1] __aligned(8);
 
 	/*
 	 * Dedicated kernel-mode stack used while executing in kernel mode

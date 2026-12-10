@@ -79,6 +79,10 @@ zephyr_library_compile_definitions_ifndef(CONFIG_WIFI_NM_WPA_SUPPLICANT_RRM
 CONFIG_NO_RRM
 )
 
+zephyr_library_compile_definitions_ifdef(CONFIG_WIFI_NM_WPA_SUPPLICANT_NO_6GHZ
+  CONFIG_NO_6GHZ
+)
+
 zephyr_library_compile_definitions_ifdef(CONFIG_WIFI_NM_WPA_SUPPLICANT_MBO
   CONFIG_MBO
 )
@@ -155,6 +159,10 @@ zephyr_library_sources(
   src/supp_main.c
   src/supp_api.c
   src/supp_events.c
+)
+
+zephyr_library_sources_ifdef(CONFIG_WIFI_NM_WPA_SUPPLICANT_PMKSA_CACHE
+  src/supp_pmksa.c
 )
 
 # Advanced features

@@ -35,10 +35,6 @@ License Link:
    https://opensource.org/licenses/BSD-3-Clause
 
 Patch List:
-   *Added provision to enable HAL & LL asserts
-    -Added stm32cube/stm32wl3x/drivers/include/stm32_assert.h
-    -Removed unused stm32cube/stm32wl3x/drivers/include/stm32_assert_template.h
-
    *Added patches to enable compilation with Zephyr
     -exclude stm32cube/stm32wl3x/soc/system_stm32wl3x.c from build
       . Missing definitions moved to 'zephyr/soc/st/stm32/stm32wl3x/soc.c'
@@ -46,3 +42,7 @@ Patch List:
         . RAM_VR          (STM32WL3x RAM virtual registers)
     -in stm32cube/stm32wl3x/drivers/include/Legacy/stm32_hal_legacy.h
       . Guard PAGESIZE definition with #ifndef __ZEPHYR__ as it conflicts with POSIX
+    -in stm32cube/stm32wl3x/drivers/include/stm32wl3x_ll_tim.h
+      . Guard LL_TIM_CHANNEL_CH2N and LL_TIM_CHANNEL_CH3N with TIM_CCER_CC2NE and
+        TIM_CCER_CC3NE, which the STM32WL3x device headers do not define
+      . See https://github.com/STMicroelectronics/stm32wl3x-hal-driver/issues/2

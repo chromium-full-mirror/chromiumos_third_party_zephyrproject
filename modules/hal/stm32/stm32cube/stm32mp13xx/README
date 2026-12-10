@@ -39,9 +39,6 @@ Patch List:
     -dos2unix applied
     -trailing white spaces removed
 
-   *Provision to enable hal & ll asserts added
-    -Modified stm32cube/stm32mp13xx/drivers/include/stm32_assert_templates.h
-
    *Fix to remove PAGESIZE definition which conflicts with POSIX
     Impacted files:
      drivers/include/Legacy/stm32_hal_legacy.h
@@ -81,5 +78,13 @@ Patch List:
       stm32cube/stm32mp13xx/drivers/include/stm32mp13xx_hal_eth.h
       stm32cube/stm32mp13xx/drivers/src/stm32mp13xx_hal_eth.c
      Internal reference: HAL1-27631
+
+   *cryp: Prevent use of DMA support if disabled
+   -Condition DMA support in CRYP HAL suspend/resume API function to
+    USE_HAL_DMA_MODULE being enabled.
+    
+    ST Internal Reference: HAL1-28858
+   -Impacted file:
+       - drivers/src/stm32mp13xx_hal_cryp.c
 
    See release_note.html from STM32Cube
