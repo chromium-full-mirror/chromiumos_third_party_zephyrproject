@@ -39,10 +39,6 @@ Patch List:
     -dos2unix applied
     -trailing white spaces removed
 
-   *Provision to enable hal & ll asserts added
-    -Added stm32cube/stm32h7xx/drivers/include/stm32_assert.h
-    -Removed unused stm32cube/stm32h7xx/drivers/include/stm32_assert_template.h
-
    *Fix SDIO initialization failure when skipping card identification sequence
      Fixes an issue in the STM32H7 SDIO driver where HAL_SDIO_Init() fails if
      the card identification sequence is skipped.
@@ -70,5 +66,15 @@ Patch List:
      Impacted files:
       stm32cube/stm32h7xx/drivers/src/stm32h7xx_ll_utils.c
      Internal reference: HAL1-28779
+
+   *Fix SDMMC interrupt storm on data error during interrupt-mode transfers
+     When a data error (TXUNDERR, RXOVERR, DCRCFAIL, DTIMEOUT) occurs during an
+     interrupt-mode SD transfer, HAL_SD_IRQHandler evaluates the level-triggered
+     TXFIFOHE/RXFIFOHF branches before the error branch in its else-if chain, so
+     the error branch is never reached and the interrupt refires forever. The
+     error path also did not mask the level-triggered FIFO interrupts.
+     Impacted file:
+      stm32cube/stm32h7xx/drivers/src/stm32h7xx_hal_sd.c
+     ST Internal Reference: 3b58a19a83364710b42ee9402fda1e6b
 
    See release_note.html from STM32Cube

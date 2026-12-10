@@ -6,7 +6,7 @@ Origin:
    https://www.st.com/en/embedded-software/stm32cubewba.html
 
 Status:
-   version 1.10.0
+   version v1.11.0
 
 Purpose:
    STMicroelectronics official MCU package for STM32WBA series.
@@ -23,7 +23,7 @@ URL:
    https://github.com/STMicroelectronics/STM32CubeWBA
 
 Commit:
-   e455b860ceb52aaa0332a98f1e7a10bbd7014fc9
+   48288f7dc7a95216622fa778ee1523f850311568
 
 Maintained-by:
    External
@@ -35,13 +35,10 @@ License Link:
    https://opensource.org/licenses/BSD-3-Clause
 
 Patch List:
+
    *Changes from official delivery:
     -dos2unix applied
     -trailing white spaces removed
-
-   *Provision to enable hal & ll asserts added
-    -Added stm32cube/stm32wbaxx/drivers/include/stm32_assert.h
-    -Removed unused stm32cube/stm32wbaxx/drivers/include/stm32_assert_template.h
 
    *Fix to remove PAGESIZE definition which conflicts with POSIX
     Impacted files:
@@ -57,4 +54,23 @@ Patch List:
     Impacted files:
      drivers/include/stm32wbaxx_hal_tsc.h
      drivers/include/stm32wbaxx_hal_wwdg.h
+
+   *Fix LL_DMA_SetDestIncMode() incorrectly gated behind GPDMA1 availability
+    preventing DMA usage on STM32WBA2x line SoCs.
+    ST Internal Reference: HAL1-28329
+    Impacted files:
+     drivers/include/stm32wbaxx_ll_dma.h
+
+   *conf: Prevent USE_HAL_{CRYP|HASH}_SUSPEND_RESUME redefinition
+    -Do not define USE_HAL_CRYP_SUSPEND_RESUME and USE_HAL_HASH_SUSPEND_RESUME
+     macros when already defined, for example by the build environement,
+     to prevent build warnings.
+    -Impacted file:
+       - drivers/include/stm32wbaxx_hal_conf.h
+
+   *Remove unused templates
+    -Removed unused stm32cube/stm32wbaxx/drivers/src/stm32wbaxx_hal_msp_template.c
+    -Removed unused stm32cube/stm32wbaxx/drivers/src/stm32wbaxx_hal_timebase_rtc_wakeup_template.c
+    -Removed unused stm32cube/stm32wbaxx/drivers/src/stm32wbaxx_hal_timebase_tim_template.c
+
    See release_note.html from STM32Cube

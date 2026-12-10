@@ -127,7 +127,8 @@ static void threads_objects_test_setup(struct llext *ext, struct k_thread *llext
 	k_object_access_grant(&my_sem, llext_thread);
 	k_object_access_grant(&my_thread, llext_thread);
 	k_object_access_grant(&my_thread_stack, llext_thread);
-#if DT_HAS_CHOSEN(zephyr_console) && DT_NODE_HAS_STATUS_OKAY(DT_CHOSEN(zephyr_console))
+#if DT_HAS_CHOSEN(zephyr_console) && DT_NODE_HAS_STATUS_OKAY(DT_CHOSEN(zephyr_console)) &&         \
+	!DT_NODE_HAS_COMPAT(DT_CHOSEN(zephyr_console), intel_adsp_mem_window)
 	k_object_access_grant(DEVICE_DT_GET(DT_CHOSEN(zephyr_console)), llext_thread);
 #endif
 }
@@ -173,6 +174,7 @@ void load_call_unload(const struct llext_test *test_case)
 	res = llext_add_domain(ext, &domain);
 	if (res == -ENOSPC) {
 		TC_PRINT("Too many memory partitions for this particular hardware\n");
+		k_mem_domain_deinit(&domain);
 		llext_unload(&ext);
 		ztest_test_skip();
 		return;
@@ -222,6 +224,13 @@ void load_call_unload(const struct llext_test *test_case)
 		if (test_case->test_cleanup) {
 			test_case->test_cleanup(ext);
 		}
+	}
+
+	/* "domain" is on the stack: it must leave the arch domain list before
+	 * this frame goes away.
+	 */
+	if (IS_ENABLED(CONFIG_ARCH_MEM_DOMAIN_SUPPORTS_DEINIT)) {
+		zassert_ok(k_mem_domain_deinit(&domain), "domain deinit should succeed");
 	}
 
 #else /* CONFIG_USERSPACE */
@@ -587,6 +596,36 @@ ZTEST(llext, test_reloc_offset_oob)
 	zassert_is_null(ext, "ext should be NULL after a failed load");
 }
 #endif
+
+#define LOAD_COUNT (1024)
+
+static LLEXT_CONST uint8_t failed_load_ext[] LLEXT_SECT ELF_ALIGN = {
+#include "hello_world.inc"
+};
+
+ZTEST(llext, test_failed_load_does_not_leak_memory)
+{
+	struct llext_load_param ldr_parm = LLEXT_LOAD_PARAM_DEFAULT;
+	struct llext *ext = NULL;
+	int res;
+
+	for (int i = 0; i < LOAD_COUNT; i++) {
+		struct llext_buf_loader buf_loader =
+			LLEXT_BUF_LOADER(failed_load_ext, sizeof(failed_load_ext) / 2);
+
+		res = llext_load(&buf_loader.loader, "truncated", &ext, &ldr_parm);
+		zassert_true(res < 0, "truncated load %d should fail", i);
+		zassert_not_equal(res, -ENOMEM, "truncated load %d ran out of memory", i);
+		zassert_is_null(ext, "ext should be NULL after a failed load");
+	}
+
+	struct llext_buf_loader buf_loader =
+		LLEXT_BUF_LOADER(failed_load_ext, sizeof(failed_load_ext));
+
+	res = llext_load(&buf_loader.loader, "hello_world", &ext, &ldr_parm);
+	zassert_ok(res, "load after the failed loads should succeed, got %d", res);
+	llext_unload(&ext);
+}
 
 #if defined(CONFIG_LLEXT_STORAGE_WRITABLE)
 static LLEXT_CONST uint8_t find_section_ext[] LLEXT_SECT ELF_ALIGN = {
