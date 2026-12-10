@@ -148,6 +148,29 @@ ZTEST(video_common, test_video_closest_frmival_stepwise)
 	ret = video_closest_frmival_stepwise(&stepwise, &desired, &match);
 	zassert_ok(ret, "expecting video_closest_frmival_stepwise to work");
 	zassert_equal(video_frmival_nsec(&match), video_frmival_nsec(&stepwise.max), "100 / 1");
+
+	/* The product of all denominators does not fit in 32 bits */
+	stepwise.min.numerator = 1;
+	stepwise.min.denominator = 60;
+	stepwise.max.numerator = UINT32_MAX;
+	stepwise.max.denominator = 1;
+	stepwise.step.numerator = 1;
+	stepwise.step.denominator = 1000;
+
+	desired.numerator = 16667;
+	desired.denominator = USEC_PER_SEC;
+	ret = video_closest_frmival_stepwise(&stepwise, &desired, &match);
+	zassert_ok(ret, "expecting video_closest_frmival_stepwise to work");
+	zassert_equal(video_frmival_nsec(&match), video_frmival_nsec(&stepwise.min),
+		      "16667 / 1000000");
+
+	desired.numerator = 33333;
+	desired.denominator = USEC_PER_SEC;
+	expected.numerator = 101;
+	expected.denominator = 3000;
+	ret = video_closest_frmival_stepwise(&stepwise, &desired, &match);
+	zassert_ok(ret, "expecting video_closest_frmival_stepwise to work");
+	zassert_equal(video_frmival_nsec(&match), video_frmival_nsec(&expected), "33333 / 1000000");
 }
 
 ZTEST(video_common, test_video_buffer_release_null)
@@ -180,6 +203,44 @@ ZTEST(video_common, test_video_buffer_release_bad_index)
 
 	ret = video_buffer_release(&vbuf);
 	zassert_equal(ret, -EINVAL, "expecting -EINVAL for an out-of-range buffer index");
+}
+
+ZTEST(video_common, test_video_enqueue_unallocated)
+{
+	const struct device *dev = DEVICE_DT_GET(DT_NODELABEL(test_video_emul_rx));
+	struct video_buffer own = {.type = VIDEO_BUF_TYPE_OUTPUT};
+	struct video_buffer *vbuf;
+	int ret;
+
+	vbuf = video_buffer_alloc(64, K_NO_WAIT);
+	zassert_not_null(vbuf, "expecting buffer allocation to succeed");
+	own.index = vbuf->index;
+	zassert_ok(video_buffer_release(vbuf));
+
+	ret = video_enqueue(dev, &own);
+	zassert_equal(ret, -EINVAL, "expecting -EINVAL for a buffer not allocated in the pool");
+}
+
+ZTEST(video_common, test_video_enqueue_foreign_buffer)
+{
+	const struct device *dev = DEVICE_DT_GET(DT_NODELABEL(test_video_emul_rx));
+	static uint8_t own_memory[64];
+	struct video_buffer own = {
+		.type = VIDEO_BUF_TYPE_OUTPUT,
+		.buffer = own_memory,
+		.size = sizeof(own_memory),
+	};
+	struct video_buffer *vbuf;
+	int ret;
+
+	vbuf = video_buffer_alloc(sizeof(own_memory), K_NO_WAIT);
+	zassert_not_null(vbuf, "expecting buffer allocation to succeed");
+	own.index = vbuf->index;
+
+	ret = video_enqueue(dev, &own);
+	zassert_equal(ret, -EINVAL, "expecting -EINVAL for a buffer that is not the pool entry");
+
+	zassert_ok(video_buffer_release(vbuf));
 }
 
 ZTEST_SUITE(video_common, NULL, NULL, NULL, NULL, NULL);

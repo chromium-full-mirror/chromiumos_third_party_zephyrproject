@@ -33,15 +33,25 @@ zephyr_sources(Common/WPAN/Interfaces/hw_aes.c)
 
 set(STM32WBA_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../zephyr/blobs/stm32wba/lib)
 
+# Setting the right Cube define according to the Zephyr configuration
+if(CONFIG_SOC_SERIES_STM32WBAX_LL_USE_TEMP_BASED_RADIO_CALIB)
+  zephyr_compile_definitions(USE_TEMPERATURE_BASED_RADIO_CALIBRATION=1)
+else()
+  zephyr_compile_definitions(USE_TEMPERATURE_BASED_RADIO_CALIBRATION=0)
+endif()
+
 # select the type of BLE library
 if(CONFIG_BT_STM32WBA)
   if(CONFIG_BT_STM32WBA_BASIC_LIB)
     message(STATUS "BLE Basic configuration is selected")
+    zephyr_compile_definitions(BLE_STACK_BASIC_FEATURES=1)
   elseif(CONFIG_BT_STM32WBA_BASIC_PLUS_LIB)
     message(STATUS "BLE Basic Plus configuration is selected")
+    zephyr_compile_definitions(BLE_STACK_BASIC_PLUS=1)
   elseif(CONFIG_BT_STM32WBA_FULL_LIB)
     message(STATUS "BLE Full configuration is selected")
   endif()
+  zephyr_compile_definitions(BLE_STACK_LL_ONLY=1)
   if(NOT CONFIG_BUILD_ONLY_NO_BLOBS)
     set(STM32WBA_BLE_LIB_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/STM32_WPAN/ble/stack)
 
@@ -54,11 +64,6 @@ if(CONFIG_BT_STM32WBA)
     set_target_properties(
       stm32wba_ble_lib PROPERTIES IMPORTED_LOCATION ${STM32WBA_LIB_DIR}/stm32wba_ble_stack_llo.a
     )
-
-    # Setting the right Cube define according to the Zephyr configuration
-    if(NOT CONFIG_BT_STM32WBA_USE_TEMP_BASED_CALIB)
-      zephyr_compile_definitions( -DUSE_TEMPERATURE_BASED_RADIO_CALIBRATION=0 )
-    endif()
 
     # Using the selected version of ble lib
     set_target_properties(stm32wba_ble_lib PROPERTIES INTERFACE_INCLUDE_DIRECTORIES ${STM32WBA_BLE_LIB_INCLUDE_DIR})
@@ -81,10 +86,10 @@ if(CONFIG_BT_STM32WBA AND CONFIG_IEEE802154_STM32WBA)
   message(STATUS "Wireless stack enabled in concurrent mode (BLE+IEEE 802.15.4)")
   if(CONFIG_BT_STM32WBA_BASIC_LIB)
     set(LL_LIB_CFG_DIR concurrent/ble_basic_15_4)
-    set(LL_LIB LinkLayer_BLE_Basic_802_15_4_V3_0_Zephyr)
+    set(LL_LIB LinkLayer_BLE_Basic_802_15_4_V3_0)
   elseif(CONFIG_BT_STM32WBA_BASIC_PLUS_LIB AND CONFIG_SOC_STM32WBA65XX)
     set(LL_LIB_CFG_DIR concurrent/ble_basic_plus_15_4)
-    set(LL_LIB LinkLayer_BLE_Basic_Plus_802_15_4_V3_0_Zephyr)
+    set(LL_LIB LinkLayer_BLE_Basic_Plus_802_15_4_V3_0)
   else()
     message(FATAL_ERROR "Unsupported BLE feature in concurrent mode (BLE+IEEE 802.15.4)")
   endif()
@@ -103,7 +108,7 @@ elseif(CONFIG_BT_STM32WBA)
 elseif(CONFIG_IEEE802154_STM32WBA)
   message(STATUS "Wireless stack enabled in IEEE 802.15.4 mode")
   set(LL_LIB_CFG_DIR ieee_15_4_basic)
-  set(LL_LIB LinkLayer_802_15_4_V3_0_Zephyr)
+  set(LL_LIB LinkLayer_802_15_4_V3_0)
 endif()
 
 if(LL_LIB)

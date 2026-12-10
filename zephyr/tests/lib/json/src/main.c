@@ -46,7 +46,7 @@ struct test_struct {
 
 struct elt {
 	const char *name;
-	const char name_buf[10];
+	char name_buf[10];
 	int height;
 };
 
@@ -1815,7 +1815,7 @@ ZTEST(lib_json_test, test_json_2dim_obj_arr_decoding)
 ZTEST(lib_json_test, test_json_string_array_size)
 {
 	int ret;
-	struct elt elt_ts;
+	struct elt elt_ts = {0};
 	char encoded[] = "{\"name_buf\":\"a12345678\"}";
 
 	ret = json_obj_parse(encoded, sizeof(encoded),
@@ -1831,7 +1831,7 @@ ZTEST(lib_json_test, test_json_string_array_size)
 ZTEST(lib_json_test, test_json_string_array_empty)
 {
 	int ret;
-	struct elt elt_ts;
+	struct elt elt_ts = {0};
 	char encoded[] = "{\"name_buf\":\"\"}";
 
 	ret = json_obj_parse(encoded, sizeof(encoded),
@@ -1846,7 +1846,7 @@ ZTEST(lib_json_test, test_json_string_array_empty)
 ZTEST(lib_json_test, test_json_string_array_max)
 {
 	int ret;
-	struct elt elt_ts;
+	struct elt elt_ts = {0};
 	char encoded[] = "{\"name_buf\":\"a123456789\"}";
 
 	ret = json_obj_parse(encoded, sizeof(encoded),
@@ -2057,7 +2057,7 @@ ZTEST(lib_json_test, test_json_encode_bounds_check)
 		JSON_OBJ_DESCR_PRIM(struct number, val, JSON_TOK_NUMBER),
 	};
 	/* Encodes to {"val":0}\0 for a total of 10 bytes */
-	uint8_t buf[10];
+	char buf[10];
 	ssize_t ret = json_obj_encode_buf(descr, ARRAY_SIZE(descr),
 					  &str, buf, 10);
 	zassert_equal(ret, 0, "Encoding failed despite large enough buffer");

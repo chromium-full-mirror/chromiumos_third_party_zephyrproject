@@ -22,3 +22,5 @@ supported:
   - counter
   - gpio
   - rtc
+  - adc
+  - spi

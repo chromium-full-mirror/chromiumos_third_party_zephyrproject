@@ -38,6 +38,9 @@
 	 */
 	SECTION_PROLOGUE(.text.z_shared_isr,,)
 	{
+#ifdef CONFIG_XTENSA
+		KEEP(*(.literal.z_shared_isr*))
+#endif
 		KEEP(*(.text.z_shared_isr*))
 	} GROUP_ROM_LINK_IN(RAMABLE_REGION, ROMABLE_REGION)
 #endif
@@ -86,10 +89,6 @@
 	} GROUP_ROM_LINK_IN(RAMABLE_REGION, ROMABLE_REGION)
 
 	ITERABLE_SECTION_ROM(k_p4wq_initparam, Z_LINK_ITERABLE_SUBALIGN)
-
-#if defined(CONFIG_OBJ_CORE)
-	ITERABLE_SECTION_ROM(k_obj_core_desc, Z_LINK_ITERABLE_SUBALIGN)
-#endif /* CONFIG_OBJ_CORE */
 
 	ITERABLE_SECTION_ROM(k_kernel_init_pre_entry, Z_LINK_ITERABLE_SUBALIGN)
 

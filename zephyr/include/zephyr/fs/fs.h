@@ -157,6 +157,18 @@ struct fs_statvfs {
 	unsigned long f_bfree;
 };
 
+/** Modification time is supported */
+#define FS_ATTR_MTIME BIT(0)
+
+/**
+ * @brief Structure to receive file or directory attributes
+ */
+struct fs_attr {
+	/** FS_ATTR_* bits supported by the file system */
+	uint32_t mask;
+	/** Modification time in seconds since the Unix epoch, 0 if unavailable */
+	int64_t mtime;
+};
 
 /**
  * @name fs_open open and creation mode flags
@@ -586,6 +598,9 @@ int fs_closedir(struct fs_dir_t *zdp);
  * @retval -ENOTSUP when not supported by underlying file system driver;
  *         when @c FS_MOUNT_FLAG_USE_DISK_ACCESS is set but driver does not
  *         support it.
+ * @retval -EBUSY when @p mp is already mounted, when another file system is
+ *	   already mounted at @c mp->mnt_point, or when @c mp->fs_data is
+ *	   already in use by another mount point;
  * @retval -EROFS if system requires formatting but @c FS_MOUNT_FLAG_READ_ONLY
  *	   has been set;
  * @retval <0 another negative errno code on error.
@@ -660,6 +675,39 @@ int fs_stat(const char *path, struct fs_dirent *entry);
 int fs_statvfs(const char *path, struct fs_statvfs *stat);
 
 /**
+ * @brief Normalize a path
+ *
+ * Produces the normalized form of @p path: repeated and trailing path
+ * separators are collapsed, and "." and ".." components are resolved
+ * textually. The mount table is not consulted, so @p path need not name a
+ * mounted file system, and Zephyr does not support symbolic links, so no
+ * link resolution is performed.
+ *
+ * A ".." is resolved against the preceding component, and one that would
+ * climb above the leading "/" resolves to "/", as it does on a POSIX
+ * system. A caller that has to keep a path inside a particular subtree
+ * checks the normalized result against it.
+ *
+ * @p path and @p buf may be the same buffer, to normalize a path in place.
+ * When they are different buffers, they must not overlap.
+ *
+ * On error the contents of @p buf are unspecified. That matters for the
+ * in-place case: a rejected path leaves the caller's own buffer modified.
+ *
+ * @param path Absolute path to normalize
+ * @param buf Buffer to receive the normalized, null-terminated path
+ * @param len Size of @p buf, in bytes
+ *
+ * @retval 0 on success;
+ * @retval -EINVAL when @p path is not an absolute path, or when @p buf is
+ *	   NULL or @p len is zero;
+ * @retval -ENAMETOOLONG when @p buf is too small to hold the normalized
+ *	   path, or any prefix of it produced before a ".." was resolved;
+ * @retval <0 another negative errno code on error.
+ */
+int fs_normalize_path(const char *path, char *buf, size_t len);
+
+/**
  * @brief Create fresh file system
  *
  * @param fs_type Type of file system to create.
@@ -716,6 +764,22 @@ int fs_unregister(int type, const struct fs_file_system_t *fs);
  * @retval <0 another negative errno code on error.
  */
 int fs_gc(struct fs_mount_t *mp);
+
+/**
+ * @brief File or directory attributes
+ *
+ * Gets the attributes of the file or directory at @p abs_path. Attributes not set in
+ * @ref fs_attr.mask are not supported by the file system and are zero.
+ *
+ * @param abs_path Path to the file or directory
+ * @param attr Pointer to the fs_attr structure to fill
+ *
+ * @retval 0 on success;
+ * @retval -EINVAL when a bad directory or file name is given;
+ * @retval -ENOTSUP when not supported by underlying file system driver;
+ * @retval <0 negative errno code on error.
+ */
+int fs_getattr(const char *abs_path, struct fs_attr *attr);
 
 /**
  * @}

@@ -25,7 +25,7 @@
 #include <mgmt/mcumgr/transport/smp_internal.h>
 #include <mgmt/mcumgr/transport/smp_reassembly.h>
 
-#ifdef CONFIG_MCUMGR_GRP_TRANSPORT
+#ifdef CONFIG_MCUMGR_TRANSPORT_BT_CLIENT
 #include <zephyr/mgmt/mcumgr/grp/transport_mgmt/transport_mgmt.h>
 #include <mgmt/mcumgr/util/zcbor_bulk.h>
 #include <zcbor_common.h>
@@ -114,7 +114,7 @@ struct smp_bt_user_data {
 	uint8_t id;
 };
 
-#ifdef CONFIG_MCUMGR_GRP_TRANSPORT
+#ifdef CONFIG_MCUMGR_TRANSPORT_BT_CLIENT
 static uint8_t smp_bt_bridge_discover(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 				      struct bt_gatt_discover_params *params);
 
@@ -160,7 +160,8 @@ struct conn_param_data {
 	struct k_work_delayable dwork;
 	struct k_work_delayable ework;
 #endif
-#if defined(CONFIG_MCUMGR_GRP_TRANSPORT) || defined(CONFIG_MCUMGR_TRANSPORT_BT_CONN_PARAM_CONTROL)
+#if defined(CONFIG_MCUMGR_TRANSPORT_BT_CLIENT) || \
+	defined(CONFIG_MCUMGR_TRANSPORT_BT_CONN_PARAM_CONTROL)
 	uint8_t state;
 #endif
 	uint8_t id;
@@ -187,7 +188,7 @@ BT_CONN_CB_DEFINE(mcumgr_bt_callbacks) = {
 	.disconnected = disconnected,
 };
 
-#if defined(CONFIG_SMP_CLIENT) || defined(CONFIG_MCUMGR_GRP_TRANSPORT)
+#if defined(CONFIG_MCUMGR_TRANSPORT_BT_CLIENT)
 static struct smp_client_transport_entry smp_client_transport = {
 	.smpt = &smp_bt_transport,
 	.smpt_type = SMP_BLUETOOTH_TRANSPORT,
@@ -206,7 +207,8 @@ static struct conn_param_data *conn_param_data_alloc(struct bt_conn *conn)
 
 			conn_data[i].conn = conn;
 
-#if defined(CONFIG_MCUMGR_GRP_TRANSPORT) || defined(CONFIG_MCUMGR_TRANSPORT_BT_CONN_PARAM_CONTROL)
+#if defined(CONFIG_MCUMGR_TRANSPORT_BT_CLIENT) || \
+	defined(CONFIG_MCUMGR_TRANSPORT_BT_CONN_PARAM_CONTROL)
 			conn_data[i].state = 0;
 #endif
 
@@ -253,7 +255,7 @@ static struct conn_param_data *conn_param_data_get(const struct bt_conn *conn)
 	return NULL;
 }
 
-#ifdef CONFIG_MCUMGR_GRP_TRANSPORT
+#ifdef CONFIG_MCUMGR_TRANSPORT_BT_CLIENT
 /* Helper function that returns conn_param_data for an outgoing connection. */
 static struct conn_param_data *outgoing_conn_param_data_get(void)
 {
@@ -266,18 +268,6 @@ static struct conn_param_data *outgoing_conn_param_data_get(void)
 	return NULL;
 }
 #endif
-
-/* SMP Bluetooth notification sent callback */
-static void smp_notify_finished(struct bt_conn *conn, void *user_data)
-{
-	struct conn_param_data *cpd = conn_param_data_get(conn);
-
-	__ASSERT(cpd != NULL, "Invalid CPD for connection: %p", conn);
-
-	if (cpd != NULL) {
-		k_sem_give(&cpd->smp_notify_sem);
-	}
-}
 
 #if defined(CONFIG_MCUMGR_TRANSPORT_BT_CONN_PARAM_CONTROL)
 /* Sets connection parameters for a given conn. */
@@ -460,8 +450,17 @@ static void smp_bt_ccc_changed(const struct bt_gatt_attr *attr, uint16_t value)
 
 int smp_bt_notify(struct bt_conn *conn, const void *data, uint16_t len)
 {
-	return bt_gatt_notify(conn, (attr_smp_bt_svc + BT_CHARACTERISTIC_ATTRIBUTE_SIZE), data,
-			      len);
+	struct bt_gatt_notify_params params = {
+		.attr = (attr_smp_bt_svc + BT_CHARACTERISTIC_ATTRIBUTE_SIZE),
+		.data = data,
+		.len = len,
+#if defined(CONFIG_BT_EATT)
+		/* Fragments must arrive in order, which only a single bearer guarantees */
+		.chan_opt = BT_ATT_CHAN_OPT_UNENHANCED_ONLY,
+#endif
+	};
+
+	return bt_gatt_notify_cb(conn, &params);
 }
 
 /**
@@ -484,8 +483,14 @@ static struct bt_conn *smp_bt_conn_from_pkt(const struct net_buf *nb)
  */
 static uint16_t smp_bt_conn_get_mtu(struct bt_conn *conn)
 {
+	uint16_t mtu = bt_gatt_get_uatt_mtu(conn);
+
+	if (mtu == 0U) {
+		return 0;
+	}
+
 	/* Account for the three-byte notification header. */
-	return bt_gatt_get_mtu(conn) - BT_GATT_MESSAGE_OVERHEAD;
+	return mtu - BT_GATT_MESSAGE_OVERHEAD;
 }
 
 static uint16_t smp_bt_nb_get_mtu(const struct net_buf *nb)
@@ -532,33 +537,11 @@ static int smp_bt_tx_pkt(struct net_buf *nb)
 	int rc = MGMT_ERR_EOK;
 	uint16_t off = 0;
 	uint16_t mtu_size;
-	struct bt_gatt_notify_params notify_param = {
-		.attr = (attr_smp_bt_svc + BT_CHARACTERISTIC_ATTRIBUTE_SIZE),
-		.func = smp_notify_finished,
-		.data = nb->data,
-	};
-	bool sent = false;
-	struct bt_conn_info info;
 	struct conn_param_data *cpd;
 	struct smp_bt_user_data *ud;
 
 	conn = smp_bt_conn_from_pkt(nb);
 	if (conn == NULL) {
-		rc = MGMT_ERR_ENOENT;
-		goto cleanup;
-	}
-
-	/* Verify that the device is connected, the necessity for this check is that the remote
-	 * device might have sent a command and disconnected before the command has been processed
-	 * completely, if this happens then the connection details will still be valid due to
-	 * the incremented connection reference count, but the connection has actually been
-	 * dropped, this avoids waiting for a semaphore that will never be given which would
-	 * otherwise cause a deadlock.
-	 */
-	rc = bt_conn_get_info(conn, &info);
-
-	if (rc != 0 || info.state != BT_CONN_STATE_CONNECTED) {
-		/* Remote device has disconnected */
 		rc = MGMT_ERR_ENOENT;
 		goto cleanup;
 	}
@@ -583,8 +566,6 @@ static int smp_bt_tx_pkt(struct net_buf *nb)
 		goto cleanup;
 	}
 
-	k_sem_reset(&cpd->smp_notify_sem);
-
 	while (off < nb->len) {
 		if (cpd->id == 0 || cpd->id != ud->id) {
 			/* The device that sent this packet has disconnected or is not the same
@@ -599,46 +580,14 @@ static int smp_bt_tx_pkt(struct net_buf *nb)
 			mtu_size = nb->len - off;
 		}
 
-		notify_param.len = mtu_size;
-		rc = bt_gatt_notify_cb(conn, &notify_param);
-
-		if (rc == -ENOMEM) {
-			if (sent == false) {
-				/* Failed to send a packet thus far, try reducing the MTU size
-				 * as perhaps the buffer size is limited to a value which is
-				 * less than the MTU or there is a configuration error in the
-				 * project
-				 */
-				if (mtu_size < SMP_BT_MINIMUM_MTU_SEND_FAILURE) {
-					/* If unable to send a 20 byte message, something is
-					 * amiss, no point in continuing
-					 */
-					rc = MGMT_ERR_ENOMEM;
-					break;
-				}
-
-				mtu_size /= 2;
-			}
-
-			/* No buffers available, wait until the next loop for them to become
-			 * available
-			 */
-			rc = MGMT_ERR_EOK;
-			k_yield();
-		} else if (rc == 0) {
-			off += mtu_size;
-			notify_param.data = &nb->data[off];
-			sent = true;
-
-			/* Wait for the completion (or disconnect) semaphore before
-			 * continuing, allowing other parts of the system to run.
-			 */
-			k_sem_take(&cpd->smp_notify_sem, K_FOREVER);
-		} else {
-			/* No connection, cannot continue */
-			rc = MGMT_ERR_EUNKNOWN;
+		rc = smp_bt_notify(conn, &nb->data[off], mtu_size);
+		if (rc != 0) {
+			LOG_WRN("SMP notification failed (err %d), dropping response", rc);
+			rc = (rc == -ENOTCONN) ? MGMT_ERR_ENOENT : MGMT_ERR_EUNKNOWN;
 			break;
 		}
+
+		off += mtu_size;
 	}
 
 cleanup:
@@ -660,7 +609,7 @@ int smp_bt_unregister(void)
 }
 #endif
 
-#ifdef CONFIG_MCUMGR_GRP_TRANSPORT
+#ifdef CONFIG_MCUMGR_TRANSPORT_BT_CLIENT
 static uint8_t smp_bt_bridge_notify(struct bt_conn *conn, struct bt_gatt_subscribe_params *params,
 				    const void *data, uint16_t len)
 {
@@ -779,6 +728,7 @@ static uint8_t smp_bt_bridge_discover(struct bt_conn *conn, const struct bt_gatt
 	if (cpd == NULL) {
 		LOG_ERR("Invalid CPD for connection: %p", conn);
 		(void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+		return BT_GATT_ITER_STOP;
 	}
 
 	if (!attr) {
@@ -821,6 +771,8 @@ static uint8_t smp_bt_bridge_discover(struct bt_conn *conn, const struct bt_gatt
 		}
 	} else {
 		bt_smp_subscribe_params.ccc_handle = attr->handle;
+		/* The host clears the value when a subscription ends, so set it for every bridge */
+		bt_smp_subscribe_params.value = BT_GATT_CCC_NOTIFY;
 
 		rc = bt_gatt_subscribe(conn, &bt_smp_subscribe_params);
 
@@ -842,7 +794,7 @@ static uint8_t smp_bt_bridge_discover(struct bt_conn *conn, const struct bt_gatt
 /* BT connected callback. */
 static void connected(struct bt_conn *conn, uint8_t err)
 {
-#ifdef CONFIG_MCUMGR_GRP_TRANSPORT
+#ifdef CONFIG_MCUMGR_TRANSPORT_BT_CLIENT
 	struct conn_param_data *cpd = NULL;
 	int rc;
 
@@ -901,6 +853,14 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 {
 	struct conn_param_data *cpd = conn_param_data_get(conn);
 
+	/* Invalidate the session ID before sweeping the queue so that pending
+	 * requests of this connection are dropped; cpd->conn must stay set until
+	 * after the sweep because the validity check finds the session through it.
+	 */
+	if (cpd != NULL) {
+		cpd->id = 0;
+	}
+
 	/* Remove all pending requests from this device which have yet to be processed from the
 	 * FIFO (for this specific connection).
 	 */
@@ -911,19 +871,21 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 	 * callback will not be called and this is needed to prevent a deadlock.
 	 */
 	if (cpd != NULL) {
+#ifdef CONFIG_MCUMGR_TRANSPORT_BT_CLIENT
+		/* Copy of the state for use after the semaphore has been given, see below */
+		uint8_t state = cpd->state;
+#endif
+
 		/* Clear cpd. */
-		cpd->id = 0;
 		cpd->conn = NULL;
 
-#ifdef CONFIG_MCUMGR_GRP_TRANSPORT
-		if ((cpd->state & OUTGOING_CONNECTION) != 0) {
-			if ((cpd->state & CONNECTED) == 0) {
+#ifdef CONFIG_MCUMGR_TRANSPORT_BT_CLIENT
+		if ((state & OUTGOING_CONNECTION) != 0) {
+			if ((state & CONNECTED) == 0) {
 				return;
 			}
 
 			bt_conn_drop(&conn);
-
-			(void)transport_mgmt_disconnect_transport(&smp_bt_transport, false, true);
 		} else {
 #endif
 #ifdef CONFIG_MCUMGR_TRANSPORT_BT_CONN_PARAM_CONTROL
@@ -932,21 +894,32 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 			(void)k_work_cancel_delayable(&cpd->ework);
 #endif
 
-#ifdef CONFIG_MCUMGR_GRP_TRANSPORT
-			if ((cpd->state & INCOMING_CONNECTION) != 0) {
+#ifdef CONFIG_MCUMGR_TRANSPORT_BT_CLIENT
+			if ((state & INCOMING_CONNECTION) != 0) {
 				incoming_bridge_data.conn = NULL;
 				incoming_bridge_data.id = 0;
-				(void)transport_mgmt_disconnect_transport(&smp_bt_transport, true,
-									  false);
 			}
 		}
 #endif
 
-#if defined(CONFIG_MCUMGR_GRP_TRANSPORT) || defined(CONFIG_MCUMGR_TRANSPORT_BT_CONN_PARAM_CONTROL)
+#if defined(CONFIG_MCUMGR_TRANSPORT_BT_CLIENT) || \
+	defined(CONFIG_MCUMGR_TRANSPORT_BT_CONN_PARAM_CONTROL)
 		cpd->state = 0;
 #endif
 
 		k_sem_give(&cpd->smp_notify_sem);
+
+#ifdef CONFIG_MCUMGR_TRANSPORT_BT_CLIENT
+		/* The semaphore must be given before taking the transport_mgmt lock: a bridge
+		 * connect or bridge output may be waiting on it while holding that lock. The
+		 * woken thread may clean up and reuse cpd, so it must not be accessed here.
+		 */
+		if ((state & OUTGOING_CONNECTION) != 0) {
+			(void)transport_mgmt_disconnect_transport(&smp_bt_transport, false, true);
+		} else if ((state & INCOMING_CONNECTION) != 0) {
+			(void)transport_mgmt_disconnect_transport(&smp_bt_transport, true, false);
+		}
+#endif
 	} else {
 		LOG_ERR("NULL cpd object for connection %p", (void *)conn);
 	}
@@ -981,7 +954,7 @@ static bool smp_bt_query_valid_check(struct net_buf *nb, void *arg)
 	return true;
 }
 
-#ifdef CONFIG_MCUMGR_GRP_TRANSPORT
+#ifdef CONFIG_MCUMGR_TRANSPORT_BT_CLIENT
 static bool smp_bt_bridge_connect(struct smp_transport_bridge *bridge, bool outgoing,
 				  uint32_t mode, bool same_transport, zcbor_state_t *input_data,
 				  zcbor_state_t *output_data)
@@ -1006,7 +979,8 @@ static bool smp_bt_bridge_connect(struct smp_transport_bridge *bridge, bool outg
 		uint32_t address_type = 0;
 		struct bt_conn_le_create_param *create_param = BT_CONN_LE_CREATE_CONN;
 		struct bt_le_conn_param *connection_param = BT_LE_CONN_PARAM_DEFAULT;
-		int decoded = 0;
+		uint16_t error = TRANSPORT_MGMT_ERR_CONNECT_FAILED;
+		size_t decoded = 0;
 		int rc;
 		struct zcbor_string address = { 0 };
 		bt_addr_le_t addr;
@@ -1063,6 +1037,7 @@ static bool smp_bt_bridge_connect(struct smp_transport_bridge *bridge, bool outg
 		 * for use, the ID will be assigned after the connection is initiated
 		 */
 		cpd = conn_param_data_alloc(NULL);
+		outgoing_connection_was_successful = false;
 
 		if (cpd == NULL) {
 			LOG_ERR("Failed to allocate cpd object");
@@ -1074,9 +1049,8 @@ static bool smp_bt_bridge_connect(struct smp_transport_bridge *bridge, bool outg
 		if (le_coded == true) {
 #if defined(CONFIG_HAS_BT_CTLR) && !defined(CONFIG_BT_CTLR_PHY_CODED)
 			LOG_ERR("Requested LE CODED PHY is not supported");
-			smp_add_cmd_err(output_data, MGMT_GROUP_ID_TRANSPORT,
-					TRANSPORT_MGMT_ERR_CONNECT_UNSUPPORTED_PARAMETER);
-			return false;
+			error = TRANSPORT_MGMT_ERR_CONNECT_UNSUPPORTED_PARAMETER;
+			goto clean_up;
 #else
 			create_param->options |= (BT_CONN_LE_OPT_CODED | BT_CONN_LE_OPT_NO_1M);
 			LOG_DBG("Using LE coded PHY");
@@ -1093,23 +1067,23 @@ static bool smp_bt_bridge_connect(struct smp_transport_bridge *bridge, bool outg
 			LOG_ERR("Connection failed: %d", rc);
 #if !defined(CONFIG_HAS_BT_CTLR)
 			if (rc == -EINVAL || rc == -EIO) {
-				smp_add_cmd_err(output_data, MGMT_GROUP_ID_TRANSPORT,
-						TRANSPORT_MGMT_ERR_CONNECT_UNSUPPORTED_PARAMETER);
-				return false;
+				error = TRANSPORT_MGMT_ERR_CONNECT_UNSUPPORTED_PARAMETER;
 			}
 #endif
 
-			smp_add_cmd_err(output_data, MGMT_GROUP_ID_TRANSPORT,
-					TRANSPORT_MGMT_ERR_CONNECT_FAILED);
-			return false;
+			goto clean_up;
 		}
 
 		k_sem_take(&cpd->smp_notify_sem, K_FOREVER);
 
+clean_up:
 		if (outgoing_connection_was_successful == false) {
 			cpd->state = 0;
 			cpd->id = 0;
 			cpd->conn = NULL;
+
+			smp_add_cmd_err(output_data, MGMT_GROUP_ID_TRANSPORT, error);
+
 		} else {
 			cpd->state |= DISCOVERED;
 		}
@@ -1122,6 +1096,9 @@ static bool smp_bt_bridge_connect(struct smp_transport_bridge *bridge, bool outg
 
 	if (cpd == NULL) {
 		LOG_ERR("Invalid CPD for connection: %p", ud->conn);
+		smp_add_cmd_err(output_data, MGMT_GROUP_ID_TRANSPORT,
+				TRANSPORT_MGMT_ERR_CONNECTION_ESTABLISHMENT_FATAL_ERROR);
+
 		return false;
 	}
 
@@ -1142,10 +1119,10 @@ static void smp_bt_bridge_disconnect(struct smp_transport_bridge *bridge, bool o
 
 			if (rc != 0) {
 				/* Clear cpd. */
+				bt_conn_drop(&cpd->conn);
 				cpd->id = 0;
 				cpd->conn = NULL;
 				cpd->state = 0;
-				bt_conn_drop(&cpd->conn);
 				k_sem_give(&cpd->smp_notify_sem);
 				LOG_ERR("Failed to disconnect BT MCUmgr outgoing bridge: %d", rc);
 			}
@@ -1303,8 +1280,8 @@ static bool smp_bt_bridge_modes(zcbor_state_t *output_data, int *rc)
 {
 	bool ok;
 
-	ok = zcbor_map_start_encode(output_data, 2) &&
-	     zcbor_tstr_put_lit(output_data, "type") &&
+	ok = zcbor_map_start_encode(output_data, 4) &&
+	     zcbor_tstr_put_lit(output_data, "id") &&
 	     zcbor_uint32_put(output_data, 0) &&
 	     zcbor_tstr_put_lit(output_data, "description") &&
 	     zcbor_tstr_put_lit(output_data, "Bluetooth Low Energy") &&
@@ -1312,7 +1289,7 @@ static bool smp_bt_bridge_modes(zcbor_state_t *output_data, int *rc)
 	     zcbor_bool_put(output_data, true) &&
 	     zcbor_tstr_put_lit(output_data, "outgoing") &&
 	     zcbor_bool_put(output_data, true) &&
-	     zcbor_map_end_encode(output_data, 2);
+	     zcbor_map_end_encode(output_data, 4);
 
 	*rc = MGMT_RETURN_CHECK(ok);
 	return ok;
@@ -1321,6 +1298,15 @@ static bool smp_bt_bridge_modes(zcbor_state_t *output_data, int *rc)
 static bool smp_bt_bridge_config_details(uint32_t mode, zcbor_state_t *output_data, int *rc)
 {
 	bool ok;
+
+	if (mode != 0) {
+		smp_mgmt_reset_writer(output_data);
+		smp_add_cmd_err(output_data, MGMT_GROUP_ID_TRANSPORT,
+				TRANSPORT_MGMT_ERR_INVALID_MODE);
+		*rc = 0;
+
+		return false;
+	}
 
 	ok = zcbor_map_start_encode(output_data, 3) &&
 	     zcbor_tstr_put_lit(output_data, "name") &&
@@ -1343,11 +1329,10 @@ static bool smp_bt_bridge_config_details(uint32_t mode, zcbor_state_t *output_da
 	     zcbor_tstr_put_lit(output_data, "le_coded") &&
 	     zcbor_tstr_put_lit(output_data, "type") &&
 	     zcbor_uint32_put(output_data, 2) &&
-	     zcbor_tstr_put_lit(output_data, "required") &&
-	     zcbor_bool_put(output_data, true) &&
 	     zcbor_map_end_encode(output_data, 3);
 
-	return MGMT_RETURN_CHECK(ok);
+	*rc = MGMT_RETURN_CHECK(ok);
+	return ok;
 }
 #endif
 #endif
@@ -1369,12 +1354,14 @@ static void smp_bt_setup(void)
 	}
 
 	smp_bt_transport.functions.output = smp_bt_tx_pkt;
+	TOOLCHAIN_DISABLE_WARNING(TOOLCHAIN_WARNING_DEPRECATED_DECLARATIONS);
 	smp_bt_transport.functions.get_mtu = smp_bt_nb_get_mtu;
+	TOOLCHAIN_ENABLE_WARNING(TOOLCHAIN_WARNING_DEPRECATED_DECLARATIONS);
 	smp_bt_transport.functions.ud_copy = smp_bt_ud_copy;
 	smp_bt_transport.functions.ud_free = smp_bt_ud_free;
 	smp_bt_transport.functions.query_valid_check = smp_bt_query_valid_check;
 
-#ifdef CONFIG_MCUMGR_GRP_TRANSPORT
+#ifdef CONFIG_MCUMGR_TRANSPORT_BT_CLIENT
 	smp_bt_transport.functions.bridge_connect = smp_bt_bridge_connect;
 	smp_bt_transport.functions.bridge_disconnect = smp_bt_bridge_disconnect;
 	smp_bt_transport.functions.bridge_output = smp_bt_bridge_tx;
@@ -1390,7 +1377,7 @@ static void smp_bt_setup(void)
 		rc = smp_bt_register();
 	}
 
-#if defined(CONFIG_SMP_CLIENT) || defined(CONFIG_MCUMGR_GRP_TRANSPORT)
+#if defined(CONFIG_MCUMGR_TRANSPORT_BT_CLIENT)
 	if (rc == 0) {
 		smp_client_transport_register(&smp_client_transport);
 	}

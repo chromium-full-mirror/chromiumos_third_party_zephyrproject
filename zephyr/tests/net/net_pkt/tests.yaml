@@ -16,3 +16,9 @@ tests:
   net.packet.allocation_stats:
     extra_configs:
       - CONFIG_NET_PKT_ALLOC_STATS=y
+  net.packet.no_assert:
+    extra_configs:
+      - CONFIG_ASSERT=n
+  net.packet.reserve_header:
+    extra_configs:
+      - CONFIG_NET_L2_ETHERNET_RESERVE_HEADER=y

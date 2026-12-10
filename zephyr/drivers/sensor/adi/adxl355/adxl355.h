@@ -143,6 +143,7 @@
 #define ADXL355_PARTID_VAL    0xEDu /* PART ID */
 #define ADXL355_REVID_VAL     0x01u /* REV ID */
 #define ADXL355_RESET_CMD     0x52u /* RESET command */
+#define ADXL355_RESET_POLL_ATTEMPTS 100 /* 1 ms apart, for NVM_BUSY after a reset */
 
 /* Sensitivity Values */
 #define ADXL355_SENSITIVITY_2G 256000 /* in LSB/g */
@@ -177,6 +178,10 @@
 
 #define ADXL355_SELF_TEST_MIN_Z    (SENSOR_G * 0.5) /* in micro m/s^2 */
 #define ADXL355_SELF_TEST_MAX_Z    (SENSOR_G * 3.0) /* in micro m/s^2 */
+
+#define ADXL355_ACCEL_CHAN_BYTE_SIZE	3
+#define ADXL355_ACCEL_CHAN_COUNT	3
+
 /**
  * @brief ADXL355 read command macro
  *

@@ -153,14 +153,14 @@ static inline void z_xt_set_intset3(unsigned int arg)
 
 #ifdef CONFIG_2ND_LEVEL_INTERRUPTS
 #ifdef CONFIG_3RD_LEVEL_INTERRUPTS
-#define CONFIG_NUM_IRQS (XCHAL_NUM_INTERRUPTS +\
-			(CONFIG_NUM_2ND_LEVEL_AGGREGATORS +\
-			CONFIG_NUM_3RD_LEVEL_AGGREGATORS) *\
-			CONFIG_MAX_IRQ_PER_AGGREGATOR)
+#define CONFIG_NUM_IRQS                                                                            \
+	(XCHAL_NUM_INTERRUPTS +                                                                    \
+	 (CONFIG_NUM_2ND_LEVEL_AGGREGATORS * CONFIG_MAX_IRQ_PER_2ND_LEVEL_AGGREGATOR) +            \
+	 (CONFIG_NUM_3RD_LEVEL_AGGREGATORS * CONFIG_MAX_IRQ_PER_3RD_LEVEL_AGGREGATOR))
 #else
-#define CONFIG_NUM_IRQS (XCHAL_NUM_INTERRUPTS +\
-			CONFIG_NUM_2ND_LEVEL_AGGREGATORS *\
-			CONFIG_MAX_IRQ_PER_AGGREGATOR)
+#define CONFIG_NUM_IRQS                                                                            \
+	(XCHAL_NUM_INTERRUPTS +                                                                    \
+	 (CONFIG_NUM_2ND_LEVEL_AGGREGATORS * CONFIG_MAX_IRQ_PER_2ND_LEVEL_AGGREGATOR))
 #endif /* CONFIG_3RD_LEVEL_INTERRUPTS */
 #else
 #define CONFIG_NUM_IRQS XCHAL_NUM_INTERRUPTS
@@ -192,7 +192,7 @@ int z_soc_irq_is_enabled(unsigned int irq);
  *
  * @param irq Interrupt to be enabled.
  */
-static ALWAYS_INLINE void xtensa_irq_enable(uint32_t irq)
+static ALWAYS_INLINE void xtensa_irq_enable(unsigned int irq)
 {
 #if XCHAL_NUM_INTERRUPTS > 32
 	switch (irq >> 5) {
@@ -225,7 +225,7 @@ static ALWAYS_INLINE void xtensa_irq_enable(uint32_t irq)
  *
  * @param irq Interrupt to be disabled.
  */
-static ALWAYS_INLINE void xtensa_irq_disable(uint32_t irq)
+static ALWAYS_INLINE void xtensa_irq_disable(unsigned int irq)
 {
 #if XCHAL_NUM_INTERRUPTS > 32
 	switch (irq >> 5) {

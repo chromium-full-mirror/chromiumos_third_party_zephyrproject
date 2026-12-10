@@ -142,8 +142,7 @@ static void update_recv_state_big_synced(const struct bt_bap_broadcast_sink *sin
 		subgroup_param->bis_sync = sink_subgroup->bis_indexes & sink->indexes_bitfield;
 	}
 
-	if (recv_state->encrypt_state == BT_BAP_BIG_ENC_STATE_BCODE_REQ ||
-	    recv_state->encrypt_state == BT_BAP_BIG_ENC_STATE_BAD_CODE) {
+	if (atomic_test_bit(sink->flags, BT_BAP_BROADCAST_SINK_FLAG_BIG_ENCRYPTED)) {
 		mod_src_param.encrypt_state = BT_BAP_BIG_ENC_STATE_DEC;
 	} else {
 		mod_src_param.encrypt_state = recv_state->encrypt_state;
@@ -875,7 +874,7 @@ static void update_recv_state_encryption(const struct bt_bap_broadcast_sink *sin
 	mod_src_param.num_subgroups = recv_state->num_subgroups;
 	(void)memcpy(mod_src_param.subgroups,
 		     recv_state->subgroups,
-		     sizeof(recv_state->num_subgroups));
+		     sizeof(recv_state->subgroups));
 
 	err = bt_bap_scan_delegator_mod_src(&mod_src_param);
 	if (err != 0) {
@@ -1078,7 +1077,6 @@ static int bt_bap_broadcast_sink_setup_stream(struct bt_bap_broadcast_sink *sink
 	ep->qos.pd = bt_bap_base_get_pres_delay((const struct bt_bap_base *)sink->base);
 	ep->qos.framing = sink->biginfo.framing;
 	ep->qos.phy = sink->biginfo.phy;
-	ep->qos.rtn = 0U; /* unknown for broadcast sinks */
 	ep->qos.sdu = sink->biginfo.max_sdu;
 	ep->qos.interval = sink->biginfo.sdu_interval;
 #if defined(CONFIG_BT_ISO_TEST_PARAMS)

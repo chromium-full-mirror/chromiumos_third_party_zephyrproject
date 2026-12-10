@@ -10,11 +10,9 @@
 #include <zephyr/sys/linear_range.h>
 #include <zephyr/logging/log.h>
 
-LOG_MODULE_REGISTER(led_npm10xx, CONFIG_LED_LOG_LEVEL);
+#include "mfd_npm10xx.h"
 
-/* GPIO Register Offsets */
-#define NPM10_GPIO_CONFIG0 0xA0U
-#define NPM10_GPIO_USAGE0  0xA3U
+LOG_MODULE_REGISTER(led_npm10xx, CONFIG_LED_LOG_LEVEL);
 
 /* LED Driver Register Offsets */
 #define NPM10_LEDDRV_MODE0   0x90U
@@ -24,9 +22,6 @@ LOG_MODULE_REGISTER(led_npm10xx, CONFIG_LED_LOG_LEVEL);
 #define NPM10_LEDDRV_TASKS   0x98U
 #define NPM10_LEDDRV_CONFIG  0x99U
 #define NPM10_LEDDRV_STATUS  0x9AU
-
-/* GPIO USAGEx (0xA3–0xA5) */
-#define GPIO_USAGE_SEL_LED (7U << 0)
 
 /* LED MODEx (0x90–0x92) */
 #define LEDDRV_MODE_SEL_OFF    0U
@@ -41,15 +36,10 @@ LOG_MODULE_REGISTER(led_npm10xx, CONFIG_LED_LOG_LEVEL);
 #define LEDDRV_TASKS_BLINK BIT(0)
 
 /* LED CONFIG (0x99) */
-#define LEDDRV_CONFIG_ILED0        BIT(0)
-#define LEDDRV_CONFIG_ILED1        BIT(1)
-#define LEDDRV_CONFIG_ILED2        BIT(2)
 #define LEDDRV_CONFIG_RGB          BIT(3)
 #define LEDDRV_CONFIG_LOOP         BIT(4)
 #define LEDDRV_CONFIG_DOUBLE       BIT(5)
 #define LEDDRV_CONFIG_PWMFREQ_MASK (BIT_MASK(2) << 6)
-
-#define NPM10_LED_MAX_NUM 3U
 
 enum led_npm10xx_mode {
 	MODE_HOST = 0U,
@@ -65,6 +55,7 @@ enum led_npm10xx_blink_mode {
 };
 
 enum led_npm10xx_state {
+	LED_UNKNOWN,
 	LED_OFF,
 	LED_ON,
 	LED_PWM,
@@ -76,9 +67,12 @@ struct led_npm10xx_node {
 	struct led_info info;
 	enum led_npm10xx_mode mode;
 	uint8_t current;
+	uint8_t default_state;
+	uint8_t default_brightness;
 };
 
 struct led_npm10xx_config {
+	const struct device *mfd;
 	struct i2c_dt_spec i2c;
 	enum led_npm10xx_blink_mode blink_mode;
 	const struct led_npm10xx_node *leds;
@@ -200,11 +194,6 @@ static int led_npm10xx_set_brightness(const struct device *dev, uint32_t led, ui
 		return -EINVAL;
 	}
 
-	if (config->leds[led].mode == MODE_ERROR) {
-		LOG_ERR("LED mode \"error\" has no brightness control");
-		return -EINVAL;
-	}
-
 	if (config->leds[led].mode == MODE_HOST && data->led_state[led] != LED_BLINK &&
 	    (value == 0 || (value == LED_BRIGHTNESS_MAX && !config->phase_shift))) {
 		return led_npm10xx_on_off(dev, led, value == LED_BRIGHTNESS_MAX);
@@ -216,7 +205,7 @@ static int led_npm10xx_set_brightness(const struct device *dev, uint32_t led, ui
 		return ret;
 	}
 
-	if (data->led_state[led] == LED_OFF || data->led_state[led] == LED_ON) {
+	if (data->led_state[led] <= LED_ON) {
 		ret = i2c_reg_write_byte_dt(&config->i2c,
 					    NPM10_LEDDRV_MODE0 + config->leds[led].info.index,
 					    LEDDRV_MODE_SEL_PWM);
@@ -231,55 +220,82 @@ static int led_npm10xx_set_brightness(const struct device *dev, uint32_t led, ui
 static int led_npm10xx_init(const struct device *dev)
 {
 	int ret;
-	uint8_t mode;
-	uint8_t cfg = 0U;
+	uint8_t idx;
+	uint8_t cfg;
 	const struct led_npm10xx_config *config = dev->config;
 	struct led_npm10xx_data *data = dev->data;
 
-	if (!i2c_is_ready_dt(&config->i2c)) {
-		LOG_ERR("I2C not ready");
+	if (!device_is_ready(config->mfd)) {
+		LOG_ERR_DEVICE_NOT_READY(config->mfd);
 		return -ENODEV;
 	}
 
+	/* apply global config first to avoid glitches when initialising state/brightness */
+	cfg = FIELD_PREP(LEDDRV_CONFIG_RGB, config->phase_shift) |
+	      FIELD_PREP(LEDDRV_CONFIG_LOOP, config->blink_mode == BLINK_LOOP) |
+	      FIELD_PREP(LEDDRV_CONFIG_DOUBLE, config->blink_mode == BLINK_TWICE) |
+	      FIELD_PREP(LEDDRV_CONFIG_PWMFREQ_MASK, config->pwm_freq);
+
 	for (size_t i = 0; i < config->leds_num; i++) {
-		/* writing 0 to config disconnects input/output buffers and pulls */
-		ret = i2c_reg_write_byte_dt(&config->i2c,
-					    NPM10_GPIO_CONFIG0 + config->leds[i].info.index, 0U);
+		idx = config->leds[i].info.index;
+		cfg |= config->leds[i].current << idx;
+	}
+
+	ret = i2c_reg_write_byte_dt(&config->i2c, NPM10_LEDDRV_CONFIG, cfg);
+	if (ret < 0) {
+		return ret;
+	}
+
+	for (size_t i = 0; i < config->leds_num; i++) {
+		idx = config->leds[i].info.index;
+
+		ret = mfd_npm10xx_pin_configure(config->mfd, idx, NPM10_PIN_LED, 0U);
 		if (ret < 0) {
+			LOG_ERR("Failed to configure pin %u for LED usage", idx);
 			return ret;
 		}
-
-		ret = i2c_reg_write_byte_dt(&config->i2c,
-					    NPM10_GPIO_USAGE0 + config->leds[i].info.index,
-					    GPIO_USAGE_SEL_LED);
-		if (ret < 0) {
-			return ret;
-		}
-
-		/* current is part of the global config */
-		cfg |= config->leds[i].current << config->leds[i].info.index;
 
 		if (config->leds[i].mode == MODE_HOST) {
-			mode = LEDDRV_MODE_SEL_OFF;
-			data->led_state[i] = LED_OFF;
-		} else {
-			mode = config->leds[i].mode + 1;
-			data->led_state[i] = LED_AUTO;
-		}
+			switch (config->leds[i].default_state) {
+			case LED_DEFAULT_STATE_ON:
+				ret = led_npm10xx_set_brightness(
+					dev, i, config->leds[i].default_brightness);
+				break;
+			case LED_DEFAULT_STATE_OFF:
+				ret = led_npm10xx_on_off(dev, i, false);
+				break;
+			case LED_DEFAULT_STATE_KEEP:
+				/* do nothing - keep the LED state unknown; a set_brightness or
+				 * blink call will set the appropriate mode
+				 */
+				ret = 0;
+				break;
+			default:
+				ret = -EINVAL;
+				__ASSERT_NO_MSG(false);
+			}
 
-		ret = i2c_reg_write_byte_dt(&config->i2c,
-					    NPM10_LEDDRV_MODE0 + config->leds[i].info.index, mode);
-		if (ret < 0) {
-			return ret;
+			if (ret < 0) {
+				return ret;
+			}
+		} else {
+			ret = i2c_reg_write_byte_dt(&config->i2c, NPM10_LEDDRV_MODE0 + idx,
+						    config->leds[i].mode + 1);
+			if (ret < 0) {
+				return ret;
+			}
+
+			data->led_state[i] = LED_AUTO;
+
+			ret = led_npm10xx_set_brightness(dev, i,
+							 config->leds[i].default_brightness);
+			if (ret < 0) {
+				return ret;
+			}
 		}
 	}
 
-	cfg |= FIELD_PREP(LEDDRV_CONFIG_RGB, config->phase_shift) |
-	       FIELD_PREP(LEDDRV_CONFIG_LOOP, config->blink_mode == BLINK_LOOP) |
-	       FIELD_PREP(LEDDRV_CONFIG_DOUBLE, config->blink_mode == BLINK_TWICE) |
-	       FIELD_PREP(LEDDRV_CONFIG_PWMFREQ_MASK, config->pwm_freq);
-
-	return i2c_reg_write_byte_dt(&config->i2c, NPM10_LEDDRV_CONFIG, cfg);
+	return 0;
 }
 
 static DEVICE_API(led, led_npm10xx_api) = {
@@ -297,10 +313,12 @@ static DEVICE_API(led, led_npm10xx_api) = {
 			},                                                                         \
 		.mode = DT_ENUM_IDX(led_node, led_mode),                                           \
 		.current = DT_ENUM_IDX(led_node, drive_current_ma),                                \
+		.default_state = DT_ENUM_IDX(led_node, default_state),                             \
+		.default_brightness = DT_PROP(led_node, default_brightness),                       \
 	},
 
 #define LED_NPM10XX_DEFINE(n)                                                                      \
-	BUILD_ASSERT(DT_INST_CHILD_NUM(n) <= NPM10_LED_MAX_NUM, "Too many LEDs (max 3 expected)"); \
+	BUILD_ASSERT(DT_INST_CHILD_NUM(n) <= NPM10_PIN_NUM, "Too many LEDs (max 3 expected)");     \
                                                                                                    \
 	static enum led_npm10xx_state led_npm10xx_states##n[DT_INST_CHILD_NUM(n)];                 \
 	static struct led_npm10xx_data led_npm10xx_data##n = {led_npm10xx_states##n};              \
@@ -308,6 +326,7 @@ static DEVICE_API(led, led_npm10xx_api) = {
 	const static struct led_npm10xx_node led_npm10xx_nodes##n[DT_INST_CHILD_NUM(n)] = {        \
 		DT_INST_FOREACH_CHILD(n, LED_NPM10XX_NODE_DEFINE)};                                \
 	static const struct led_npm10xx_config led_npm10xx_config##n = {                           \
+		.mfd = DEVICE_DT_GET(DT_INST_PARENT(n)),                                           \
 		.i2c = I2C_DT_SPEC_GET(DT_INST_PARENT(n)),                                         \
 		.pwm_freq = DT_INST_ENUM_IDX(n, pwm_freq_hz),                                      \
 		.blink_mode = DT_INST_ENUM_IDX(n, blink_mode),                                     \

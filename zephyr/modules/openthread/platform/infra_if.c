@@ -12,7 +12,6 @@
 #include <common/code_utils.hpp>
 #include <platform-zephyr.h>
 #include <zephyr/kernel.h>
-#include <zephyr/net/ethernet.h>
 #include <zephyr/net/icmp.h>
 #include <zephyr/net/mld.h>
 #include <zephyr/net/net_if.h>
@@ -21,7 +20,6 @@
 #include <zephyr/net/openthread.h>
 #include <zephyr/net/socket.h>
 #include <zephyr/net/socket_service.h>
-#include <icmpv6.h>
 
 #if defined(CONFIG_OPENTHREAD_ZEPHYR_BORDER_ROUTER_NAT64_TRANSLATOR)
 #include <zephyr/net/net_pkt_filter.h>
@@ -44,7 +42,6 @@ static void handle_ra_from_ot(const uint8_t *buffer, uint16_t buffer_length);
 
 static struct zsock_pollfd sockfd_raw[MAX_SERVICES];
 static void raw_receive_handler(struct net_socket_service_event *evt);
-static void remove_checksums_for_eth_offloading(uint8_t *buf, uint16_t len);
 static bool infra_if_nat64_try_consume_packet(struct npf_test *test, struct net_pkt *pkt);
 static int raw_infra_if_sock = -1;
 
@@ -60,10 +57,11 @@ static struct ot_nat64_pkt_filter_test ot_nat64_drop_rule_check = {
 static NPF_RULE(ot_nat64_drop_pkt_process, NET_DROP, ot_nat64_drop_rule_check);
 #endif /* CONFIG_OPENTHREAD_ZEPHYR_BORDER_ROUTER_NAT64_TRANSLATOR */
 
-otError otPlatInfraIfSendIcmp6Nd(uint32_t aInfraIfIndex, const otIp6Address *aDestAddress,
-				 const uint8_t *aBuffer, uint16_t aBufferLength)
+otError otPlatInfraIfSendIcmp6Nd(otInstance *aInstance, uint32_t aInfraIfIndex,
+				 const otIp6Address *aDestAddress, const uint8_t *aBuffer,
+				 uint16_t aBufferLength)
 {
-	otError error = OT_ERROR_NONE;
+	OT_UNUSED_VARIABLE(aInstance);	otError error = OT_ERROR_NONE;
 	struct net_pkt *pkt = NULL;
 	struct net_in6_addr dst = {0};
 	const struct net_in6_addr *src;
@@ -101,15 +99,19 @@ exit:
 	return error;
 }
 
-otError otPlatInfraIfDiscoverNat64Prefix(uint32_t aInfraIfIndex)
+otError otPlatInfraIfDiscoverNat64Prefix(otInstance *aInstance, uint32_t aInfraIfIndex)
 {
+	OT_UNUSED_VARIABLE(aInstance);
 	OT_UNUSED_VARIABLE(aInfraIfIndex);
 
 	return OT_ERROR_NOT_IMPLEMENTED;
 }
 
-bool otPlatInfraIfHasAddress(uint32_t aInfraIfIndex, const otIp6Address *aAddress)
+bool otPlatInfraIfHasAddress(otInstance *aInstance, uint32_t aInfraIfIndex,
+			     const otIp6Address *aAddress)
 {
+	OT_UNUSED_VARIABLE(aInstance);
+
 	struct net_if_addr *ifaddr = NULL;
 	struct net_in6_addr addr = {0};
 
@@ -202,9 +204,11 @@ static void handle_ra_from_ot(const uint8_t *buffer, uint16_t buffer_length)
 			if (net_ipv6_addr_generate_iid(
 				ail_iface_ptr, (struct net_in6_addr *)pio->prefix,
 				COND_CODE_1(CONFIG_NET_IPV6_IID_STABLE,
-				     ((uint8_t *)&ail_iface_ptr->config.ip.ipv6->network_counter),
+				     ((uint8_t *)&net_if_get_config(ail_iface_ptr)->ip.ipv6
+							->network_counter),
 				     (NULL)), COND_CODE_1(CONFIG_NET_IPV6_IID_STABLE,
-				     (sizeof(ail_iface_ptr->config.ip.ipv6->network_counter)),
+				     (sizeof(net_if_get_config(ail_iface_ptr)->ip.ipv6
+							->network_counter)),
 				     (0U)), 0U, &addr_to_add_from_pio,
 				net_if_get_link_addr(ail_iface_ptr)) < 0) {
 				break;
@@ -401,61 +405,11 @@ otError infra_if_send_raw_message(uint8_t *buf, uint16_t len)
 {
 	otError error = OT_ERROR_NONE;
 
-	remove_checksums_for_eth_offloading(buf, len);
-
 	VerifyOrExit(zsock_send(raw_infra_if_sock, buf, len, 0) > 0,
 		     error = OT_ERROR_FAILED);
 
 exit:
 	return error;
-}
-
-static void remove_checksums_for_eth_offloading(uint8_t *buf, uint16_t len)
-{
-	struct net_ipv4_hdr *ipv4_hdr = (struct net_ipv4_hdr *)buf;
-	uint8_t *pkt_cursor = NULL;
-	struct ethernet_config config;
-
-	if ((net_eth_get_hw_capabilities(ail_iface_ptr) & ETHERNET_HW_TX_CHKSUM_OFFLOAD) == 0) {
-		return; /* No checksum offload capabilities*/
-	}
-
-	if (net_eth_get_hw_config(ail_iface_ptr, ETHERNET_CONFIG_TYPE_TX_CHECKSUM_SUPPORT,
-				  &config) != 0) {
-		return; /* No TX checksum capabilities*/
-	}
-
-	pkt_cursor = buf + (ipv4_hdr->vhl & 0x0F) * 4;
-
-	if ((config.chksum_support & NET_IF_CHECKSUM_IPV4_HEADER) != 0) {
-		ipv4_hdr->chksum = 0;
-	}
-
-	switch (ipv4_hdr->proto) {
-	case NET_IPPROTO_ICMP:
-		if ((config.chksum_support & NET_IF_CHECKSUM_IPV4_ICMP) != 0) {
-			struct net_icmp_hdr *icmp_hdr = (struct net_icmp_hdr *)pkt_cursor;
-
-			icmp_hdr->chksum = 0;
-		}
-	break;
-	case NET_IPPROTO_UDP:
-		if ((config.chksum_support & NET_IF_CHECKSUM_IPV4_UDP) != 0) {
-			struct net_udp_hdr *udp_hdr = (struct net_udp_hdr *)pkt_cursor;
-
-			udp_hdr->chksum = 0;
-		}
-	break;
-	case NET_IPPROTO_TCP:
-		if ((config.chksum_support & NET_IF_CHECKSUM_IPV4_TCP) != 0) {
-			struct net_tcp_hdr *tcp_hdr = (struct net_tcp_hdr *)pkt_cursor;
-
-			tcp_hdr->chksum = 0;
-		}
-	break;
-	default:
-		break;
-	}
 }
 
 static bool infra_if_nat64_try_consume_packet(struct npf_test *test, struct net_pkt *pkt)

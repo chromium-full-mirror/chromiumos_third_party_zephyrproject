@@ -11,10 +11,11 @@
 #include <zephyr/dt-bindings/gpio/gpio.h>
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 #include <dt-bindings/pinctrl/mspm0-pinctrl.h>
+#include <dt-bindings/adc/adc.h>
 
 / {
-	model = "BeagleBoard.org BeagleConnect Zepto";
 	compatible = "beagle,beagleconnect_zepto_mspm0l1117";
+	model = "BeagleBoard.org BeagleConnect Zepto";
 
 	aliases {
 		led0 = &led0;
@@ -30,6 +31,10 @@
 		zephyr,console = &uart0;
 		zephyr,entropy = &trng;
 		zephyr,rtc = &rtc;
+	};
+
+	zephyr,user {
+		io-channels = <&adc0 3>;
 	};
 
 	gpio_keys {
@@ -54,26 +59,14 @@
 	status = "okay";
 };
 
-/* TODO: Remove these pinmux from here once upstream merges
- * https://github.com/zephyrproject-rtos/hal_ti/pull/80
- */
 &pinctrl {
 	status = "okay";
-
-	uart0_tx: uart0_tx {
-		pinmux = <MSP_PINMUX(21, MSPM0_PIN_FUNCTION_2)>;
-	};
-
-	uart0_rx: uart0_rx {
-		pinmux = <MSP_PINMUX(22, MSPM0_PIN_FUNCTION_2)>;
-		input-enable;
-	};
 };
 
 &uart0 {
-	status = "okay";
 	pinctrl-names = "default";
-	pinctrl-0 = <&uart0_tx &uart0_rx>;
+	pinctrl-0 = <&uart0_tx_pa10 &uart0_rx_pa11>;
+	status = "okay";
 };
 
 &gpioa {
@@ -97,5 +90,117 @@
 };
 
 &rtc {
+	status = "okay";
+};
+
+/* zephyr,acquisition-time should be overwritten by user based on their needs in overlays */
+&adc0 {
+	pinctrl-0 = <&analog_pa24>;
+	pinctrl-names = "default";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	auto-powerdown;
+	ti,clk-divider = <1>;
+	status = "okay";
+
+	/* PA27 */
+	channel@0 {
+		reg = <0>;
+		zephyr,gain = "ADC_GAIN_1";
+		zephyr,reference = "ADC_REF_VDD_1";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		zephyr,resolution = <12>;
+	};
+
+	/* PA26 */
+	channel@1 {
+		reg = <1>;
+		zephyr,gain = "ADC_GAIN_1";
+		zephyr,reference = "ADC_REF_VDD_1";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		zephyr,resolution = <12>;
+	};
+
+	/* PA25 */
+	channel@2 {
+		reg = <2>;
+		zephyr,gain = "ADC_GAIN_1";
+		zephyr,reference = "ADC_REF_VDD_1";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		zephyr,resolution = <12>;
+	};
+
+	/* PA24 (AN) */
+	channel@3 {
+		reg = <3>;
+		zephyr,gain = "ADC_GAIN_1";
+		zephyr,reference = "ADC_REF_VDD_1";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		zephyr,resolution = <12>;
+	};
+
+	/* PA18 (BSL) */
+	channel@4 {
+		reg = <4>;
+		zephyr,gain = "ADC_GAIN_1";
+		zephyr,reference = "ADC_REF_VDD_1";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		zephyr,resolution = <12>;
+	};
+
+	/* PA22 (RST) */
+	channel@7 {
+		reg = <7>;
+		zephyr,gain = "ADC_GAIN_1";
+		zephyr,reference = "ADC_REF_VDD_1";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		zephyr,resolution = <12>;
+	};
+
+	/* PA12 */
+	channel@8 {
+		reg = <8>;
+		zephyr,gain = "ADC_GAIN_1";
+		zephyr,reference = "ADC_REF_VDD_1";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		zephyr,resolution = <12>;
+	};
+
+	/* PA14 */
+	channel@c {
+		reg = <12>;
+		zephyr,gain = "ADC_GAIN_1";
+		zephyr,reference = "ADC_REF_VDD_1";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		zephyr,resolution = <12>;
+	};
+
+	/* PA16 */
+	channel@d {
+		reg = <13>;
+		zephyr,gain = "ADC_GAIN_1";
+		zephyr,reference = "ADC_REF_VDD_1";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		zephyr,resolution = <12>;
+	};
+
+	/* PA17 */
+	channel@e {
+		reg = <14>;
+		zephyr,gain = "ADC_GAIN_1";
+		zephyr,reference = "ADC_REF_VDD_1";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		zephyr,resolution = <12>;
+	};
+};
+
+&spi0 {
+	pinctrl-0 = <&spi0_sclk_pa6 &spi0_pico_pa5 &spi0_poci_pa4>;
+	pinctrl-names = "default";
+	/* TODO: Remove once hardware chipselect support is added to driver. */
+	cs-gpios = <&gpioa 3 GPIO_ACTIVE_LOW>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+	clocks = <&ckm MSPM0_CLOCK_MCLK>;
 	status = "okay";
 };

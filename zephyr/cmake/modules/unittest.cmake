@@ -73,6 +73,7 @@ list(APPEND INCL_GENERATED_HEADERS
   ${INCL_GENERATED_SYSCALL_DIR}/log_msg.h
   ${INCL_GENERATED_SYSCALL_DIR}/sleep.h
   ${INCL_GENERATED_SYSCALL_DIR}/sys_clock.h
+  ${INCL_GENERATED_SYSCALL_DIR}/time_units.h
 )
 
 file(MAKE_DIRECTORY ${INCL_GENERATED_SYSCALL_DIR})
@@ -145,6 +146,7 @@ target_sources(testbinary PRIVATE
   ${ZEPHYR_BASE}/subsys/testsuite/ztest/src/ztest_mock.c
   ${ZEPHYR_BASE}/subsys/testsuite/ztest/src/ztest_rules.c
   ${ZEPHYR_BASE}/subsys/testsuite/ztest/src/ztest_defaults.c
+  ${ZEPHYR_BASE}/subsys/testsuite/ztest/src/ztest_unittest_assert.c
 )
 
 target_compile_definitions(test_interface INTERFACE ZTEST_UNITTEST)

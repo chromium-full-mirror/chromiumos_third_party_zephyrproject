@@ -5,6 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <errno.h>
+
 #include <zephyr/device.h>
 #include <zephyr/kernel.h>
 #include <zephyr/spinlock.h>
@@ -17,6 +19,7 @@
 
 #include <esp_mcuboot_image.h>
 #include <esp_memory_utils.h>
+#include <memory.h>
 #include <zephyr/zsr.h>
 
 #ifdef CONFIG_SMP
@@ -321,7 +324,7 @@ void esp_appcpu_start2(void *entry_point)
 }
 
 /* AMP support */
-#ifdef CONFIG_SOC_ENABLE_APPCPU
+#ifdef CONFIG_SOC_FAMILY_ESPRESSIF_ENABLE_APPCPU
 
 #include <bootloader_flash_priv.h>
 
@@ -333,8 +336,8 @@ static int load_segment(uint32_t src_addr, uint32_t src_len, uint32_t dst_addr)
 	const uint32_t *data = (const uint32_t *)sys_mmap(src_addr, src_len);
 
 	if (!data) {
-		ets_printf("%s: mmap failed", __func__);
-		return -1;
+		ets_printf("%s: mmap failed\n", __func__);
+		return -EIO;
 	}
 
 	volatile uint32_t *dst = (volatile uint32_t *)dst_addr;
@@ -348,6 +351,14 @@ static int load_segment(uint32_t src_addr, uint32_t src_len, uint32_t dst_addr)
 	return 0;
 }
 
+/* A segment that is not fully inside its APPCPU region would overwrite the
+ * PROCPU sections.
+ */
+static bool IRAM_ATTR segment_in_region(uint32_t addr, uint32_t size, uint32_t start, uint32_t end)
+{
+	return (addr >= start) && (addr <= end) && (size <= end - addr);
+}
+
 int IRAM_ATTR esp_appcpu_image_load(unsigned int hdr_offset, unsigned int *entry_addr)
 {
 	const uint32_t img_off = PARTITION_OFFSET(slot0_appcpu_partition);
@@ -355,15 +366,19 @@ int IRAM_ATTR esp_appcpu_image_load(unsigned int hdr_offset, unsigned int *entry
 	const uint8_t fa_id = PARTITION_ID(slot0_appcpu_partition);
 
 	if (entry_addr == NULL) {
-		ets_printf("Can't return the entry address. Aborting!\n");
-		abort();
-		return -1;
+		ets_printf("Can't return the entry address: APPCPU not started\n");
+		return -EINVAL;
 	}
 
 	uint32_t mcuboot_header[8] = {0};
 	esp_image_load_header_t image_header = {0};
 
 	const uint32_t *data = (const uint32_t *)sys_mmap(img_off, 0x80);
+
+	if (data == NULL) {
+		ets_printf("Can't map the load header: APPCPU not started\n");
+		return -EIO;
+	}
 
 	memcpy((void *)&mcuboot_header, data, sizeof(mcuboot_header));
 	memcpy((void *)&image_header, data + (hdr_offset / sizeof(uint32_t)),
@@ -376,43 +391,66 @@ int IRAM_ATTR esp_appcpu_image_load(unsigned int hdr_offset, unsigned int *entry
 			   fa_id, img_off, hdr_offset, fa_size / 1024);
 	} else if ((image_header.header_magic & 0xff) == 0xE9) {
 		ets_printf("ESP image format is not supported\n");
-		abort();
+		return -ENOEXEC;
 	} else {
-		ets_printf("Unknown or empty image detected. Aborting!\n");
-		abort();
+		ets_printf("Unknown or empty image detected: APPCPU not started\n");
+		return -ENOEXEC;
 	}
 
-	if (!esp_ptr_in_iram((void *)image_header.iram_dest_addr) ||
-	    !esp_ptr_in_iram((void *)(image_header.iram_dest_addr + image_header.iram_size))) {
-		ets_printf("IRAM region in load header is not valid. Aborting");
-		abort();
+	if (!segment_in_region(image_header.iram_dest_addr, image_header.iram_size,
+			       APPCPU_IRAM_START, APPCPU_IRAM_END)) {
+		ets_printf("IRAM region in load header is not valid: APPCPU not started\n");
+		return -ENOEXEC;
 	}
 
-	if (!esp_ptr_in_dram((void *)image_header.dram_dest_addr) ||
-	    !esp_ptr_in_dram((void *)(image_header.dram_dest_addr + image_header.dram_size))) {
-		ets_printf("DRAM region in load header is not valid. Aborting");
-		abort();
+	if (!segment_in_region(image_header.dram_dest_addr, image_header.dram_size,
+			       APPCPU_DRAM_START, APPCPU_DRAM_END)) {
+		ets_printf("DRAM region in load header is not valid: APPCPU not started\n");
+		return -ENOEXEC;
 	}
 
-	if (!esp_ptr_in_iram((void *)image_header.entry_addr)) {
-		ets_printf("Application entry point (%xh) is not in IRAM. Aborting",
+	if ((image_header.entry_addr < image_header.iram_dest_addr) ||
+	    (image_header.entry_addr - image_header.iram_dest_addr >= image_header.iram_size)) {
+		ets_printf("Application entry point (%xh) is not in the IRAM segment: "
+			   "APPCPU not started\n",
 			   image_header.entry_addr);
-		abort();
+		return -ENOEXEC;
+	}
+
+	if (image_header.iram_flash_offset > fa_size ||
+	    image_header.iram_size > fa_size - image_header.iram_flash_offset ||
+	    image_header.dram_flash_offset > fa_size ||
+	    image_header.dram_size > fa_size - image_header.dram_flash_offset) {
+		ets_printf("Load header segments exceed the partition: APPCPU not started\n");
+		return -ENOEXEC;
+	}
+
+	if (((image_header.iram_dest_addr | image_header.iram_flash_offset |
+	      image_header.iram_size | image_header.dram_dest_addr |
+	      image_header.dram_flash_offset | image_header.dram_size) & 3U) != 0U) {
+		ets_printf("Load header segment not word aligned: APPCPU not started\n");
+		return -ENOEXEC;
 	}
 
 	ets_printf("IRAM segment: paddr=%08xh, vaddr=%08xh, size=%05xh (%6d) load\n",
 		   (img_off + image_header.iram_flash_offset), image_header.iram_dest_addr,
 		   image_header.iram_size, image_header.iram_size);
 
-	load_segment(img_off + image_header.iram_flash_offset, image_header.iram_size,
-		     image_header.iram_dest_addr);
+	if (load_segment(img_off + image_header.iram_flash_offset, image_header.iram_size,
+			 image_header.iram_dest_addr) != 0) {
+		ets_printf("IRAM segment not loaded: APPCPU not started\n");
+		return -EIO;
+	}
 
 	ets_printf("DRAM segment: paddr=%08xh, vaddr=%08xh, size=%05xh (%6d) load\n",
 		   (img_off + image_header.dram_flash_offset), image_header.dram_dest_addr,
 		   image_header.dram_size, image_header.dram_size);
 
-	load_segment(img_off + image_header.dram_flash_offset, image_header.dram_size,
-		     image_header.dram_dest_addr);
+	if (load_segment(img_off + image_header.dram_flash_offset, image_header.dram_size,
+			 image_header.dram_dest_addr) != 0) {
+		ets_printf("DRAM segment not loaded: APPCPU not started\n");
+		return -EIO;
+	}
 
 	ets_printf("Application start=%xh\n\n", image_header.entry_addr);
 	esp_rom_output_tx_wait_idle(0);
@@ -423,25 +461,34 @@ int IRAM_ATTR esp_appcpu_image_load(unsigned int hdr_offset, unsigned int *entry
 	return 0;
 }
 
+static bool appcpu_started;
+
 void esp_appcpu_image_stop(void)
 {
 	esp_cpu_stall(1);
+	appcpu_started = false;
 }
 
-void esp_appcpu_image_start(unsigned int hdr_offset)
+int esp_appcpu_image_start(unsigned int hdr_offset)
 {
-	static int started;
 	unsigned int entry_addr = 0;
+	int ret;
 
-	if (started) {
+	if (appcpu_started) {
 		printk("APPCPU already started.\r\n");
-		return;
+		return -EALREADY;
 	}
 
 	/* Input image meta header, output appcpu entry point */
-	esp_appcpu_image_load(hdr_offset, &entry_addr);
+	ret = esp_appcpu_image_load(hdr_offset, &entry_addr);
+	if (ret != 0) {
+		return ret;
+	}
 
 	esp_appcpu_start2((void *)entry_addr);
+	appcpu_started = true;
+
+	return 0;
 }
 
 int esp_appcpu_init(void)
@@ -449,7 +496,7 @@ int esp_appcpu_init(void)
 	/* Load APPCPU image using image header offset
 	 * (skipping the MCUBoot header)
 	 */
-	esp_appcpu_image_start(0x20);
+	(void)esp_appcpu_image_start(0x20);
 
 	return 0;
 }
@@ -459,4 +506,4 @@ extern int esp_appcpu_init(void);
 SYS_INIT(esp_appcpu_init, POST_KERNEL, CONFIG_KERNEL_INIT_PRIORITY_DEFAULT);
 #endif
 
-#endif /* CONFIG_SOC_ENABLE_APPCPU */
+#endif /* CONFIG_SOC_FAMILY_ESPRESSIF_ENABLE_APPCPU */

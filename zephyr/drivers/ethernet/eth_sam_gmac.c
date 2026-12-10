@@ -47,6 +47,7 @@ LOG_MODULE_REGISTER(LOG_MODULE_NAME);
 #include <ethernet/eth_stats.h>
 #include <zephyr/drivers/i2c.h>
 #include <zephyr/drivers/pinctrl.h>
+#include <zephyr/dt-bindings/ethernet/phy_connection_type.h>
 #include <zephyr/drivers/clock_control/atmel_sam_pmc.h>
 #include <soc.h>
 #include "eth_sam_gmac_priv.h"
@@ -108,7 +109,7 @@ static inline void dcache_clean(uint32_t addr, uint32_t size)
 #elif CONFIG_SOC_FAMILY_ATMEL_SAM
 #define MCK_FREQ_HZ	SOC_ATMEL_SAM_MCK_FREQ_HZ
 #elif defined(CONFIG_SOC_SERIES_SAMA7G5) || defined(CONFIG_SOC_SERIES_SAMA7D6)
-#define MCK_FREQ_HZ	MHZ(125)
+/* MCK rate is obtained at runtime from the clock controller */
 #else
 #error Unsupported SoC family
 #endif
@@ -143,14 +144,14 @@ static inline void dcache_clean(uint32_t addr, uint32_t size)
 
 /* if GMAC_UR_MIM_RGMII (new for sama7g5) is defined, the media interface mode
  * supported are: mii, rmii and rgmii. Otherwise mii and rmii are supported.
- * The enum indexes for mii, rmii, gmii, rgmii are 0 ~ 3. As the enum index for
- * rgmii is 3, here defines SAM_GMAC_PHY_CONNECTION_TYPE_MAX to 3 when RGMII is
- * supported.
  */
 #ifndef GMAC_UR_MIM_RGMII
-#define SAM_GMAC_PHY_CONNECTION_TYPE_MAX 1
+#define SAM_GMAC_PHY_CONNECTION_TYPE_SUPPORTED(type)                                               \
+	(((type) == ETHERNET_PHY_CONN_TYPE_MII) || ((type) == ETHERNET_PHY_CONN_TYPE_RMII))
 #else
-#define SAM_GMAC_PHY_CONNECTION_TYPE_MAX 3
+#define SAM_GMAC_PHY_CONNECTION_TYPE_SUPPORTED(type)                                               \
+	(((type) == ETHERNET_PHY_CONN_TYPE_MII) || ((type) == ETHERNET_PHY_CONN_TYPE_RMII) ||      \
+	 ((type) == ETHERNET_PHY_CONN_TYPE_RGMII))
 #endif
 
 /* RX descriptors list */
@@ -933,7 +934,7 @@ static int eth_sam_gmac_setup_qav_delta_bandwidth(Gmac *gmac, int queue_id,
 #endif
 
 #if defined(CONFIG_PTP_CLOCK_SAM_GMAC)
-static void gmac_setup_ptp_clock_divisors(Gmac *gmac)
+static void gmac_setup_ptp_clock_divisors(Gmac *gmac, uint32_t mck_freq_hz)
 {
 	int mck_divs[] = {10, 5, 2};
 	double min_cycles;
@@ -943,7 +944,7 @@ static void gmac_setup_ptp_clock_divisors(Gmac *gmac)
 
 	uint8_t cns, acns, nit;
 
-	min_cycles = MCK_FREQ_HZ;
+	min_cycles = mck_freq_hz;
 	min_period = NSEC_PER_SEC;
 
 	for (i = 0; i < ARRAY_SIZE(mck_divs); ++i) {
@@ -971,11 +972,13 @@ static void gmac_setup_ptp_clock_divisors(Gmac *gmac)
 }
 #endif
 
-static int gmac_init(Gmac *gmac, uint32_t gmac_ncfgr_val, const struct eth_sam_dev_cfg *const cfg)
+static int gmac_init(Gmac *gmac, uint32_t gmac_ncfgr_val, const struct device *dev)
 {
+	const struct eth_sam_dev_data *const dev_data = dev->data;
+	const struct eth_sam_dev_cfg *const cfg = dev->config;
 	int mck_divisor;
 
-	mck_divisor = get_mck_clock_divisor(MCK_FREQ_HZ);
+	mck_divisor = get_mck_clock_divisor(dev_data->mck_freq);
 	if (mck_divisor < 0) {
 		return mck_divisor;
 	}
@@ -999,14 +1002,29 @@ static int gmac_init(Gmac *gmac, uint32_t gmac_ncfgr_val, const struct eth_sam_d
 
 	/* Default (RMII) is defined at atmel,gmac-common.yaml file */
 	switch (cfg->phy_conn_type) {
-	case 0: /* mii */
+	case ETHERNET_PHY_CONN_TYPE_MII:
+#if defined(GMAC_UR_MIM_MII)
+		gmac->GMAC_UR = GMAC_UR_MIM_MII;
+#if defined(GMAC_NCR_MIIONRGMII_Msk)
+		gmac->GMAC_NCR |= GMAC_NCR_MIIONRGMII_Msk;
+#endif /* GMAC_NCR_MIIONRGMII_Msk */
+#elif defined(GMAC_UR_RMII_Msk)
+		gmac->GMAC_UR = 0;
+#else
 		gmac->GMAC_UR = 0x1;
+#endif
 		break;
-	case 1: /* rmii */
+	case ETHERNET_PHY_CONN_TYPE_RMII:
+#if defined(GMAC_UR_MIM_RMII)
+		gmac->GMAC_UR = GMAC_UR_MIM_RMII;
+#elif defined(GMAC_UR_RMII_Msk)
+		gmac->GMAC_UR = GMAC_UR_RMII_Msk;
+#else
 		gmac->GMAC_UR = 0x0;
+#endif
 		break;
 #ifdef GMAC_UR_MIM_RGMII
-	case 3: /* rgmii */
+	case ETHERNET_PHY_CONN_TYPE_RGMII:
 		gmac->GMAC_UR = GMAC_UR_MIM_RGMII;
 		break;
 #endif
@@ -1024,7 +1042,7 @@ static int gmac_init(Gmac *gmac, uint32_t gmac_ncfgr_val, const struct eth_sam_d
 
 #if defined(CONFIG_PTP_CLOCK_SAM_GMAC)
 	/* Initialize PTP Clock Registers */
-	gmac_setup_ptp_clock_divisors(gmac);
+	gmac_setup_ptp_clock_divisors(gmac, dev_data->mck_freq);
 
 	gmac->GMAC_TN = 0;
 	gmac->GMAC_TSH = 0;
@@ -1336,6 +1354,8 @@ static int priority2queue(enum net_priority priority)
 
 static int eth_tx(const struct device *dev, struct net_pkt *pkt)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_sam_dev_data *const dev_data = dev->data;
 	Gmac *gmac = (Gmac *)DEVICE_MMIO_GET(dev);
 	struct gmac_queue *queue;
@@ -1512,6 +1532,8 @@ static int eth_tx(const struct device *dev, struct net_pkt *pkt)
 
 static void queue0_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_sam_dev_data *const dev_data = dev->data;
 	Gmac *gmac = (Gmac *)DEVICE_MMIO_GET(dev);
 	struct gmac_queue *queue;
@@ -1562,6 +1584,8 @@ static void queue0_isr(const struct device *dev)
 static inline void priority_queue_isr(const struct device *dev,
 				      unsigned int queue_idx)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_sam_dev_cfg *const cfg = dev->config;
 	struct eth_sam_dev_data *const dev_data = dev->data;
 	Gmac *gmac = (Gmac *)DEVICE_MMIO_GET(dev);
@@ -1646,8 +1670,27 @@ static void queue5_isr(const struct device *dev)
 
 static int eth_initialize(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_sam_dev_cfg *const cfg = dev->config;
+	struct eth_sam_dev_data *const dev_data = dev->data;
 	int retval;
+
+#if defined(MCK_FREQ_HZ)
+	dev_data->mck_freq = MCK_FREQ_HZ;
+#else /* !MCK_FREQ_HZ */
+	const struct atmel_sam_pmc_config sama5d2_mck_clk_cfg =
+		SAM_DT_CLOCK_PMC_CFG(1, DT_PARENT(DT_INST(0, atmel_sam_gmac)));
+
+	/* Fetch MCK rate once and cache it for later use */
+	retval = clock_control_get_rate(DEVICE_DT_GET(DT_NODELABEL(pmc)),
+					(clock_control_subsys_t)&sama5d2_mck_clk_cfg,
+					&dev_data->mck_freq);
+	if (retval < 0) {
+		LOG_ERR("Failed to get MCK clock rate");
+		return retval;
+	}
+#endif
 
 	DEVICE_MMIO_MAP(dev, K_MEM_CACHE_NONE);
 	cfg->config_func();
@@ -1673,6 +1716,9 @@ static void phy_link_state_changed(const struct device *pdev,
 				   void *user_data)
 {
 	const struct device *dev = (const struct device *) user_data;
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_sam_dev_data *const dev_data = dev->data;
 	bool is_up;
 
@@ -1695,6 +1741,8 @@ static void phy_link_state_changed(const struct device *pdev,
 static const struct device *eth_sam_gmac_get_phy(const struct device *dev,
 						 struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_sam_dev_cfg *const cfg = dev->config;
 
 	return cfg->phy_dev;
@@ -1703,6 +1751,9 @@ static const struct device *eth_sam_gmac_get_phy(const struct device *dev,
 static void eth_iface_init(struct net_if *iface)
 {
 	const struct device *dev = net_if_get_device(iface);
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_sam_dev_data *const dev_data = dev->data;
 	const struct eth_sam_dev_cfg *const cfg = dev->config;
 	Gmac *gmac = (Gmac *)DEVICE_MMIO_GET(dev);
@@ -1729,7 +1780,7 @@ static void eth_iface_init(struct net_if *iface)
 		| GMAC_NCFGR_MAXFS
 #endif
 		| GMAC_NCFGR_RXCOEN; /* Receive Checksum Offload Enable */
-	result = gmac_init(gmac, gmac_ncfgr_val, cfg);
+	result = gmac_init(gmac, gmac_ncfgr_val, dev);
 	if (result < 0) {
 		LOG_ERR("%s Unable to initialize ETH driver", dev->name);
 		return;
@@ -1875,6 +1926,8 @@ static int eth_sam_gmac_set_config(const struct device *dev,
 				   enum ethernet_config_type type,
 				   const struct ethernet_config *config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	int result = 0;
 
 	switch (type) {
@@ -1964,6 +2017,8 @@ static int eth_sam_gmac_get_config(const struct device *dev,
 				   enum ethernet_config_type type,
 				   struct ethernet_config *config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	switch (type) {
 	case ETHERNET_CONFIG_TYPE_PRIORITY_QUEUES_NUM:
 		config->priority_queues_num = GMAC_ACTIVE_PRIORITY_QUEUE_NUM;
@@ -1983,13 +2038,15 @@ static int eth_sam_gmac_get_config(const struct device *dev,
 static const struct device *eth_sam_gmac_get_ptp_clock(const struct device *dev,
 						      struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_sam_dev_cfg *const cfg = dev->config;
 
 	return cfg->ptp_clock;
 }
 #endif
 
-static const struct ethernet_api eth_api = {
+static DEVICE_API(ethernet, eth_api) = {
 	.iface_api.init = eth_iface_init,
 
 	.get_capabilities = eth_sam_gmac_get_capabilities,
@@ -2054,8 +2111,8 @@ static const struct ethernet_api eth_api = {
 #endif
 
 #define SAM_GMAC_CFG_DEFN(n)								\
-		BUILD_ASSERT(DT_INST_ENUM_IDX(n, phy_connection_type) <=		\
-			     SAM_GMAC_PHY_CONNECTION_TYPE_MAX,				\
+		BUILD_ASSERT(SAM_GMAC_PHY_CONNECTION_TYPE_SUPPORTED(			\
+				DT_INST_ENUM_IDX(n, phy_connection_type)),		\
 			     "Invalid PHY connection");					\
 		IF_ENABLED(CONFIG_PTP_CLOCK_SAM_GMAC,					\
 			(DEVICE_DECLARE(gmac_ptp_clock_##n);))				\
@@ -2238,8 +2295,8 @@ static int ptp_clock_sam_gmac_adjust(const struct device *dev, int increment)
 	return 0;
 }
 
-static int ptp_clock_sam_gmac_rate_adjust(const struct device *dev,
-					  double ratio)
+static int ptp_clock_sam_gmac_adjust_rate(const struct device *dev,
+					  int64_t scaled_ppm)
 {
 	return -ENOTSUP;
 }
@@ -2248,7 +2305,7 @@ static DEVICE_API(ptp_clock, ptp_api) = {
 	.set = ptp_clock_sam_gmac_set,
 	.get = ptp_clock_sam_gmac_get,
 	.adjust = ptp_clock_sam_gmac_adjust,
-	.rate_adjust = ptp_clock_sam_gmac_rate_adjust,
+	.adjust_rate = ptp_clock_sam_gmac_adjust_rate,
 };
 
 #define SAM_GMAC_PTP_CLOCK_DEFN(n)							\

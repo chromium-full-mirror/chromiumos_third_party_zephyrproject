@@ -37,10 +37,14 @@ LOG_MODULE_REGISTER(net_mdns_responder, CONFIG_MDNS_RESPONDER_LOG_LEVEL);
 
 #include "dns_sd.h"
 #include "dns_pack.h"
+#include "dns_internal.h"
 #include "ipv6.h"
 #include "../../ip/net_stats.h"
 
 #include "net_private.h"
+
+static const char IPV4_PTR_SUFFIX[] = "in-addr.arpa";
+static const char IPV6_PTR_SUFFIX[] = "ip6.arpa";
 
 /*
  * GCC complains about struct net_sockaddr accesses due to the various
@@ -260,7 +264,7 @@ static K_KERNEL_STACK_DEFINE(mdns_work_q_stack, CONFIG_MDNS_WORKQ_STACK_SIZE);
 static void do_init_listener(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(init_listener_timer, do_init_listener);
 static int failed_probes;
-static int probe_count;
+static atomic_t probe_count;
 static int announce_count;
 static bool do_announce;
 static bool init_listener_done;
@@ -278,6 +282,8 @@ static struct mdns_monitor_iface_addr mon_if[
 	(NET_IF_MAX_IPV4_ADDR + NET_IF_MAX_IPV6_ADDR)];
 #endif
 
+/* Serializes the external record table with the readers walking it */
+static K_MUTEX_DEFINE(external_records_lock);
 static const struct dns_sd_rec *external_records;
 static size_t external_records_count;
 
@@ -429,11 +435,18 @@ int setup_dst_addr(int sock, net_sa_family_t family,
 static int get_socket(net_sa_family_t family)
 {
 	int ret;
+	int on = 1;
 
 	ret = zsock_socket(family, NET_SOCK_DGRAM, NET_IPPROTO_UDP);
 	if (ret < 0) {
-		ret = -errno;
+		return -errno;
 	}
+
+	/* mDNS is a shared-port protocol: the well-known port 5353 is meant to be
+	 * co-bound by multiple listeners on the same host (RFC 6762), including the
+	 * host stack behind offloaded sockets, so allow address reuse on any stack.
+	 */
+	(void)zsock_setsockopt(ret, ZSOCK_SOL_SOCKET, ZSOCK_SO_REUSEADDR, &on, sizeof(on));
 
 	return ret;
 }
@@ -506,8 +519,7 @@ struct answer_ctx {
 	bool legacy;
 };
 
-static void add_a_aaaa_answer(struct answer_ctx *ctx, uint32_t ttl,
-			      uint16_t addr_len, const uint8_t *addr,
+static bool add_answer_common(struct answer_ctx *ctx, uint32_t ttl, size_t addr_len,
 			      bool include_name_ptr)
 {
 	uint16_t name_len = 0;
@@ -519,7 +531,7 @@ static void add_a_aaaa_answer(struct answer_ctx *ctx, uint32_t ttl,
 	if (net_buf_tailroom(ctx->query) < (DNS_QTYPE_LEN + DNS_QCLASS_LEN +
 					    DNS_TTL_LEN + DNS_RDLENGTH_LEN +
 					    addr_len + name_len)) {
-		return;
+		return false;
 	}
 
 	if (include_name_ptr) {
@@ -535,14 +547,44 @@ static void add_a_aaaa_answer(struct answer_ctx *ctx, uint32_t ttl,
 	 * is not a multicast DNS cache and would read bit 15 as part of the
 	 * class.
 	 */
-	net_buf_add_be16(ctx->query,
-			 ctx->legacy ? DNS_CLASS_IN
-				     : (DNS_CLASS_IN | DNS_CLASS_FLUSH));
+	net_buf_add_be16(ctx->query, ctx->legacy ? DNS_CLASS_IN : (DNS_CLASS_IN | DNS_CLASS_FLUSH));
 	net_buf_add_be32(ctx->query, ttl);
 	net_buf_add_be16(ctx->query, addr_len);
-	net_buf_add_mem(ctx->query, addr, addr_len);
 
 	ctx->answer_count++;
+	return true;
+}
+
+#define HOSTNAME_SUFFIX "local"
+
+static void add_hostname_answer(struct answer_ctx *ctx, uint32_t ttl,
+			      bool include_name_ptr)
+{
+	const char *hostname = net_hostname_get();
+	uint8_t hostname_len = strlen(hostname);
+	/* hostname + suffix + one prefix byte each + null terminator (sizeof) */
+	int record_len = hostname_len + sizeof(HOSTNAME_SUFFIX) + 2;
+
+	if (!add_answer_common(ctx, ttl, record_len, include_name_ptr)) {
+		return;
+	}
+
+	net_buf_add_u8(ctx->query, hostname_len);
+	net_buf_add_mem(ctx->query, hostname, hostname_len);
+	net_buf_add_u8(ctx->query, sizeof(HOSTNAME_SUFFIX) - 1);
+	/* The null byte terminates the entire string */
+	net_buf_add_mem(ctx->query, HOSTNAME_SUFFIX, sizeof(HOSTNAME_SUFFIX));
+}
+
+static void add_a_aaaa_answer(struct answer_ctx *ctx, uint32_t ttl,
+			      uint16_t addr_len, const uint8_t *addr,
+			      bool include_name_ptr)
+{
+	if (!add_answer_common(ctx, ttl, addr_len, include_name_ptr)) {
+		return;
+	}
+
+	net_buf_add_mem(ctx->query, addr, addr_len);
 }
 
 static void answer_addr_cb(struct net_if *iface, struct net_if_addr *ifaddr,
@@ -612,6 +654,8 @@ static int create_answer(struct net_buf *query, enum dns_rr_type qtype,
 		net_if_ipv4_addr_foreach(iface, answer_addr_cb, &ctx);
 	} else if ((qtype == DNS_RR_TYPE_AAAA) && IS_ENABLED(CONFIG_NET_IPV6)) {
 		net_if_ipv6_addr_foreach(iface, answer_addr_cb, &ctx);
+	} else if (qtype == DNS_RR_TYPE_PTR) {
+		add_hostname_answer(&ctx, legacy ? MDNS_LEGACY_TTL : MDNS_TTL, legacy);
 	} else {
 		return -EINVAL;
 	}
@@ -691,7 +735,8 @@ static void send_sd_response(int sock,
 			     struct net_sockaddr *src_addr,
 			     size_t addrlen,
 			     struct net_buf *result,
-			     struct net_if *recv_if)
+			     struct net_if *recv_if,
+			     enum dns_rr_type qtype)
 {
 	struct net_if *iface;
 	net_socklen_t dst_len;
@@ -719,7 +764,7 @@ static void send_sd_response(int sock,
 	};
 	size_t n = ARRAY_SIZE(label);
 	size_t rec_num;
-	size_t ext_rec_num = external_records_count;
+	size_t ext_rec_num;
 	COND_CODE_1(IS_ENABLED(CONFIG_NET_IPV6),
 		    (struct net_sockaddr_in6), (struct net_sockaddr_in)) dst;
 
@@ -788,8 +833,15 @@ static void send_sd_response(int sock,
 		return;
 	}
 
-	if (IS_ENABLED(CONFIG_MDNS_RESPONDER_DNS_SD_SERVICE_TYPE_ENUMERATION)
-		&& dns_sd_is_service_type_enumeration(&filter)) {
+	/* SRV and TXT records exist only on service instance names. */
+	if ((qtype == DNS_RR_TYPE_SRV || qtype == DNS_RR_TYPE_TXT) &&
+	    filter.instance == NULL) {
+		return;
+	}
+
+	if (qtype == DNS_RR_TYPE_PTR &&
+	    IS_ENABLED(CONFIG_MDNS_RESPONDER_DNS_SD_SERVICE_TYPE_ENUMERATION) &&
+	    dns_sd_is_service_type_enumeration(&filter)) {
 
 		/*
 		 * RFC 6763, Section 9
@@ -809,6 +861,13 @@ static void send_sd_response(int sock,
 	result_size = result->len + net_buf_tailroom(result);
 
 	DNS_SD_COUNT(&rec_num);
+
+	/* Held for the whole walk so an unregister returns only once the
+	 * table is no longer referenced.
+	 */
+	k_mutex_lock(&external_records_lock, K_FOREVER);
+
+	ext_rec_num = external_records_count;
 
 	while (rec_num > 0 || ext_rec_num > 0) {
 		/*
@@ -833,19 +892,24 @@ static void send_sd_response(int sock,
 			/* Construct the response */
 			if (service_type_enum) {
 				ret = dns_sd_handle_service_type_enum(record, addr4, addr6,
-						result->data, result_size);
-				if (ret < 0) {
-					NET_DBG("dns_sd_handle_service_type_enum() failed (%d)",
-						ret);
-					continue;
-				}
-			} else {
+								      result->data, result_size);
+			} else if (qtype == DNS_RR_TYPE_PTR) {
 				ret = dns_sd_handle_ptr_query(iface, record, addr4, addr6,
-						result->data, result_size, false);
-				if (ret < 0) {
-					NET_DBG("dns_sd_handle_ptr_query() failed (%d)", ret);
-					continue;
-				}
+							      result->data, result_size, false);
+			} else if (qtype == DNS_RR_TYPE_SRV) {
+				ret = dns_sd_handle_srv_query(iface, record, addr4, addr6,
+							      result->data, result_size);
+			} else if (qtype == DNS_RR_TYPE_TXT) {
+				ret = dns_sd_handle_txt_query(record, addr4, addr6,
+							      result->data, result_size);
+			} else {
+				continue;
+			}
+
+			if (ret < 0) {
+				NET_DBG("Failed to create DNS-SD %s response (%d)",
+					dns_qtype_to_str(qtype), ret);
+				continue;
 			}
 
 			result->len = ret;
@@ -861,6 +925,80 @@ static void send_sd_response(int sock,
 			}
 		}
 	}
+
+	k_mutex_unlock(&external_records_lock);
+}
+
+ZTESTABLE_STATIC bool mdns_responder_parse_ptrv4(const char *ptrv4, struct net_in_addr *out)
+{
+	for (int group = 3; group >= 0; group--) {
+		uint16_t number = 0;
+		int digits = 0;
+
+		while (*ptrv4 >= '0' && *ptrv4 <= '9' && digits < 3) {
+			number = number * 10 + (*ptrv4++-'0');
+			digits++;
+		}
+
+		if (digits == 0 || number > UINT8_MAX || *ptrv4++ != '.') {
+			return false;
+		}
+
+		out->s4_addr[group] = number;
+	}
+
+	return strcasecmp(ptrv4, IPV4_PTR_SUFFIX) == 0;
+}
+
+ZTESTABLE_STATIC bool mdns_responder_parse_ptrv6(const char *ptrv6, struct net_in6_addr *out)
+{
+	uint32_t digit_char;
+	uint8_t digit_byte;
+
+	memset(out->s6_addr16, 0, sizeof(out->s6_addr16));
+
+	for (int i = 31; i >= 0; i--) {
+		digit_char = *ptrv6++;
+
+		if (digit_char >= '0' && digit_char <= '9') {
+			digit_byte = digit_char - '0';
+		} else if (digit_char >= 'a' && digit_char <= 'f') {
+			digit_byte = digit_char - 'a' + 10;
+		} else if (digit_char >= 'A' && digit_char <= 'F') {
+			digit_byte = digit_char - 'A' + 10;
+		} else {
+			return false;
+		}
+
+		if (*ptrv6++ != '.') {
+			return false;
+		}
+
+		if (i % 2 == 1) {
+			out->s6_addr[i / 2] |= digit_byte;
+		} else {
+			out->s6_addr[i / 2] |= digit_byte << 4;
+		}
+	}
+
+	return strcasecmp(ptrv6, IPV6_PTR_SUFFIX) == 0;
+}
+
+static bool is_own_reverse_name(const char *name, struct net_if *iface)
+{
+	struct net_in6_addr addr6;
+	struct net_in_addr addr4;
+	struct net_if_addr *ifaddr = NULL;
+
+	if (IS_ENABLED(CONFIG_NET_IPV4) && mdns_responder_parse_ptrv4(name, &addr4)) {
+		ifaddr = net_if_ipv4_addr_lookup_by_iface(iface, &addr4);
+	} else if (IS_ENABLED(CONFIG_NET_IPV6) &&
+		mdns_responder_parse_ptrv6(name, &addr6)) {
+		ifaddr = net_if_ipv6_addr_lookup_by_iface(iface, &addr6);
+	}
+
+	return ifaddr != NULL && (ifaddr->addr_state == NET_ADDR_PREFERRED ||
+		ifaddr->addr_state == NET_ADDR_DEPRECATED);
 }
 
 static int dns_read(int sock,
@@ -925,31 +1063,36 @@ static int dns_read(int sock,
 			goto quit;
 		}
 
-		/* Handle only .local queries */
-		lquery = strrchr(result->data, '.');
-		if (!lquery || memcmp(lquery, (const void *){ ".local" }, 7)) {
-			continue;
-		}
-
 		NET_DBG("[%d] query %s/%s label %s (%d bytes)", queries,
 			dns_qtype_to_str(qtype), "IN",
 			result->data, ret);
 
-		/* If the query matches to our hostname, then send reply.
-		 * We skip the first dot, and make sure there is dot after
-		 * matching hostname.
-		 */
-		if (!strncasecmp(hostname, result->data, hostname_len) &&
-		    (result->len) >= hostname_len &&
-		    &result->data[hostname_len] == lquery) {
-			NET_DBG("%s %s %s to our hostname %s%s", "mDNS",
-				family == NET_AF_INET ? "IPv4" : "IPv6", "query",
-				hostname, ".local");
-			send_response(sock, family, src_addr, addrlen,
-				      result, qtype, recv_if, dns_id);
-		} else if (IS_ENABLED(CONFIG_MDNS_RESPONDER_DNS_SD)
-			&& qtype == DNS_RR_TYPE_PTR) {
-			send_sd_response(sock, family, src_addr, addrlen, result, recv_if);
+		/* Handle only .local queries */
+		lquery = strrchr(result->data, '.');
+		if (lquery != NULL && memcmp(lquery, (const void *){".local"}, 7) == 0) {
+			/* If the query matches to our hostname, then send reply.
+			 * We skip the first dot, and make sure there is dot after
+			 * matching hostname.
+			 */
+			if (strncasecmp(hostname, result->data, hostname_len) == 0 &&
+			    (result->len) >= hostname_len &&
+			    &result->data[hostname_len] == lquery &&
+				qtype != DNS_RR_TYPE_PTR) {
+
+				NET_DBG("%s %s %s to our hostname %s%s", "mDNS",
+					family == NET_AF_INET ? "IPv4" : "IPv6", "query", hostname,
+					".local");
+				send_response(sock, family, src_addr, addrlen, result, qtype,
+						 recv_if, dns_id);
+			} else if (IS_ENABLED(CONFIG_MDNS_RESPONDER_DNS_SD) &&
+				   (qtype == DNS_RR_TYPE_PTR || qtype == DNS_RR_TYPE_SRV ||
+				    qtype == DNS_RR_TYPE_TXT)) {
+				send_sd_response(sock, family, src_addr, addrlen, result, recv_if,
+						 qtype);
+			}
+		} else if (qtype == DNS_RR_TYPE_PTR && is_own_reverse_name(result->data, recv_if)) {
+			send_response(sock, family, src_addr, addrlen, result, qtype, recv_if,
+				      dns_id);
 		}
 
 	} while (--queries);
@@ -1075,6 +1218,17 @@ static void probe_cb(enum dns_resolve_status status,
 
 	NET_DBG("status %d", status);
 
+	/* The query is still active while its last callback runs, so closing the
+	 * context below cancels it and gets us here once more.
+	 */
+	if (ud->ctx->probe_ctx.state == DNS_RESOLVE_CONTEXT_DEACTIVATING) {
+		return;
+	}
+
+	if (status != DNS_EAI_ALLDONE && status != DNS_EAI_CANCELED) {
+		return;
+	}
+
 	if (status == DNS_EAI_ALLDONE) {
 		/* We got a reply, so we can stop probing as there was reply
 		 * to our query.
@@ -1084,24 +1238,24 @@ static void probe_cb(enum dns_resolve_status status,
 
 		NET_WARN("mDNS probe received data, will not use \"%s\" name.",
 			 ud->query);
+	}
 
-		dns_resolve_close(&ud->ctx->probe_ctx);
+	dns_resolve_close(&ud->ctx->probe_ctx);
 
-	} else if (status == DNS_EAI_CANCELED) {
-		if (--probe_count <= 0) {
-			int ret;
+	/* The last probe to end starts the responder, unless it found a conflict.
+	 * A conflict found by another probe is checked by the handler.
+	 */
+	if (atomic_dec(&probe_count) <= 1 && status == DNS_EAI_CANCELED) {
+		int ret;
 
-			dns_resolve_close(&ud->ctx->probe_ctx);
-
-			/* Schedule a handler that will initialize the listener
-			 * and start announcing the services.
-			 */
-			ret = k_work_reschedule_for_queue(&mdns_work_q,
-							  &init_listener_timer,
-							  K_NO_WAIT);
-			if (ret < 0) {
-				NET_DBG("Cannot schedule %s init work (%d)", "mDNS", ret);
-			}
+		/* Schedule a handler that will initialize the listener
+		 * and start announcing the services.
+		 */
+		ret = k_work_reschedule_for_queue(&mdns_work_q,
+						  &init_listener_timer,
+						  K_NO_WAIT);
+		if (ret < 0) {
+			NET_DBG("Cannot schedule %s init work (%d)", "mDNS", ret);
 		}
 	}
 }
@@ -1127,8 +1281,8 @@ static int send_probe(struct mdns_responder_context *ctx)
 	do {
 		local_port = sys_rand16_get() | 0x8000;
 		ret++;
-	} while (net_context_port_in_use(NET_IPPROTO_UDP, local_port,
-					 net_sad(&ctx->dispatcher.local_addr_storage)) &&
+	} while (net_socket_port_in_use(NET_IPPROTO_UDP, local_port,
+					net_sad(&ctx->dispatcher.local_addr_storage)) &&
 		 ret < PORT_COUNT);
 	if (ret >= PORT_COUNT) {
 		NET_ERR("No available port, %s probe fails!", "mDNS");
@@ -1177,7 +1331,7 @@ static int send_probe(struct mdns_responder_context *ctx)
 		goto fail;
 	}
 
-	probe_count++;
+	atomic_inc(&probe_count);
 
 	return 0;
 
@@ -1457,78 +1611,48 @@ NET_MGMT_REGISTER_EVENT_HANDLER(mdns_conn_events, NET_EVENT_L4_DISCONNECTED,
 				mdns_conn_event_handler, NULL);
 #endif /* CONFIG_MDNS_RESPONDER_PROBE */
 
-#if defined(CONFIG_NET_IPV6)
-static void iface_ipv6_cb(struct net_if *iface, void *user_data)
+static int mdns_join_mcast_group(int sock, net_sa_family_t family, int ifindex)
 {
-	struct net_in6_addr *addr = user_data;
 	int ret;
 
-	if (!net_if_flag_is_set(iface, NET_IF_IPV6)) {
-		return;
+	if (IS_ENABLED(CONFIG_NET_IPV4) && family == NET_AF_INET) {
+		struct net_sockaddr_in maddr;
+		struct net_ip_mreqn mreqn = {0};
+
+		create_ipv4_addr(&maddr);
+		mreqn.imr_multiaddr = maddr.sin_addr;
+		mreqn.imr_ifindex = ifindex;
+
+		/* Pin multicast egress to this interface. */
+		(void)zsock_setsockopt(sock, NET_IPPROTO_IP, ZSOCK_IP_MULTICAST_IF, &mreqn,
+				       sizeof(mreqn));
+
+		ret = zsock_setsockopt(sock, NET_IPPROTO_IP, ZSOCK_IP_ADD_MEMBERSHIP, &mreqn,
+				       sizeof(mreqn));
+	} else if (IS_ENABLED(CONFIG_NET_IPV6) && family == NET_AF_INET6) {
+		struct net_sockaddr_in6 maddr;
+		struct net_ipv6_mreq mreq = {0};
+
+		create_ipv6_addr(&maddr);
+		mreq.ipv6mr_multiaddr = maddr.sin6_addr;
+		mreq.ipv6mr_ifindex = ifindex;
+
+		/* Pin multicast egress to this interface. */
+		(void)zsock_setsockopt(sock, NET_IPPROTO_IPV6, ZSOCK_IPV6_MULTICAST_IF, &ifindex,
+				       sizeof(ifindex));
+
+		ret = zsock_setsockopt(sock, NET_IPPROTO_IPV6, ZSOCK_IPV6_ADD_MEMBERSHIP, &mreq,
+				       sizeof(mreq));
+	} else {
+		return -EPFNOSUPPORT;
 	}
 
-	if (!mdns_iface_is_enabled(iface)) {
-		return;
-	}
-
-	ret = net_ipv6_mld_join(iface, addr);
 	if (ret < 0) {
-		NET_DBG("Cannot join %s IPv6 multicast group (%d)",
-			net_sprint_ipv6_addr(addr), ret);
+		return -errno;
 	}
+
+	return 0;
 }
-
-static void setup_ipv6_addr(struct net_sockaddr_in6 *local_addr)
-{
-	create_ipv6_addr(local_addr);
-
-	net_if_foreach(iface_ipv6_cb, &local_addr->sin6_addr);
-}
-#endif /* CONFIG_NET_IPV6 */
-
-#if defined(CONFIG_NET_IPV4)
-static void iface_ipv4_cb(struct net_if *iface, void *user_data)
-{
-	struct net_in_addr *addr = user_data;
-	int ret;
-
-	if (!net_if_flag_is_set(iface, NET_IF_IPV4)) {
-		return;
-	}
-
-	if (!mdns_iface_is_enabled(iface)) {
-		return;
-	}
-
-	if (!net_if_is_up(iface)) {
-		struct net_if_mcast_addr *maddr;
-
-		NET_DBG("Interface %d is down, not joining mcast group yet",
-			net_if_get_by_iface(iface));
-
-		maddr = net_if_ipv4_maddr_add(iface, addr);
-		if (!maddr) {
-			NET_DBG("Cannot add multicast address %s",
-				net_sprint_ipv4_addr(addr));
-		}
-
-		return;
-	}
-
-	ret = net_ipv4_igmp_join(iface, addr, NULL);
-	if (ret < 0) {
-		NET_DBG("Cannot add IPv4 multicast address to iface %d",
-			net_if_get_by_iface(iface));
-	}
-}
-
-static void setup_ipv4_addr(struct net_sockaddr_in *local_addr)
-{
-	create_ipv4_addr(local_addr);
-
-	net_if_foreach(iface_ipv4_cb, &local_addr->sin_addr);
-}
-#endif /* CONFIG_NET_IPV4 */
 
 static int dispatcher_cb(struct dns_socket_dispatcher *ctx, int sock,
 			 struct net_sockaddr *addr, size_t addrlen,
@@ -1707,7 +1831,7 @@ static int init_listener(void)
 			 MAX_IPV6_IFACE_COUNT, "IPv6", iface_count);
 	}
 
-	setup_ipv6_addr(&local_addr6);
+	create_ipv6_addr(&local_addr6);
 
 	ARRAY_FOR_EACH(ipv6_fds, i) {
 		ipv6_fds[i].fd = -1;
@@ -1769,6 +1893,15 @@ static int init_listener(void)
 			}
 		}
 
+		ret = mdns_join_mcast_group(v6, NET_AF_INET6, ifindex);
+		/* -ENETDOWN is expected on a down interface: igmp/mld keeps the group
+		 * registered and rejoins it at IF_UP, so no manual fallback is needed.
+		 */
+		if (ret < 0 && ret != -ENETDOWN) {
+			NET_DBG("Cannot join %s multicast group on iface %d (%d)", "IPv6", ifindex,
+				ret);
+		}
+
 		v6_ctx[i].sock = v6;
 		ret = -1;
 
@@ -1817,7 +1950,7 @@ static int init_listener(void)
 			 MAX_IPV4_IFACE_COUNT, "IPv4", iface_count);
 	}
 
-	setup_ipv4_addr(&local_addr4);
+	create_ipv4_addr(&local_addr4);
 
 	ARRAY_FOR_EACH(ipv4_fds, i) {
 		ipv4_fds[i].fd = -1;
@@ -1877,6 +2010,12 @@ static int init_listener(void)
 				NET_DBG("Bound %s sock %d to interface %d",
 					"IPv4", v4, ifindex);
 			}
+		}
+
+		ret = mdns_join_mcast_group(v4, NET_AF_INET, ifindex);
+		if (ret < 0 && ret != -ENETDOWN) {
+			NET_DBG("Cannot join %s multicast group on iface %d (%d)", "IPv4", ifindex,
+				ret);
 		}
 
 		v4_ctx[i].sock = v4;
@@ -2034,6 +2173,13 @@ int mdns_test_reinit_with_stale_slot(unsigned int slot)
 
 /* Leave the mDNS multicast groups on the given interface. init_listener()
  * rejoins them on the interfaces that remain enabled.
+ *
+ * The join goes through the socket API, but the leave stays on igmp/mld because
+ * a Zephyr socket close does not drop the membership: on native the group is
+ * registered on the net_if (net_ipv4_igmp_join/net_ipv6_mld_join), not on the
+ * socket, so this explicit leave is what actually drops it. On an offloaded
+ * interface the host socket close already dropped the host membership, so the
+ * same igmp/mld leave is a no-op against the Zephyr net_if.
  */
 static void mdns_leave_groups_cb(struct net_if *iface, void *user_data)
 {
@@ -2251,7 +2397,7 @@ static struct net_buf *create_unsolicited_mdns_answer(struct net_if *iface,
 		}
 
 		net_buf_add_be16(answer, type);
-		net_buf_add_be16(answer, DNS_CLASS_IN);
+		net_buf_add_be16(answer, DNS_CLASS_IN | DNS_CLASS_FLUSH);
 		net_buf_add_be32(answer, ttl);
 
 		if (type == DNS_RR_TYPE_A) {
@@ -2309,7 +2455,7 @@ static void send_dns_sd_announce(struct net_if *iface, int sock, net_sa_family_t
 	struct net_buf *answer;
 	size_t answer_size;
 	size_t rec_num;
-	size_t ext_rec_num = external_records_count;
+	size_t ext_rec_num;
 	int ret;
 
 	if (IS_ENABLED(CONFIG_NET_IPV4) && family == NET_AF_INET) {
@@ -2331,6 +2477,10 @@ static void send_dns_sd_announce(struct net_if *iface, int sock, net_sa_family_t
 	answer_size = net_buf_tailroom(answer);
 
 	DNS_SD_COUNT(&rec_num);
+
+	k_mutex_lock(&external_records_lock, K_FOREVER);
+
+	ext_rec_num = external_records_count;
 
 	while (rec_num > 0 || ext_rec_num > 0) {
 		if (rec_num > 0) {
@@ -2358,6 +2508,8 @@ static void send_dns_sd_announce(struct net_if *iface, int sock, net_sa_family_t
 			net_stats_update_dns_sent(iface);
 		}
 	}
+
+	k_mutex_unlock(&external_records_lock);
 
 	net_buf_unref(answer);
 }
@@ -2567,12 +2719,17 @@ static int mdns_responder_init(void)
 
 int mdns_responder_set_ext_records(const struct dns_sd_rec *records, size_t count)
 {
-	if (records == NULL || count == 0) {
+	/* NULL with a zero count unregisters the records */
+	if ((records == NULL && count > 0) || (records != NULL && count == 0)) {
 		return -EINVAL;
 	}
 
+	k_mutex_lock(&external_records_lock, K_FOREVER);
+
 	external_records = records;
 	external_records_count = count;
+
+	k_mutex_unlock(&external_records_lock);
 
 	return 0;
 }

@@ -101,6 +101,11 @@ sends a request, and reads the response.
                                       QUIC_STREAM_BIDIRECTIONAL,
                                       0);
 
+The peer limits how many streams of each type may be opened on the connection
+(:rfc:`9000` Section 4.6). Once that many were opened, :c:func:`quic_stream_open`
+fails with ``-EAGAIN`` until the peer raises the limit with a MAX_STREAMS frame,
+which it typically does as streams are closed.
+
 
 **Step 4: Transfer Data**
 
@@ -166,6 +171,44 @@ descriptor for a new stream initiated by a peer.
 
        /* Close the stream when done, also zsock_close() can be used */
        quic_stream_close(stream_sock);
+   }
+
+
+Socket Options of the Connection
+--------------------------------
+
+A connection socket answers the ``ZSOCK_SOL_QUIC`` and ``ZSOCK_SOL_TLS`` options
+itself. Every other socket option is applied to the UDP socket underneath,
+which a client connection creates in :c:func:`quic_connection_open` and a
+server's accepted connections share with the listening socket. To bind a
+connection to a network interface, set ``ZSOCK_SO_BINDTODEVICE`` on the
+connection socket before the first stream is opened, or on the listening
+socket of a server.
+
+Closing a Connection
+--------------------
+
+:c:func:`quic_connection_close` ends the connection with a CONNECTION_CLOSE
+frame carrying the transport error NO_ERROR (:rfc:`9000` Section 10.2). An
+application protocol that has to report an error of its own sets
+``ZSOCK_QUIC_SO_APPLICATION_CLOSE_CODE`` on the connection socket first; the
+close then carries that code in a CONNECTION_CLOSE frame of the application
+type. A connection closed before its handshake is complete is ended with the
+transport error APPLICATION_ERROR instead, as :rfc:`9000` Section 10.2.3
+requires.
+
+The peer's connection socket reports ``ZSOCK_POLLHUP`` and ``ECONNRESET`` from
+``SO_ERROR`` once a CONNECTION_CLOSE frame arrives. The frame itself, the type
+of close and its error code, can be read with ``ZSOCK_QUIC_SO_PEER_CLOSE``:
+
+.. code-block:: c
+
+   struct quic_peer_close close;
+   net_socklen_t optlen = sizeof(close);
+
+   if (zsock_getsockopt(conn_sock, ZSOCK_SOL_QUIC, ZSOCK_QUIC_SO_PEER_CLOSE,
+                        &close, &optlen) == 0 && close.application) {
+       LOG_INF("Peer closed with application error 0x%" PRIx64, close.error_code);
    }
 
 
@@ -331,6 +374,27 @@ On a server, query whether a given stream carried accepted 0-RTT data with
 ``ZSOCK_QUIC_SO_STREAM_EARLY_DATA`` (pointer to ``int``) on the **stream**
 socket. This lets a protocol layer apply replay protection (for example, HTTP/3
 answers a non-idempotent early request with ``425 Too Early``).
+
+PSA Key Slots
+-------------
+
+The packet protection keys of every endpoint live in PSA key slots, and the number of slots is
+fixed at build time by :kconfig:option:`CONFIG_MBEDTLS_PSA_KEY_SLOT_COUNT`. The default of that
+option is too small for more than one connection, and QUIC does not adjust it. When no slot is
+free, the handshake of a new connection fails and the log says so.
+
+As a guide for sizing:
+
+* An established connection keeps about 5 slots per endpoint.
+* A handshake in progress needs up to about 14 slots per endpoint for a short time. Most of them
+  are released while the handshake proceeds: the Initial keys when Handshake packets are in use,
+  the Handshake keys when the handshake is confirmed.
+* A listening socket keeps about 2 slots.
+* A key update needs up to 3 more slots per endpoint for a moment.
+
+An endpoint is one end of a connection. A device that is only a client or only a server has one
+endpoint per connection; when both ends run on the same device, as in a loopback test, each
+connection counts twice. Slots used by other parts of the application come on top.
 
 
 .. _quic_dplpmtud:

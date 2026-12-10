@@ -20,6 +20,13 @@ int zsock_poll_internal(struct zsock_pollfd *fds, int nfds, k_timeout_t timeout)
 
 int zsock_wait_data(struct net_context *ctx, k_timeout_t *timeout);
 
+#if defined(CONFIG_NET_NATIVE)
+/* Native IP sockets all share this vtable; used to tell them apart from
+ * offloaded sockets by the vtable installed on an fd.
+ */
+extern const struct socket_op_vtable sock_fd_op_vtable;
+#endif
+
 static inline void sock_set_flag(struct net_context *ctx, uintptr_t mask,
 				 uintptr_t flag)
 {
@@ -47,10 +54,43 @@ static inline bool net_socket_is_tls(void *obj)
 }
 #endif
 
-#define sock_is_eof(ctx) sock_get_flag(ctx, SOCK_EOF)
+/* Offloaded sockets bind their local port in the offload engine, outside the
+ * net_context list. socket_offload.c tracks those bindings; the socket layer
+ * records one here after every successful bind() so net_socket_port_in_use()
+ * covers native and offloaded sockets alike.
+ */
+#if defined(CONFIG_NET_SOCKETS_OFFLOAD_PORT_TRACKING)
+void net_socket_offloaded_port_bind(int fd, const struct net_sockaddr *addr);
+void net_socket_offloaded_port_untrack(int fd);
+#else
+static inline void net_socket_offloaded_port_bind(int fd, const struct net_sockaddr *addr)
+{
+	ARG_UNUSED(fd);
+	ARG_UNUSED(addr);
+}
+
+static inline void net_socket_offloaded_port_untrack(int fd)
+{
+	ARG_UNUSED(fd);
+}
+#endif /* CONFIG_NET_SOCKETS_OFFLOAD_PORT_TRACKING */
+
+static inline bool sock_is_eof(struct net_context *ctx)
+{
+	return sock_get_flag(ctx, SOCK_EOF) != 0U;
+}
+
 #define sock_set_eof(ctx) sock_set_flag(ctx, SOCK_EOF, SOCK_EOF)
-#define sock_is_nonblock(ctx) sock_get_flag(ctx, SOCK_NONBLOCK)
-#define sock_is_error(ctx) sock_get_flag(ctx, SOCK_ERROR)
+
+static inline bool sock_is_nonblock(struct net_context *ctx)
+{
+	return sock_get_flag(ctx, SOCK_NONBLOCK) != 0U;
+}
+
+static inline bool sock_is_error(struct net_context *ctx)
+{
+	return sock_get_flag(ctx, SOCK_ERROR) != 0U;
+}
 
 /* Record a pending socket error (positive errno) and flag the context.
  * The value is stored in a dedicated net_context field rather than being

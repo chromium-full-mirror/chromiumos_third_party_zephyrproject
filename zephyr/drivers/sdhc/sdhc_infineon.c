@@ -42,7 +42,7 @@
 #include <zephyr/drivers/clock_control/clock_control_ifx_cat1.h>
 #include <zephyr/dt-bindings/clock/ifx_clock_source_common.h>
 #include <zephyr/cache.h>
-#include "sdhc_helpers.h"
+#include "sdhc_common.h"
 
 #include "cy_sd_host.h"
 #include "cy_sysclk.h"
@@ -1114,7 +1114,6 @@ static DEVICE_API(sdhc, sdhc_infineon_api) = {
 		.pincfg = PINCTRL_DT_INST_DEV_CONFIG_GET(n),                                       \
 		.cd_gpio = GPIO_DT_SPEC_INST_GET_OR(n, cd_gpios, {0}),                             \
 		.reg_addr = (SDHC_Type *)DT_INST_REG_ADDR(n),                                      \
-		.irq_priority = DT_INST_IRQ(n, priority),                                          \
 		IRQ_INFO(n),                                                                       \
 		IF_ENABLED(CONFIG_SOC_FAMILY_INFINEON_EDGE,                                        \
 			   (.clk_dst = DT_INST_PROP(n, clk_dst),)) };                              \

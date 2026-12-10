@@ -134,14 +134,46 @@ parse_board_components(
 )
 
 include(${ZEPHYR_BASE}/boards/deprecated.cmake)
-if(${BOARD}/${BOARD_QUALIFIERS}_DEPRECATED)
-  set(BOARD_DEPRECATED ${BOARD}/${BOARD_QUALIFIERS} CACHE STRING "Deprecated BOARD, provided by user")
+if("${BOARD_QUALIFIERS}" STREQUAL "")
+  set(board_deprecated_key ${BOARD})
+else()
+  set(board_deprecated_key ${BOARD}/${BOARD_QUALIFIERS})
+endif()
+
+# No direct mapping, so let's evaluate the possibility of an omitted SoC.
+if(NOT DEFINED ${board_deprecated_key}_DEPRECATED
+   AND board_deprecated_key MATCHES "^(${BOARD}$|${BOARD}//)"
+)
+  get_directory_property(deprecated_var_names VARIABLES)
+  list(FILTER deprecated_var_names INCLUDE REGEX "^${BOARD}/.+_DEPRECATED$")
+
+  foreach(var ${deprecated_var_names})
+    string(REGEX REPLACE "_DEPRECATED$" "" var "${var}")
+    string(REGEX REPLACE "^([^/]+)/[^/]+" "\\1/" short_form "${var}")
+    string(REGEX REPLACE "/$" "" short_form "${short_form}")
+
+    if(NOT DEFINED ${short_form}_DEPRECATED)
+      string(REGEX REPLACE "^([^/]+)/[^/]+" "\\1/" short_val "${${var}_DEPRECATED}")
+      string(REGEX REPLACE "/$" "" short_val "${short_val}")
+      set(${short_form}_DEPRECATED "${short_val}")
+    else()
+      set(${short_form}_DEPRECATED "${short_form}-NOTFOUND")
+    endif()
+  endforeach()
+  if("${${board_deprecated_key}_DEPRECATED}" STREQUAL "${board_deprecated_key}")
+    # The key is identical to its short form value --> SoC rename.
+    # Clear the deprecated key and let the board handling take care of the rest.
+    unset(${board_deprecated_key}_DEPRECATED)
+  endif()
+endif()
+if(${board_deprecated_key}_DEPRECATED)
+  set(BOARD_DEPRECATED ${board_deprecated_key} CACHE STRING "Deprecated BOARD, provided by user")
   message(WARNING
     "Deprecated BOARD=${BOARD_DEPRECATED} specified, "
-    "board automatically changed to: ${${BOARD}/${BOARD_QUALIFIERS}_DEPRECATED}."
+    "board automatically changed to: ${${board_deprecated_key}_DEPRECATED}."
   )
   parse_board_components(
-    ${BOARD}/${BOARD_QUALIFIERS}_DEPRECATED
+    ${board_deprecated_key}_DEPRECATED
     BOARD BOARD_DEPRECATED_REVISION BOARD_QUALIFIERS
   )
   if(DEFINED BOARD_DEPRECATED_REVISION)
@@ -247,11 +279,21 @@ elseif(BOARD_DIR)
           "Please run a pristine build."
   )
 else()
-  message("No board named '${BOARD}' found. Did you mean:\n")
-  execute_process(${list_boards_commands} --fuzzy-match ${BOARD})
-  message("\nRun 'west boards' for the full list.")
   unset(CACHED_BOARD CACHE)
-  message(FATAL_ERROR "Invalid BOARD; see above.")
+  execute_process(
+    ${list_boards_commands} --fuzzy-match ${BOARD}
+    OUTPUT_VARIABLE fuzzymatch_boards
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+  )
+  if(NOT fuzzymatch_boards STREQUAL "")
+    set(fuzzymatch_boards " Did you mean:\n${fuzzymatch_boards}")
+  endif()
+
+  message(FATAL_ERROR
+    "No board named '${BOARD}' found."
+    "${fuzzymatch_boards}\n"
+    "Run 'west boards' for the full list."
+  )
 endif()
 
 cmake_path(IS_PREFIX ZEPHYR_BASE "${BOARD_DIR}" NORMALIZE in_zephyr_tree)

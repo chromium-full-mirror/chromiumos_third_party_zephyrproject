@@ -1,7 +1,7 @@
 /*
  * Copyright (c) 2025 The Zephyr Project Contributors
- * Copyright (c) 2026 Infineon Technologies AG,
- * or an affiliate of Infineon Technologies AG.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Infineon Technologies AG,
+ * SPDX-FileCopyrightText: or an affiliate of Infineon Technologies AG.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -14,7 +14,7 @@
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/util.h>
 
-#define PSM              0x29
+#define PSM              0x0080 /* SPSM of the acceptor sample */
 #define SEND_INTERVAL_MS 2000
 #define DATA_MTU         23
 

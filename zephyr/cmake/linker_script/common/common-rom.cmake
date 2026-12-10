@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # The contents of this file is based on include/zephyr/linker/common-rom.ld
-# and som of include/zephyr/linker/common-rom/*.ld
+# and some of include/zephyr/linker/common-rom/*.ld
 # Please keep in sync
 
 zephyr_linker_section(NAME init KVMA RAM_REGION GROUP RODATA_REGION)
@@ -188,6 +188,10 @@ zephyr_iterable_section(NAME shell_root_cmds KVMA RAM_REGION GROUP RODATA_REGION
 zephyr_iterable_section(NAME shell_subcmds KVMA RAM_REGION GROUP RODATA_REGION)
 
 zephyr_iterable_section(NAME shell_dynamic_subcmds KVMA RAM_REGION GROUP RODATA_REGION)
+
+if(CONFIG_PRECISION_TIMING_SHELL)
+  zephyr_iterable_section(NAME precision_timing_shell_entry GROUP RODATA_REGION)
+endif()
 
 zephyr_iterable_section(NAME cfb_font KVMA RAM_REGION GROUP RODATA_REGION)
 

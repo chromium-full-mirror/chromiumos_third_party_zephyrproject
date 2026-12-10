@@ -39,10 +39,6 @@ Patch List:
     -dos2unix applied
     -trailing white spaces removed
 
-   *Provision to enable hal & ll asserts added
-    -Added stm32cube/stm32wlxx/drivers/include/stm32_assert.h
-    -Removed unused stm32cube/stm32wlxx/drivers/include/stm32_assert_template.h
-
    *Disable SUBGHZ HAL
     -Disable the SUBGHZ HAL module to avoid conflict with the Zephyr sx1262
      register definitions.
@@ -52,5 +48,11 @@ Patch List:
    *Fix to remove PAGESIZE definition which conflicts with POSIX
     Impacted files:
      drivers/include/Legacy/stm32_hal_legacy.h
+
+   *conf: Prevent USE_HAL_CRYP_SUSPEND_RESUME redefinition
+    -Do not define USE_HAL_CRYP_SUSPEND_RESUME macro when already defined,
+     for example by the build environement, to prevent build warnings.
+    -Impacted file:
+       - drivers/include/stm32wlxx_hal_conf.h
 
    See release_note.html from STM32Cube

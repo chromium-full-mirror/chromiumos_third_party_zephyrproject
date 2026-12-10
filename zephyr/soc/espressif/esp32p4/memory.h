@@ -13,7 +13,7 @@
 #define LPSRAM_SIZE                  DT_REG_SIZE(DT_NODELABEL(sramlp))
 #define LPSRAM_RTC_START             DT_REG_ADDR(DT_NODELABEL(lp_rtc))
 #define LPSRAM_RTC_SIZE              DT_REG_SIZE(DT_NODELABEL(lp_rtc))
-#define ESP32_ULP_COPROC_RESERVE_MEM CONFIG_ESP32_ULP_COPROC_RESERVE_MEM
+#define ESP32_ULP_COPROC_RESERVE_MEM CONFIG_SOC_FAMILY_ESPRESSIF_ULP_RESERVE_MEM
 #define ESP32_ULP_SHARED_MEM_SIZE    DT_REG_SIZE(DT_NODELABEL(ulp_shm))
 #define ESP32_ULP_SHARED_MEM_ADDR    DT_REG_ADDR(DT_NODELABEL(ulp_shm))
 
@@ -60,7 +60,7 @@
 
 #define HPSRAM_BASE       DT_REG_ADDR(DT_NODELABEL(sramhp))
 #define HPSRAM_TOTAL_SIZE DT_REG_SIZE(DT_NODELABEL(sramhp))
-#define L2_CACHE_SIZE     CONFIG_ESP32_CACHE_L2_SIZE
+#define L2_CACHE_SIZE     CONFIG_SOC_ESP32P4_CACHE_L2_SIZE
 #if defined(CONFIG_SOC_ESP32P4_REV_1_3)
 #define HPSRAM_START DRAM_ROM_RESERVED_END
 #else
@@ -75,12 +75,7 @@
  * cache is at the bottom, so usable RAM ends at the ROM reserved region.
  */
 #if defined(CONFIG_SOC_ESP32P4_REV_1_3)
-/* HP SRAM base and size as plain literals: start.S needs this expression to
- * survive the assembler, which cannot evaluate devicetree macros.
- */
-#define HPSRAM_LOW       0x4ff00000
-#define HPSRAM_TOTAL     0xc0000
-#define DRAM_HW_USER_END (HPSRAM_LOW + HPSRAM_TOTAL - L2_CACHE_SIZE)
+#define DRAM_HW_USER_END (HPSRAM_BASE + HPSRAM_TOTAL_SIZE - L2_CACHE_SIZE)
 #else
 #define DRAM_HW_USER_END DRAM_ROM_RESERVED_START
 #endif
@@ -99,9 +94,6 @@
 #else
 #define DRAM_USER_END DRAM_HW_USER_END
 #endif
-
-/* Stack pointer for early startup (__start) */
-#define DRAM_STACK_START DRAM_USER_END
 
 /* Safety margin between MCUboot segments and ROM stack */
 #define BOOTLOADER_STACK_OVERHEAD      0x2000

@@ -10,13 +10,29 @@
 #include <zephyr/dt-bindings/clock/imx_ccm_rev2.h>
 #include <zephyr/sys/util.h>
 #include <fsl_clock.h>
-#if defined(CONFIG_SOC_MIMX9352)
+#if defined(CONFIG_SOC_MIMX9352) || defined(CONFIG_SOC_MIMX9131)
 #include <soc.h>
 #endif
 
 #define LOG_LEVEL CONFIG_CLOCK_CONTROL_LOG_LEVEL
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(clock_control);
+
+#if DT_HAS_COMPAT_STATUS_OKAY(nxp_mcux_i2s)
+/*
+ * The SAI cases select the clock root with the SAI instance
+ * (kCLOCK_Root_Sai1 + instance). Stop the build if the HAL does not
+ * define the SAI roots in sequence.
+ */
+BUILD_ASSERT(kCLOCK_Root_Sai2 == kCLOCK_Root_Sai1 + 1,
+	     "SAI clock roots are not consecutive in the HAL");
+BUILD_ASSERT(kCLOCK_Root_Sai3 == kCLOCK_Root_Sai1 + 2,
+	     "SAI clock roots are not consecutive in the HAL");
+#if defined(CONFIG_SOC_SERIES_IMXRT11XX) || defined(CONFIG_SOC_SERIES_IMXRT118X)
+BUILD_ASSERT(kCLOCK_Root_Sai4 == kCLOCK_Root_Sai1 + 3,
+	     "SAI clock roots are not consecutive in the HAL");
+#endif
+#endif
 
 #if defined(CONFIG_SOC_SERIES_IMXRT11XX)
 /*
@@ -61,8 +77,7 @@ static void mcux_ccm_rt11xx_init_audio_pll(void)
 
 #endif
 
-static int mcux_ccm_on(const struct device *dev,
-				  clock_control_subsys_t sub_system)
+static int mcux_ccm_on(const struct device *dev, clock_control_subsys_t sub_system)
 {
 	uint32_t clock_name = (uintptr_t)sub_system;
 	uint32_t peripheral, instance;
@@ -70,21 +85,29 @@ static int mcux_ccm_on(const struct device *dev,
 	peripheral = (clock_name & IMX_CCM_PERIPHERAL_MASK);
 	instance = (clock_name & IMX_CCM_INSTANCE_MASK);
 	switch (peripheral) {
-#ifdef CONFIG_ETH_NXP_ENET
-
+#if defined(CONFIG_ETH_NXP_ENET) || defined(CONFIG_ETH_NXP_DWC_ETHER_QOS)
 #if defined(CONFIG_SOC_MIMX9352) || defined(CONFIG_SOC_MIMX9131)
-#define ENET1G_CLOCK	kCLOCK_Enet1
+#define ENET1G_CLOCK kCLOCK_Enet1
 #else
-#define ENET_CLOCK	kCLOCK_Enet
-#define ENET1G_CLOCK	kCLOCK_Enet_1g
+#define ENET_CLOCK   kCLOCK_Enet
+#define ENET1G_CLOCK kCLOCK_Enet_1g
 #endif
-#ifdef ENET_CLOCK
 	case IMX_CCM_ENET_CLK:
-		CLOCK_EnableClock(ENET_CLOCK);
-		return 0;
+#ifdef ENET_CLOCK
+		if (clock_name == IMX_CCM_ENET_CLK) {
+			CLOCK_EnableClock(ENET_CLOCK);
+		} else if (clock_name == IMX_CCM_ENET1G_CLK) {
+			CLOCK_EnableClock(ENET1G_CLOCK);
+		}
 #endif
-	case IMX_CCM_ENET1G_CLK:
-		CLOCK_EnableClock(ENET1G_CLOCK);
+#if defined(CONFIG_ETH_NXP_DWC_ETHER_QOS)
+		/* The timestamp clock shares LPCG114 with the MAC. */
+		if (clock_name == IMX_CCM_ENET_QOS_CLK ||
+		    clock_name == IMX_CCM_ENET_QOS_PTP_CLK) {
+			CLOCK_EnableClock(kCLOCK_Enet_Qos);
+		}
+#endif
+
 		return 0;
 #endif
 #ifdef CONFIG_I2S_MCUX_SAI
@@ -132,17 +155,15 @@ static int mcux_ccm_on(const struct device *dev,
 	}
 }
 
-static int mcux_ccm_off(const struct device *dev,
-				   clock_control_subsys_t sub_system)
+static int mcux_ccm_off(const struct device *dev, clock_control_subsys_t sub_system)
 {
 	return 0;
 }
 
-static int mcux_ccm_get_subsys_rate(const struct device *dev,
-					clock_control_subsys_t sub_system,
-					uint32_t *rate)
+static int mcux_ccm_get_subsys_rate(const struct device *dev, clock_control_subsys_t sub_system,
+				    uint32_t *rate)
 {
-	uint32_t clock_name = (size_t) sub_system;
+	uint32_t clock_name = (size_t)sub_system;
 	uint32_t clock_root, peripheral, instance;
 
 	peripheral = (clock_name & IMX_CCM_PERIPHERAL_MASK);
@@ -244,25 +265,19 @@ static int mcux_ccm_get_subsys_rate(const struct device *dev,
 		break;
 #endif
 
-#ifdef CONFIG_I2S_MCUX_SAI
-#if (defined(CONFIG_SOC_MIMX9352) || defined(CONFIG_SOC_MIMX9131) || defined(CONFIG_SOC_MIMX9111))
+#if DT_HAS_COMPAT_STATUS_OKAY(nxp_mcux_i2s)
+	/*
+	 * Audio codec drivers read the SAI clock root rate (MCLK), also when
+	 * the I2S driver is not built. Thus an enabled SAI node is sufficient
+	 * for this case.
+	 *
+	 * The switch compares only the peripheral part of the clock name, so
+	 * IMX_CCM_SAI1_CLK to IMX_CCM_SAI4_CLK all come here. The instance
+	 * selects the root: the SAI roots are consecutive in the HAL.
+	 */
 	case IMX_CCM_SAI1_CLK:
 		clock_root = kCLOCK_Root_Sai1 + instance;
 		break;
-#else
-	case IMX_CCM_SAI1_CLK:
-		clock_root = kCLOCK_Root_Sai1;
-		break;
-	case IMX_CCM_SAI2_CLK:
-		clock_root = kCLOCK_Root_Sai2;
-		break;
-	case IMX_CCM_SAI3_CLK:
-		clock_root = kCLOCK_Root_Sai3;
-		break;
-	case IMX_CCM_SAI4_CLK:
-		clock_root = kCLOCK_Root_Sai4;
-		break;
-#endif
 #endif
 #if defined(CONFIG_SOC_SERIES_IMXRT11XX)
 	case IMX_CCM_PDM_CLK:
@@ -281,11 +296,37 @@ static int mcux_ccm_get_subsys_rate(const struct device *dev,
 		return 0;
 #endif
 
-#ifdef CONFIG_ETH_NXP_ENET
+#if defined(CONFIG_ETH_NXP_ENET) || defined(CONFIG_ETH_NXP_DWC_ETHER_QOS)
+	/*
+	 * nxp_rt11xx.dtsi defines the ENET clock and PLL IDs in the range
+	 * 0x1200 to 0x1205. The switch statement only matches on the
+	 * peripheral base (clock_name & IMX_CCM_PERIPHERAL_MASK), so all of
+	 * them fall under 0x12xx. IMX_CCM_ENET_CLK therefore covers ENET,
+	 * ENET_1G and ENET_QOS, and the specific instance is selected below.
+	 */
 	case IMX_CCM_ENET_CLK:
-	case IMX_CCM_ENET1G_CLK:
+#if defined(CONFIG_ETH_NXP_DWC_ETHER_QOS)
+		if (clock_name == IMX_CCM_ENET_QOS_CLK) {
+			/* CSR and AXI are clocked from BUS_CLK_ROOT. */
+			clock_root = kCLOCK_Root_Bus;
+			break;
+		}
+		if (clock_name == IMX_CCM_ENET_QOS_PTP_CLK) {
+			clock_root = kCLOCK_Root_Enet_Timer3;
+			break;
+		}
+
+#endif
 #if defined(CONFIG_SOC_MIMX9352) || defined(CONFIG_SOC_MIMX9131)
 		clock_root = kCLOCK_Root_WakeupAxi;
+#elif defined(CONFIG_SOC_SERIES_IMXRT11XX)
+		if (clock_name == IMX_CCM_ENET_PLL) {
+			clock_root = kCLOCK_Root_Enet_Timer1;
+		} else if (clock_name == IMX_CCM_ENET1G_PLL) {
+			clock_root = kCLOCK_Root_Enet_Timer2;
+		} else {
+			clock_root = kCLOCK_Root_Bus;
+		}
 #else
 		clock_root = kCLOCK_Root_Bus;
 #endif
@@ -441,7 +482,7 @@ static int mcux_ccm_get_subsys_rate(const struct device *dev,
 		break;
 #endif
 
-#if defined(CONFIG_ETH_NXP_IMX_NETC)
+#if defined(CONFIG_ETH_NXP_IMX_NETC) || defined(CONFIG_MDIO_NXP_IMX_NETC)
 	case IMX_CCM_NETC_CLK:
 		clock_root = kCLOCK_Root_Netc;
 		break;
@@ -465,8 +506,8 @@ static int mcux_ccm_get_subsys_rate(const struct device *dev,
 		break;
 #endif
 
-#if (defined(CONFIG_COUNTER_MCUX_SYSCTR) || defined(CONFIG_COUNTER_MCUX_TSTMR)) \
-	&& defined(CONFIG_SOC_SERIES_IMXRT118X)
+#if (defined(CONFIG_COUNTER_MCUX_SYSCTR) || defined(CONFIG_COUNTER_MCUX_TSTMR)) &&                 \
+	defined(CONFIG_SOC_SERIES_IMXRT118X)
 	case IMX_CCM_SYSCTR_BASE_CLK:
 		*rate = MHZ(24);
 		return 0;
@@ -497,8 +538,7 @@ static int mcux_ccm_get_subsys_rate(const struct device *dev,
 	default:
 		return -EINVAL;
 	}
-#if defined(CONFIG_SOC_MIMX9352) || defined(CONFIG_SOC_MIMX9131) \
-	|| defined(CONFIG_SOC_MIMX9111)
+#if defined(CONFIG_SOC_MIMX9352) || defined(CONFIG_SOC_MIMX9131) || defined(CONFIG_SOC_MIMX9111)
 	*rate = CLOCK_GetIpFreq(clock_root);
 #else
 	*rate = CLOCK_GetRootClockFreq(clock_root);
@@ -517,8 +557,8 @@ static int mcux_ccm_get_subsys_rate(const struct device *dev,
 #endif
 
 static int CCM_SET_FUNC_ATTR mcux_ccm_set_subsys_rate(const struct device *dev,
-			clock_control_subsys_t subsys,
-			clock_control_subsys_rate_t rate)
+						      clock_control_subsys_t subsys,
+						      clock_control_subsys_rate_t rate)
 {
 	uint32_t clock_name = (uintptr_t)subsys;
 	uint32_t clock_rate = (uintptr_t)rate;
@@ -527,9 +567,9 @@ static int CCM_SET_FUNC_ATTR mcux_ccm_set_subsys_rate(const struct device *dev,
 	case IMX_CCM_FLEXSPI_CLK:
 		__fallthrough;
 	case IMX_CCM_FLEXSPI2_CLK:
-#if (defined(CONFIG_SOC_SERIES_IMXRT11XX) || defined(CONFIG_SOC_SERIES_IMXRT118X) \
-		|| defined(CONFIG_SOC_MIMX9352)) \
-		&& defined(CONFIG_MEMC_MCUX_FLEXSPI)
+#if (defined(CONFIG_SOC_SERIES_IMXRT11XX) || defined(CONFIG_SOC_SERIES_IMXRT118X) ||               \
+    defined(CONFIG_SOC_MIMX9352)) &&                                                               \
+	defined(CONFIG_MEMC_MCUX_FLEXSPI)
 		/* The SOC is using the FlexSPI for XIP. Therefore,
 		 * the FlexSPI itself must be managed within the function,
 		 * which is SOC specific.
@@ -556,43 +596,79 @@ static int CCM_SET_FUNC_ATTR mcux_ccm_set_subsys_rate(const struct device *dev,
 		return common_clock_set_freq(clock_name, (uint32_t)clock_rate);
 #endif
 
-#if (defined(CONFIG_SOC_MIMX9352) || defined(CONFIG_SOC_MIMX9131) || \
-	defined(CONFIG_SOC_MIMX9111)) && defined(CONFIG_I2S_MCUX_SAI)
+#if (defined(CONFIG_SOC_MIMX9352) || defined(CONFIG_SOC_MIMX9131) ||                               \
+    defined(CONFIG_SOC_MIMX9111)) &&                                                               \
+	defined(CONFIG_I2S_MCUX_SAI)
 	case IMX_CCM_SAI1_CLK:
 	case IMX_CCM_SAI2_CLK:
-	case IMX_CCM_SAI3_CLK:
+	case IMX_CCM_SAI3_CLK: {
 		uint32_t clock_root, instance;
 		clock_root_config_t saiClkCfg;
 		fracn_pll_init_t g_audioPllCfg;
+		uint32_t audio_pll_freq;
 
 		instance = (clock_name & IMX_CCM_INSTANCE_MASK);
 		clock_root = kCLOCK_Root_Sai1 + instance;
 
-		/* Fixed AUDIO_PLL's frequency at 393216000 Hz */
-#define AUDIO_PLL_CLK_FREQ 393216000
-		g_clockSourceFreq[kCLOCK_AudioPll1Out] = AUDIO_PLL_CLK_FREQ;
-		g_clockSourceFreq[kCLOCK_AudioPll1] = AUDIO_PLL_CLK_FREQ;
-		g_audioPllCfg.rdiv = 1;
-		g_audioPllCfg.mfi = 163;
-		g_audioPllCfg.mfn = 84;
-		g_audioPllCfg.mfd = 100;
-		g_audioPllCfg.odiv = 10;
+		/*
+		 * Select AUDIO_PLL family based on the requested SAI root clock.
+		 * The i.MX93 AUDIO_PLL frequency has to be integer-divided down
+		 * to the SAI MCLK, so a 48kHz-family MCLK (12.288MHz, 24.576MHz,
+		 * ...) requires AUDIO_PLL = 393.216MHz and a 44.1kHz-family MCLK
+		 * (11.2896MHz, 22.5792MHz, ...) requires AUDIO_PLL = 361.2672MHz.
+		 * Detect which family the caller is asking for by checking
+		 * divisibility. Fall back to the 48kHz-family PLL if the rate is
+		 * neither.
+		 */
+#define AUDIO_PLL_FREQ_48K_FAMILY  393216000U   /* 24MHz * (163 + 84/100) / 10 */
+#define AUDIO_PLL_FREQ_44K1_FAMILY 361267200U   /* 24MHz * (150 + 66/125) / 10 */
+
+		if ((clock_rate != 0U) &&
+		    ((AUDIO_PLL_FREQ_44K1_FAMILY % (uint32_t)clock_rate) == 0U)) {
+			audio_pll_freq = AUDIO_PLL_FREQ_44K1_FAMILY;
+			g_audioPllCfg.rdiv = 1;
+			g_audioPllCfg.mfi  = 150;
+			g_audioPllCfg.mfn  = 66;
+			g_audioPllCfg.mfd  = 125;
+			g_audioPllCfg.odiv = 10;
+		} else {
+			audio_pll_freq = AUDIO_PLL_FREQ_48K_FAMILY;
+			g_audioPllCfg.rdiv = 1;
+			g_audioPllCfg.mfi  = 163;
+			g_audioPllCfg.mfn  = 84;
+			g_audioPllCfg.mfd  = 100;
+			g_audioPllCfg.odiv = 10;
+		}
+
+		g_clockSourceFreq[kCLOCK_AudioPll1Out] = audio_pll_freq;
+		g_clockSourceFreq[kCLOCK_AudioPll1] = audio_pll_freq;
 
 		CLOCK_PllInit(AUDIOPLL, &g_audioPllCfg);
 
 		saiClkCfg.clockOff = false;
 		saiClkCfg.mux = 1;
-		saiClkCfg.div = (AUDIO_PLL_CLK_FREQ + (clock_rate - 1)) / clock_rate;
+		saiClkCfg.div = (audio_pll_freq + (clock_rate - 1)) / clock_rate;
 
 		CLOCK_SetRootClock(clock_root, &saiClkCfg);
 
 		return 0;
+	}
 #endif
 
 #if defined(CONFIG_UDC_NXP_EHCI) && defined(CONFIG_SOC_MIMX9352_A55)
 	case IMX_CCM_USB_CLK:
 	case IMX_CCM_USB_PHY_CLK:
 		return common_clock_set_freq(clock_name, (uint32_t)clock_rate);
+#endif
+
+		/*
+		 * ARM_PLL clocks the Cortex-A cores, so it cannot be reprogrammed while
+		 * it clocks them. The SoC layer owns the transition because the step
+		 * clock the cores run off in the meantime is SoC specific.
+		 */
+#if defined(CONFIG_CPU_FREQ_PSTATE_SET_SOC) && DT_NODE_HAS_STATUS(DT_NODELABEL(arm_pll), okay)
+	case IMX_CCM_ARM_PLL_CLK:
+		return imx9_arm_pll_set_rate(clock_rate);
 #endif
 
 	default:
@@ -609,6 +685,5 @@ static DEVICE_API(clock_control, mcux_ccm_driver_api) = {
 	.set_rate = mcux_ccm_set_subsys_rate,
 };
 
-DEVICE_DT_INST_DEFINE(0, NULL, NULL, NULL, NULL, PRE_KERNEL_1,
-		      CONFIG_CLOCK_CONTROL_INIT_PRIORITY,
+DEVICE_DT_INST_DEFINE(0, NULL, NULL, NULL, NULL, PRE_KERNEL_1, CONFIG_CLOCK_CONTROL_INIT_PRIORITY,
 		      &mcux_ccm_driver_api);

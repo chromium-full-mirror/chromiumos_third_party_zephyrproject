@@ -3,7 +3,7 @@
 Additional Zephyr extension commands
 ####################################
 
-This page documents miscellaneous :ref:`west-zephyr-extensions`.
+This page documents miscellaneous Zephyr :ref:`extension commands <west-extensions>`.
 
 .. _west-boards:
 
@@ -28,6 +28,7 @@ Additional help about the formatting options can be found by running::
   west boards -h
 
 .. _west-completion:
+.. _west-shell-completion:
 
 Shell completion scripts: ``west completion``
 *********************************************
@@ -41,6 +42,70 @@ It currently supports the following shells:
 - zsh
 - fish
 - powershell (board qualifiers only)
+
+To enable shell completion, obtain the completion script for your shell and
+have it sourced:
+
+.. tabs::
+
+  .. group-tab:: bash
+
+    *One-time setup*:
+
+    .. code-block:: bash
+
+      source <(west completion bash)
+
+    *Permanent setup*:
+
+    .. code-block:: bash
+
+      west completion bash > ~/west-completion.bash; printf '\n%s\n' "source ~/west-completion.bash" >> ~/.bashrc
+
+  .. group-tab:: zsh
+
+    *One-time setup*:
+
+    .. code-block:: zsh
+
+      source <(west completion zsh)
+
+    *Permanent setup*:
+
+    .. code-block:: zsh
+
+      west completion zsh > "${fpath[1]}/_west"
+
+  .. group-tab:: fish
+
+    *One-time setup*:
+
+    .. code-block:: fish
+
+      west completion fish | source
+
+    *Permanent setup*:
+
+    .. code-block:: fish
+
+      west completion fish > $HOME/.config/fish/completions/west.fish
+
+  .. group-tab:: powershell
+
+    *One-time setup*:
+
+    .. code-block:: powershell
+
+      west completion powershell | Out-String | Invoke-Expression
+
+    *Permanent setup*:
+
+    .. code-block:: powershell
+
+      Set-ExecutionPolicy RemoteSigned -Scope CurrentUser
+      New-item -type file -force $PROFILE
+      west completion powershell > $HOME/west-completion.ps1
+      (Add-Content -Path $PROFILE -Value ". '{$HOME/west-completion.ps1}'")
 
 Additional instructions are available in the command's help::
 
@@ -77,9 +142,8 @@ Software bill of materials: ``west spdx``
 
 This command generates a Software Bill of Materials (SBOM) for a Zephyr build as a set of `SPDX`_
 documents. It records the source files that went into the build, the build artifacts they produced,
-and the relationships between them. ``SPDX-License-Identifier`` comments found in source files are
-scanned and filled into the documents, together with file hashes and (best-effort) copyright
-notices.
+and the relationships between them. The license and copyright of every file are scanned and filled
+into the documents, together with file hashes.
 
 .. _west-spdx-versions:
 
@@ -91,7 +155,8 @@ select another version with the ``--spdx-version`` option.
 
 SPDX 2.3 is a superset of 2.2 and adds fields such as ``PrimaryPackagePurpose``. Pick SPDX 2.x for
 compatibility with tooling that does not yet understand SPDX 3; pick SPDX 3.0 or above for the
-richer, machine-readable build provenance described in :ref:`west-spdx-build-profile`.
+richer, machine-readable build provenance described in :ref:`west-spdx-build-profile`. SPDX 3.1
+also records the size of every file (``software_artifactSize``).
 
 .. note::
 
@@ -115,8 +180,8 @@ Generating SPDX documents
 
       west spdx -d BUILD_DIR
 
-   This generates SPDX 2.3 tag-value documents by default. To generate SPDX 2.2
-   or 3.0 documents instead, pass ``--spdx-version``:
+   This generates SPDX 2.3 tag-value documents by default. To generate SPDX 2.2,
+   3.0 or 3.1 documents instead, pass ``--spdx-version``:
 
    .. code-block:: bash
 
@@ -149,25 +214,99 @@ JSON-LD format:
 
 For SPDX 3.0, every document declares conformance to the Core, Software and Simple Licensing
 profiles, and :file:`build.jsonld` additionally declares the :ref:`Build profile
-<west-spdx-build-profile>` that captures how the artifacts were produced.
+<west-spdx-build-profile>` that captures how the artifacts were produced. Element IDs are full
+IRIs under the namespace prefix (``-n``), so the documents of separate builds, such as the images
+of a :ref:`sysbuild <sysbuild>` build, can be combined into one graph as long as each build has its
+own prefix, which the default prefix guarantees. An element defined in one document and referenced
+from another, such as a source file of the ``zephyr`` document used by the build, is imported
+through an ``ExternalMap`` rather than copied.
 
-Each file in the bill-of-materials is scanned, so that its hashes (SHA256, SHA1, and MD5)
-can be recorded, along with any detected licenses if an
-``SPDX-License-Identifier`` comment appears in the file.
+Every document names The Zephyr Project as its author, and the generating tool together with the
+Zephyr version it comes from (``Creator`` lines in SPDX 2.x, ``createdBy`` and ``createdUsing`` in
+SPDX 3).
 
-Copyright notices are extracted using the third-party :command:`reuse` tool from the REUSE group.
-When found, these notices are added to SPDX documents as ``FileCopyrightText`` fields (SPDX 2.x)
-or copyright properties (SPDX 3.0).
+Every file in the bill-of-materials is scanned so that its hashes (SHA512, SHA256 and SHA1) can be
+recorded, together with its license and copyright.
+
+Both are resolved with the third-party :command:`reuse` tool from the REUSE group, so ``west spdx``
+honours every way the `REUSE specification`_ allows them to be declared: an
+``SPDX-License-Identifier`` and ``SPDX-FileCopyrightText`` comment in the file itself, a
+:file:`.license` file sitting next to it, or a :file:`REUSE.toml` at the root of the repository
+annotating whole sets of paths at once. That last form is the only way to license a file that
+cannot hold a comment of its own, binary blobs in particular.
+
+What is found is written out as ``LicenseInfoInFile``, ``LicenseConcluded`` and
+``FileCopyrightText`` (SPDX 2.x), or as the element's license and copyright properties (SPDX 3.0).
 
 .. note::
    Copyright extraction uses heuristics that may not capture complete notice text, so
    ``FileCopyrightText`` content is best-effort. This aligns with SPDX specification recommendations.
+
+.. _west-spdx-package-id:
+
+Package identification
+----------------------
+
+Every package records where it came from, so that the SBOM can be matched against vulnerability
+databases:
+
+- a **supplier**, the owner of the repository the sources were checked out from: The Zephyr
+  Project for Zephyr and the modules hosted under ``zephyrproject-rtos``, the repository's
+  namespace otherwise.
+
+- a **PURL** (Package URL) built from the repository the sources were checked out from, pinned to
+  the release tag when the checked-out revision is tagged and to the revision itself otherwise. It
+  identifies the exact tree that was built, which for a fork is the fork's own repository.
+
+- a **CPE** (Common Platform Enumeration) name, which identifies the product and version rather
+  than the checkout, and so does not depend on which remote the sources came from.
+
+For Zephyr itself, the CPE is ``cpe:2.3:o:zephyrproject:zephyr:<version>:<update>:*:*:*:*:*:*``,
+built from the version reported by Zephyr's :zephyr_file:`VERSION` file. Any ``EXTRAVERSION``
+becomes the CPE ``update`` field, so a release candidate is recorded as
+``cpe:2.3:o:zephyrproject:zephyr:4.4.0:rc3:*:*:*:*:*:*`` and a final release as
+``cpe:2.3:o:zephyrproject:zephyr:4.4.0:-:*:*:*:*:*:*``. Both the ``zephyr`` source package and the
+Zephyr entry in ``modules-deps`` carry it.
+
+Modules are identified the same way, and can additionally declare curated references (for instance
+the upstream project's CPE, when the module is a fork) in their :file:`zephyr/module.yml`. See
+:ref:`modules <modules-vulnerability-monitoring>`.
+
+Each module, and Zephyr itself, appears as two packages:
+
+- ``<module>-sources``, in the ``zephyr`` document, lists the files of the checked-out tree that
+  went into the build.
+
+- ``<module>-deps``, in ``modules-deps``, carries no files and identifies the upstream module for
+  vulnerability tracking. One is emitted for every module of the west manifest, whether or not its
+  code is built.
+
+A ``VARIANT_OF`` relationship (``hasVariant`` in SPDX 3) ties the two together, and each package
+carries a comment stating its role.
+
+.. _west-spdx-blobs:
+
+Prebuilt libraries
+------------------
+
+Prebuilt libraries linked into the image, such as the :ref:`binary blobs <bin-blobs>` of a vendor
+HAL, are listed although no build target produces them. ``west spdx`` reads them from each
+target's link command, resolving ``-lNAME`` flags against the ``-L`` search directories as the
+linker does, attributes each library to the module it comes from, and links it to the target's
+output with a ``STATIC_LINK`` relationship (``hasStaticLink`` in SPDX 3).
+
+When the library is a blob declared in the module's :file:`zephyr/module.yml` and fetched with
+:ref:`west blobs <west-blobs>`, its file entry also records the blob's version and download URL,
+plus its description in SPDX 3. ``west spdx`` warns when the file's SHA256 differs from the one the
+module declares.
 
 Relationships
 -------------
 
 SPDX relationships are created to indicate dependencies between CMake build targets, build targets
 that are linked together, and source files that are compiled to generate the built library files.
+CMake utility targets, such as ``menuconfig`` or ``ram_report``, produce no software and are left
+out.
 
 The two specification families express build provenance differently:
 
@@ -176,7 +315,8 @@ The two specification families express build provenance differently:
 
 - In **SPDX 3.0**, that provenance is carried by the :ref:`Build profile <west-spdx-build-profile>`
   instead, using ``hasInput``/``hasOutput``/``usesTool`` relationships scoped to the ``build``
-  lifecycle.
+  lifecycle. Each build target's package also points at the artifact it produces, such as a
+  static library or the final image, with a ``hasDistributionArtifact`` relationship.
 
 .. _west-spdx-build-profile:
 
@@ -237,6 +377,8 @@ Command-line options
 
 .. _SPDX: https://spdx.dev/
 
+.. _REUSE specification: https://reuse.software/spec/
+
 .. _SPDX 3.0 Build profile:
    https://spdx.github.io/spdx-spec/v3.0.1/model/Build/Build/
 
@@ -296,6 +438,32 @@ auto-cache) for a matching blob filename. Cached files may be stored either
 under their original filename or with a SHA-256 suffix (``<filename>.<sha>``).
 If found, the blob is copied from the cache to the blob path; otherwise
 it is downloaded from its URL(s) to the blob path.
+
+One or more download mirrors can be configured via the ``blobs.mirrors``
+config option. Its value is a JSON object that contains one or more
+key-value pairs, where each key is a remote URL prefix (a string) and each
+value is either a single mirror URL prefix (a string) or a list of mirror
+URL prefixes (an array of strings).
+
+A single mirror for a remote URL prefix::
+
+  west config blobs.mirrors '{"https://github.com/": "https://example.com/github-mirror/"}'
+
+More than one mirror for the same remote URL prefix, tried in list order::
+
+  west config blobs.mirrors '{
+    "https://github.com/": [
+      "https://example.com/github1-mirror/",
+      "https://example.com/github2-mirror/"
+    ]
+  }'
+
+For each blob URL, every mirror whose remote URL prefix matches is tried,
+ordered so that the *longest* (most specific) matching remote URL prefix is
+tried first (like git's ``insteadOf``); mirrors for shorter, less specific
+matches are tried afterward. Mirrors configured for the same remote URL
+prefix are tried in the order they are listed. The original URL is tried
+last, as a fallback if every mirror fails.
 
 .. _west-twister:
 
@@ -406,6 +574,7 @@ There are several sub-commands available to manage patches for Zephyr or other m
 workspace:
 
 * ``apply``: apply patches listed in ``patches.yml``
+* ``reverse``: reverse patches listed in ``patches.yml`` that have been previously applied
 * ``clean``: remove all patches that have been applied, and reset to the manifest checkout state
 * ``list``: list all patches in ``patches.yml``
 * ``gh-fetch``: fetch patches from a GitHub pull request
@@ -481,6 +650,15 @@ the external application repository, and then the following commands can be run.
     west update
     west patch apply --roll-back # roll-back all patches if one does not apply cleanly
 
+Optionally, patches can be reversed rather than cleaning all modules. This leaves non-conflicting,
+unrelated edits to modules in place, but removes only the changes made by patches. This is useful
+when developing patches and testing them in an application, but not wanting to clean all patches
+and lose any manual edits made to the module.
+
+.. code-block:: bash
+
+    west patch reverse
+
 If a patch needs to be reworked, remember to update the ``patches.yml`` file with the new SHA256
 checksum.
 
@@ -543,14 +721,14 @@ To install the Zephyr SDK, run:
 
 This command may run in interactive mode and prompt for SDK or
 toolchain selection. When specific toolchains are provided via
-``--toolchains``, the command runs non-interactively, which is
+``--gnu-toolchains``, the command runs non-interactively, which is
 recommended for automation.
 
-To install specific toolchains only, use the ``--toolchains`` option:
+To install specific toolchains only, use the ``--gnu-toolchains`` option:
 
 .. code-block:: console
 
-   west sdk install --toolchains arm-zephyr-eabi riscv64-zephyr-elf
+   west sdk install --gnu-toolchains arm-zephyr-eabi riscv64-zephyr-elf
 
 If you are unsure which toolchains you need, run ``west sdk list`` first
 to see the available options and avoid downloading unnecessary

@@ -10,6 +10,7 @@
 #include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/linker/sections.h>
+#include <zephyr/logging/log.h>
 
 #include <soc.h>
 
@@ -17,8 +18,12 @@
 #include <fsl_common.h>
 #include <fsl_clock.h>
 #include <fsl_cmc.h>
+#include <fsl_spc.h>
+
+LOG_MODULE_REGISTER(soc, CONFIG_SOC_LOG_LEVEL);
 
 #define MCXW7_CMC_ADDR (CMC_Type *)DT_REG_ADDR(DT_INST(0, nxp_cmc))
+#define MCXW7_SPC_ADDR (SPC_Type *)DT_REG_ADDR(DT_INST(0, nxp_spc))
 
 extern uint32_t SystemCoreClock;
 extern void nxp_nbu_init(void);
@@ -74,7 +79,7 @@ __imx_boot_ivt_section void (*const image_vector_table[])(void) = {
 };
 #endif /* CONFIG_NXP_MCXW7XX_BOOT_HEADER */
 
-#ifndef CONFIG_SOC_MCXW70AC
+#if !defined(CONFIG_SOC_MCXW70AC) && !defined(CONFIG_TRUSTED_EXECUTION_NONSECURE)
 static void vbat_init(void)
 {
 	VBAT_Type *base = (VBAT_Type *)DT_REG_ADDR(DT_NODELABEL(vbat));
@@ -98,6 +103,42 @@ void soc_early_init_hook(void)
 
 	/* disable interrupts */
 	oldLevel = irq_lock();
+
+#if defined(CONFIG_SOC_MCXW727C)
+	/* Open TRDC access to the peripherals this SoC uses before any of the
+	 * register accesses below. MCXW72-only (per-NPI MBC layout differs).
+	 *
+	 * This runs as early as Zephyr can reach: soc_reset_hook and SystemInit
+	 * have already executed by this point, and SystemInit, unconditionally
+	 * writes SPC0 (glitch-detect config) and, when DISABLE_WDOG is set, WDOG0.
+	 * Zephyr cannot program TRDC before those accesses because its own boot code
+	 * must already be fetching from code flash and running from the ECC TCM
+	 * banks to get here.
+	 *
+	 * Handoff for a TRDC-locked Sentinel boot: Sentinel must pre-grant the
+	 * minimal blocks the pre-hook path touches - code flash (execution),
+	 * the ECC TCM RAM banks, SPC0 and WDOG0 - before it starts this image.
+	 * nxp_mcxw72_trdc_init() then opens the full peripheral set the kernel
+	 * and enabled drivers need for the rest of boot.
+	 */
+	nxp_mcxw72_trdc_init();
+#endif
+
+#if defined(CONFIG_PM) || defined(CONFIG_POWEROFF)
+	/*
+	 * A wakeup from Power Down or Deep Power Down goes through a reset: release
+	 * the peripheral and IO pad isolation, and clear the low-power requests
+	 * left from the entry.
+	 */
+	if ((CMC_GetSystemResetStatus(MCXW7_CMC_ADDR) & kCMC_WakeUpReset) != 0U) {
+		SPC_ClearPeriphIOIsolationFlag(MCXW7_SPC_ADDR);
+		for (uint32_t i = 0U; i < SPC_PD_STATUS_COUNT; i++) {
+			SPC_ClearPowerDomainLowPowerRequestFlag(MCXW7_SPC_ADDR,
+								(spc_power_domain_id_t)i);
+		}
+		SPC_ClearLowPowerRequest(MCXW7_SPC_ADDR);
+	}
+#endif
 
 #ifdef CONFIG_SOC_MCXW70AC
 	/* This is temporarily placed in the SoC layer.
@@ -133,6 +174,11 @@ static int soc_nbu_init(void)
 #if !defined(CONFIG_TRUSTED_EXECUTION_NONSECURE)
 #if defined(CONFIG_NXP_NBU)
 	nxp_nbu_init();
+#elif defined(CONFIG_PM) && defined(CONFIG_SOC_MCXW70AC)
+	/* Hold the NBU CM3 in reset as not used. The radio domain low-power entry
+	 * is requested for each low-power state in pm_state_set().
+	 */
+	RFMC->RF2P4GHZ_CTRL |= RFMC_RF2P4GHZ_CTRL_CPU_RST_MASK;
 #elif defined(CONFIG_PM)
 	/* Shutdown NBU as not used */
 

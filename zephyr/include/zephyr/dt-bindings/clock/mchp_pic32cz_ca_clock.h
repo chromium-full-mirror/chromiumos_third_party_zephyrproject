@@ -11,8 +11,8 @@
  * Clock subsystem IDs. To be used in devicetree nodes, and as argument for clock API.
  */
 
-#ifndef INCLUDE_ZEPHYR_DT_BINDINGS_CLOCK_MCHP_PIC32CZ_CA_CLOCK_H_
-#define INCLUDE_ZEPHYR_DT_BINDINGS_CLOCK_MCHP_PIC32CZ_CA_CLOCK_H_
+#ifndef ZEPHYR_INCLUDE_DT_BINDINGS_CLOCK_MCHP_PIC32CZ_CA_CLOCK_H_
+#define ZEPHYR_INCLUDE_DT_BINDINGS_CLOCK_MCHP_PIC32CZ_CA_CLOCK_H_
 
 /**
  * @brief Derive a 32-bit clock subsystem identifier.
@@ -257,6 +257,12 @@
 #define CLOCK_MCHP_GCLKPERIPH_ID_TCC1         MCHP_CLOCK_DERIVE_ID(7, 0x3f, 0x3f, 32, 36)
 /** @brief GCLK Peripheral ID: TCC2. */
 #define CLOCK_MCHP_GCLKPERIPH_ID_TCC2         MCHP_CLOCK_DERIVE_ID(7, 0x3f, 0x3f, 33, 37)
+/** @brief GCLK Peripheral ID: TCC3. */
+#define CLOCK_MCHP_GCLKPERIPH_ID_TCC3         MCHP_CLOCK_DERIVE_ID(7, 0x3f, 0x3f, 34, 63)
+/** @brief GCLK Peripheral ID: TCC4. */
+#define CLOCK_MCHP_GCLKPERIPH_ID_TCC4         MCHP_CLOCK_DERIVE_ID(7, 0x3f, 0x3f, 35, 64)
+/** @brief GCLK Peripheral ID: TCC5. */
+#define CLOCK_MCHP_GCLKPERIPH_ID_TCC5         MCHP_CLOCK_DERIVE_ID(7, 0x3f, 0x3f, 36, 65)
 /** @brief GCLK Peripheral ID: TCC6. */
 #define CLOCK_MCHP_GCLKPERIPH_ID_TCC6         MCHP_CLOCK_DERIVE_ID(7, 0x3f, 0x3f, 37, 38)
 /** @brief GCLK Peripheral ID: TCC7. */
@@ -308,7 +314,7 @@
 /** @brief GCLK Peripheral ID: CM7 Trace. */
 #define CLOCK_MCHP_GCLKPERIPH_ID_CM7_TRACE    MCHP_CLOCK_DERIVE_ID(7, 0x3f, 0x3f, 63, 62)
 /** @brief Maximum index for GCLK Peripheral IDs. */
-#define CLOCK_MCHP_GCLKPERIPH_ID_MAX          (62)
+#define CLOCK_MCHP_GCLKPERIPH_ID_MAX          (65)
 /** @} */
 
 /**
@@ -487,4 +493,4 @@
 #define CLOCK_MCHP_MCLKPERIPH_ID_MAX (75)
 /** @} */
 
-#endif /* INCLUDE_ZEPHYR_DT_BINDINGS_CLOCK_MCHP_PIC32CZ_CA_CLOCK_H_ */
+#endif /* ZEPHYR_INCLUDE_DT_BINDINGS_CLOCK_MCHP_PIC32CZ_CA_CLOCK_H_ */

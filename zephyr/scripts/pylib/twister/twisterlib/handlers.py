@@ -263,7 +263,7 @@ class BinaryHandler(Handler):
 
         self.seed = None
         self.extra_test_args = None
-        self.line = b""
+        self.line = ""
         self.binary: str | None = None
 
     def try_kill_process_by_pid(self):
@@ -291,13 +291,12 @@ class BinaryHandler(Handler):
                 reader_t = threading.Thread(target=self._output_reader, args=(proc,), daemon=True)
                 reader_t.start()
                 reader_t.join(this_timeout)
-                if not reader_t.is_alive() and self.line != b"":
-                    line_decoded = self.line.decode('utf-8', "replace")
-                    stripped_line = line_decoded.rstrip()
+                if not reader_t.is_alive() and self.line != "":
+                    stripped_line = self.line.rstrip()
                     if stripped_line.endswith(suffix):
                         stripped_line = stripped_line[:-len(suffix)].rstrip()
                     logger.debug(f"OUTPUT: {stripped_line}")
-                    log_out_fp.write(strip_ansi_sequences(line_decoded))
+                    log_out_fp.write(strip_ansi_sequences(self.line))
                     log_out_fp.flush()
                     harness.handle(stripped_line)
                     # A harness status means the run reached a verdict; a
@@ -310,10 +309,10 @@ class BinaryHandler(Handler):
                         or harness.capture_coverage
                     ):
                         timeout_extended = True
-                        if harness.capture_coverage:
-                            timeout_time = time.time() + 30
+                        if harness.capture_coverage or self.options.enable_coverage:
+                            timeout_time = time.time() + COVERAGE_TIMEOUT_EXTENSION
                         else:
-                            timeout_time = time.time() + 2
+                            timeout_time = time.time() + POST_STATUS_TIMEOUT_EXTENSION
                 else:
                     reader_t.join(0)
                     break
@@ -433,7 +432,7 @@ class BinaryHandler(Handler):
         stdin = subprocess.DEVNULL if console_ui_active() else None
         with open(stderr_log, "w+") as stderr_log_fp, subprocess.Popen(
             command, stdin=stdin, stdout=subprocess.PIPE, stderr=stderr_log_fp,
-            cwd=self.build_dir, env=env
+            cwd=self.build_dir, env=env, text=True, encoding="utf-8", errors="replace"
         ) as proc:
             logger.debug(f"Spawning BinaryHandler Thread for {self.name}")
             t = threading.Thread(target=self._output_handler, args=(proc, harness,), daemon=True)
@@ -554,9 +553,20 @@ class DeviceHandler(Handler):
                     ser.close()
                     break
 
-    @staticmethod
-    def run_custom_script(script, timeout):
-        with subprocess.Popen(script, stderr=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+    def _create_device_args(self, hardware):
+        """Arguments with the build directory and the board id, as given to the scripts."""
+        args = ['--build-dir', self.build_dir]
+
+        board_id = hardware.probe_id or hardware.id
+        if board_id:
+            args.extend(['--board-id', board_id])
+
+        return args
+
+    def run_custom_script(self, script, timeout):
+        hardware = self.instance.reserved_duts[0]
+        command = [script, *self._create_device_args(hardware)]
+        with subprocess.Popen(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
             try:
                 stdout, stderr = proc.communicate(timeout=timeout)
                 logger.debug(stdout.decode())
@@ -571,13 +581,7 @@ class DeviceHandler(Handler):
     def _create_flash_command(self, hardware):
         flash_command = next(csv.reader([self.options.flash_command]))
 
-        command = [flash_command[0]]
-        command.extend(['--build-dir', self.build_dir])
-
-        board_id = hardware.probe_id or hardware.id
-        if board_id:
-            command.extend(['--board-id', board_id])
-
+        command = [flash_command[0], *self._create_device_args(hardware)]
         command.extend(flash_command[1:])
 
         return command
@@ -619,14 +623,15 @@ class DeviceHandler(Handler):
                 elif runner == "esp32":
                     command_extra_args.append("--esp-device")
                     command_extra_args.append(board_id)
-                elif (
-                    runner == "openocd"
-                    and product == "STM32 STLink"
-                    or runner == "openocd"
-                    and product == "STLINK-V3"
-                ):
+                elif runner == 'openocd' and product in [
+                    'STM32 STLink',
+                    'STLINK-V3',
+                ]:
                     command_extra_args.append("--cmd-pre-init")
                     command_extra_args.append(f"hla_serial {board_id}")
+                elif runner == 'openocd' and product == "Raspberry Pi Debug Probe (CMSIS-DAP)":
+                    command_extra_args.append("--cmd-pre-init")
+                    command_extra_args.append(f"cmsis_dap_serial {board_id}")
                 elif runner == "openocd" and (product in ("EDBG CMSIS-DAP", "LPC-LINK2 CMSIS-DAP")):
                     command_extra_args.append("--cmd-pre-init")
                     command_extra_args.append(f"adapter serial {board_id}")
@@ -642,10 +647,15 @@ class DeviceHandler(Handler):
                     command.append('--dev-id')
                     command.append(board_id)
 
+                # Receive parameters from base_params field.
+                if hardware.base_params:
+                    for param in hardware.base_params:
+                        command.append(param)
+
                 # Receive parameters from runner_params field.
                 if hardware.runner_params:
                     for param in hardware.runner_params:
-                        command.append(param)
+                        command_extra_args.append(param)
 
         if command_extra_args:
             command.append('--')
@@ -912,7 +922,9 @@ class DeviceHandler(Handler):
                     # declare new start time instead of using existing one start_time.
                     serial_wait_timeout = max(10, int(flash_timeout * 0.2))
                     flash_start_time = time.time()
-                    while ser.port not in (p.name for p in list_ports.comports()):
+                    while os.path.realpath(ser.port) not in (
+                        os.path.realpath(p.device) for p in list_ports.comports()
+                    ):
                         time.sleep(0.1)
                         if time.time() - flash_start_time > serial_wait_timeout:
                             break
@@ -1050,9 +1062,14 @@ class QEMUHandler(QEMUHandlerBase):
 
         self.pid_fn = os.path.join(instance.build_dir, "qemu.pid")
 
+        # The run command's stdout is the generator's own output (the failed
+        # command line when it fails), its stderr is what QEMU itself
+        # reports: a binary that cannot be executed, a bad option, missing
+        # firmware. The latter goes to the file the failure reports already
+        # read, so it reaches the inline log and twister.json.
         self.stdout_fn = os.path.join(instance.build_dir, "qemu.stdout")
 
-        self.stderr_fn = os.path.join(instance.build_dir, "qemu.stderr")
+        self.stderr_fn = os.path.join(instance.build_dir, "handler_stderr.log")
 
         if instance.testsuite.ignore_qemu_crash:
             self.ignore_crash = True
@@ -1215,6 +1232,44 @@ class QEMUHandler(QEMUHandlerBase):
         self.fifo_fn = os.path.join(self.instance.build_dir, "qemu-fifo")
         super()._set_qemu_filenames(sysbuild_build_dir)
 
+    # Seconds given to the monitor thread to drain the pipe after QEMU
+    # exited before it is assumed to be blocked on a fifo open.
+    EXIT_GRACE_PERIOD = 1.0
+
+    def _release_thread(self, timeout=5.0):
+        """Unblock the monitor thread after QEMU exited without connecting.
+
+        The thread opens the fifos as QEMU's counterpart, and each of those
+        opens blocks until QEMU opens the other end. When QEMU never
+        starts, for instance because the run command could not execute it,
+        the thread sits in open() for the whole test timeout. Connect to
+        the fifos in QEMU's place and disconnect again: the thread's
+        opens return, it reads EOF and finishes.
+
+        Returns True when the thread was connected to, False when it did
+        not open its end within the timeout or was gone already.
+        """
+        fifo_in, fifo_out = self._thread_get_fifo_names(self.fifo_fn)
+        in_fd = None
+        out_fd = None
+        deadline = time.time() + timeout
+        while out_fd is None and self.thread.is_alive() and time.time() < deadline:
+            try:
+                if in_fd is None:
+                    in_fd = os.open(fifo_in, os.O_RDONLY | os.O_NONBLOCK)
+                out_fd = os.open(fifo_out, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError:
+                # ENOENT: the thread has not created the fifos yet, or has
+                # finished and removed them. ENXIO: it has not opened its
+                # reading end of fifo_out yet.
+                time.sleep(0.05)
+
+        if in_fd is not None:
+            os.close(in_fd)
+        if out_fd is not None:
+            os.close(out_fd)
+        return out_fd is not None
+
     def handle(self, harness):
         robot_test = getattr(harness, "is_robot_test", False) is True
 
@@ -1262,6 +1317,7 @@ class QEMUHandler(QEMUHandlerBase):
 
         failure_type = self.FailureType.NONE
         qemu_pid = None
+        never_started = False
 
         # As in BinaryHandler._handle: no terminal stdin for QEMU while the
         # --console-monitor UI owns the terminal.
@@ -1295,12 +1351,32 @@ class QEMUHandler(QEMUHandlerBase):
                         qemu_pid = int(pid_file.read())
                 logger.debug(f"No timeout, return code from QEMU ({qemu_pid}): {proc.returncode}")
                 self.returncode = proc.returncode
+                never_started = qemu_pid is None and proc.returncode != 0
+
+                # QEMU is gone, so the thread has at most buffered output
+                # left to read. If it is still around after that, it is
+                # blocked opening a fifo QEMU never connected to, which is
+                # what a run command that could not start QEMU leaves
+                # behind. Connect in QEMU's place so the thread finishes
+                # now instead of when the test timeout expires.
+                self.thread.join(self.EXIT_GRACE_PERIOD)
+                if self.thread.is_alive():
+                    logger.debug(
+                        f"QEMU exited with {proc.returncode} without connecting: "
+                        f"releasing the monitor thread"
+                    )
+                    self._release_thread()
             # Need to wait for harness to finish processing
             # output from QEMU. Otherwise it might miss some
             # messages.
             self.thread.join(max(thread_max_time - time.time(), 0))
             if self.thread.is_alive():
                 logger.debug("Timed out while monitoring QEMU output")
+            if never_started:
+                # QEMU never wrote its pid file, so the thread saw EOF on
+                # a pipe nothing ever wrote to. The exit code names the
+                # failure, not that EOF.
+                self.instance.reason = None
 
             if os.path.exists(self.pid_fn):
                 try:

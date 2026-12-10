@@ -369,7 +369,43 @@ static int dma_stm32_get_direction(enum dma_channel_direction direction,
 	return 0;
 }
 
-#ifndef CONFIG_STM32_HAL2
+#ifdef CONFIG_STM32_HAL2
+int dma_stm32_configure_zcfg(const struct device *dma, const struct dma_config *zephyr_config,
+			     hal_dma_handle_t *hdma, hal_dma_src_addr_increment_t source_addr_adj,
+			     hal_dma_dest_addr_increment_t dest_addr_adj)
+{
+	hal_dma_direct_xfer_config_t xfer_cfg = {0};
+	uint32_t dir, prio;
+	int ret;
+
+	__ASSERT_NO_MSG(dma != NULL && zephyr_config != NULL);
+
+	xfer_cfg.request = (hal_dma_request_source_t)zephyr_config->dma_slot;
+	xfer_cfg.src_inc = source_addr_adj;
+	xfer_cfg.dest_inc = dest_addr_adj;
+	xfer_cfg.src_data_width = HAL_DMA_SRC_DATA_WIDTH_BYTE;
+	xfer_cfg.dest_data_width = HAL_DMA_DEST_DATA_WIDTH_BYTE;
+
+	ret = dma_stm32_get_direction(zephyr_config->channel_direction, &dir);
+	if (ret < 0) {
+		return ret;
+	}
+	xfer_cfg.direction = (hal_dma_direction_t)dir;
+
+	ret = dma_stm32_get_priority(zephyr_config->channel_priority, &prio);
+	if (ret < 0) {
+		return ret;
+	}
+	xfer_cfg.priority = (hal_dma_priority_t)prio;
+
+	if (HAL_DMA_SetConfigDirectXfer(hdma, &xfer_cfg) != HAL_OK) {
+		LOG_ERR("DMA configuration failed");
+		return -EIO;
+	}
+
+	return 0;
+}
+#else /* CONFIG_STM32_HAL2 */
 static int dma_stm32_hal_map_data_size(uint32_t z_size, uint32_t *hal_size, uint32_t hal_byte,
 				       uint32_t hal_halfword, uint32_t hal_word)
 {
@@ -578,6 +614,8 @@ static int dma_stm32_configure(const struct device *dev,
 		stream->dma_callback = config->dma_callback;
 		stream->user_data = config->user_data;
 		return 0;
+	} else {
+		stream->hal_override = false;
 	}
 
 	if (config->head_block->block_size > DMA_STM32_MAX_DATA_ITEMS) {
@@ -586,21 +624,34 @@ static int dma_stm32_configure(const struct device *dev,
 		return -EINVAL;
 	}
 
-	/* Support only the same data width for source and dest */
 	if (config->dest_data_size != config->source_data_size) {
-		LOG_ERR("source and dest data size differ.");
+		/* This is not a strict error, but might point to an issue.
+		 * Mismatch can be used by peripherals that require 32-bit access,
+		 * but produce 16-bit value (e.g. ADC, DAC)
+		 */
+		LOG_INF("source and dest data size differ.");
+	}
+
+	if (config->dest_data_size != 4U &&
+	    config->dest_data_size != 2U &&
+	    config->dest_data_size != 1U) {
+		LOG_ERR("dest unit size error, %d", config->dest_data_size);
 		return -EINVAL;
 	}
 
 	if (config->source_data_size != 4U &&
 	    config->source_data_size != 2U &&
 	    config->source_data_size != 1U) {
-		LOG_ERR("source and dest unit size error, %d",
-			config->source_data_size);
+		LOG_ERR("source unit size error, %d", config->source_data_size);
 		return -EINVAL;
 	}
 
-#if !defined(CONFIG_SOC_SERIES_STM32C5X)
+/*
+ * TODO: handle SoCs that embed only LPDMA in a proper manner.
+ */
+#if !defined(CONFIG_SOC_SERIES_STM32C5X) \
+	&& !defined(CONFIG_SOC_STM32WBA23XX) \
+	&& !defined(CONFIG_SOC_STM32WBA25XX)
 	if ((config->source_burst_length % config->source_data_size) != 0) {
 		LOG_ERR("Source burst length %d is not aligned to source data size %d",
 			config->source_burst_length, config->source_data_size);
@@ -806,6 +857,32 @@ static int dma_stm32_configure(const struct device *dev,
 			LL_DMA_ConfigBurstLength(STM32_DMA_GET_CHANNEL(dma, id), 8, 8);
 		}
 	}
+#elif defined(CONFIG_SOC_SERIES_STM32H7PX)
+	if (dma == HPDMA1) {
+		const uint32_t xfer_dir = config->channel_direction;
+		uint32_t src_port, dst_port;
+
+		/*
+		 * Master Port 0 (AXI) has access to FLASH and SRAM.
+		 * Master Port 1 (AHB) has access to peripherals.
+		 * (this is heavily simplified but sufficient for now)
+		 */
+		if (xfer_dir == MEMORY_TO_MEMORY) {
+			src_port = LL_DMA_SRC_ALLOCATED_PORT0;
+			dst_port = LL_DMA_DEST_ALLOCATED_PORT0;
+		} else if (xfer_dir == MEMORY_TO_PERIPHERAL) {
+			src_port = LL_DMA_SRC_ALLOCATED_PORT0;
+			dst_port = LL_DMA_DEST_ALLOCATED_PORT1;
+		} else if (xfer_dir == PERIPHERAL_TO_MEMORY) {
+			src_port = LL_DMA_SRC_ALLOCATED_PORT1;
+			dst_port = LL_DMA_DEST_ALLOCATED_PORT0;
+		} else {
+			CODE_UNREACHABLE;
+		}
+
+		LL_DMA_SetSrcAllocatedPort(STM32_DMA_GET_CHANNEL(dma, id), src_port);
+		LL_DMA_SetDestAllocatedPort(STM32_DMA_GET_CHANNEL(dma, id), dst_port);
+	}
 #endif /* CONFIG_SOC_SERIES_STM32H7RSX */
 
 	LL_DMA_EnableIT_TC(STM32_DMA_GET_CHANNEL(dma, id));
@@ -950,6 +1027,8 @@ static int dma_stm32_stop(const struct device *dev, uint32_t id)
 
 	/* Repeated stop : return now if channel is already stopped */
 	if (!stm32_dma_is_enabled_stream(dma, id)) {
+		/* A stream configured but never started is released too */
+		stream->busy = false;
 		return 0;
 	}
 
@@ -1009,6 +1088,23 @@ static int dma_stm32_init(const struct device *dev)
 	return 0;
 }
 
+/* Get the number of bytes read from the source that are still held in the channel FIFO */
+static uint32_t dma_stm32_get_fifo_bytes(DMA_TypeDef *dma, uint32_t id)
+{
+#ifdef DMA_CSR_FIFOL
+	uint32_t dest_width = LL_DMA_GetDestDataWidth(STM32_DMA_GET_CHANNEL(dma, id));
+	uint32_t level = LL_DMA_GetFIFOLevel(STM32_DMA_GET_CHANNEL(dma, id));
+
+	/* The FIFO level is expressed in units of the destination data width */
+	return level << (dest_width >> DMA_CTR1_DDW_LOG2_Pos);
+#else
+	ARG_UNUSED(dma);
+	ARG_UNUSED(id);
+
+	return 0;
+#endif
+}
+
 static int dma_stm32_get_status(const struct device *dev,
 				uint32_t id, struct dma_status *stat)
 {
@@ -1022,6 +1118,19 @@ static int dma_stm32_get_status(const struct device *dev,
 
 	stream = &config->streams[id];
 	stat->pending_length = LL_DMA_GetBlkDataLength(STM32_DMA_GET_CHANNEL(dma, id));
+
+	/*
+	 * The block counter is decremented when data is read from the source. On a suspended
+	 * memory to peripheral transfer, data still in the FIFO has not reached the peripheral
+	 * and is lost when the channel is stopped, so it is still pending. The suspended flag
+	 * stays set after a resume, so the suspend request has to be checked as well.
+	 */
+	if ((stream->direction == MEMORY_TO_PERIPHERAL) &&
+	    LL_DMA_IsSuspendedChannel(STM32_DMA_GET_CHANNEL(dma, id)) &&
+	    LL_DMA_IsActiveFlag_SUSP(STM32_DMA_GET_CHANNEL(dma, id))) {
+		stat->pending_length += dma_stm32_get_fifo_bytes(dma, id);
+	}
+
 	stat->dir = stream->direction;
 	stat->busy = stream->busy;
 

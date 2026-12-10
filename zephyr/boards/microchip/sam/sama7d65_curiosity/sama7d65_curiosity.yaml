@@ -14,6 +14,7 @@ supported:
   - crypto
   - eeprom
   - entropy
+  - ethernet
   - gpio
   - hwinfo
   - i2c
@@ -22,4 +23,5 @@ supported:
   - pwm
   - rtc
   - uart
+  - usbd
 vendor: microchip

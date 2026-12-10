@@ -76,10 +76,11 @@ static void shell_tdata_dump(const struct k_thread *cthread, void *user_data)
 		    (thread == k_current_get()) ? "*" : " ",
 		    thread,
 		    tname ? tname : "NA");
-	/* Raw backend scheduling field: delta-ticks for the dlist backend,
-	 * absolute expiry tick for the min-heap backend.
+	/* Raw backend scheduling field: delta-ticks or encoded slot for the
+	 * delta-list, wheel and bucket backends, absolute expiry tick for the
+	 * min-heap and skip-list backends.
 	 */
-#if defined(CONFIG_TIMEOUT_BACKEND_MINHEAP)
+#if defined(CONFIG_TIMEOUT_BACKEND_MINHEAP) || defined(CONFIG_TIMEOUT_BACKEND_SKIPLIST)
 	int64_t timeout_raw = (int64_t)thread->base.timeout.abs_ticks;
 #else
 	int64_t timeout_raw = (int64_t)thread->base.timeout.dticks;
@@ -122,10 +123,10 @@ static int cmd_kernel_thread_list(const struct shell *sh, size_t argc, char **ar
 	ARG_UNUSED(argv);
 
 	k_spinlock_key_t key = sys_clock_lock();
-	uint32_t elapsed = sys_clock_elapsed();
+	sys_clock_ticks_t elapsed = sys_clock_elapsed();
 
 	sys_clock_unlock(key);
-	shell_print(sh, "Scheduler: %u since last call", elapsed);
+	shell_print(sh, "Scheduler: %llu since last call", (unsigned long long)elapsed);
 	shell_print(sh, "Threads:");
 
 	/*

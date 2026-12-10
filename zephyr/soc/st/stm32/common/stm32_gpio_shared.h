@@ -9,6 +9,8 @@
 #include <zephyr/drivers/clock_control/stm32_clock_control.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/pinctrl.h>
+#include <zephyr/kernel.h>
+#include <zephyr/sys/atomic.h>
 #include <zephyr/types.h>
 
 /*
@@ -58,25 +60,23 @@ struct gpio_stm32_config {
 	struct stm32_pclken pclken;
 };
 
-#if defined(CONFIG_GPIO_STM32)
-/*
- * Fields in the instance data are only useful to the GPIO driver.
- * If not enabled, we don't create the instance data: don't define
- * the structure to prevent accidental usage (which would be wrong).
- */
 struct gpio_stm32_data {
+#if defined(CONFIG_GPIO_STM32)
 	struct gpio_driver_data common;
 
 	/*
 	 * Keeps track of pins which are used as GPIOs
 	 * and need the GPIO port clock to remain enabled.
 	 */
-	gpio_port_pins_t pin_has_clock_enabled;
+	atomic_t pin_has_clock_enabled;
 
 	/* User callbacks list */
 	sys_slist_t cb;
-};
 #endif /* CONFIG_GPIO_STM32 */
+
+	/* Spinlock held during pin configuration */
+	struct k_spinlock configure_lock;
+};
 
 /**
  * @brief Translate pin to pinval that the LL library needs
@@ -136,20 +136,6 @@ int stm32_gpioport_configure_pin(const struct device *port,
 				 gpio_pin_t pin,
 				 pinctrl_soc_pin_t config,
 				 bool apply_out_level);
-
-#if defined(CONFIG_STM32_WKUP_PINS)
-/**
- * @brief Enable and configure the wake-up line associated to a GPIO pin.
- *
- * @param port_idx GPIO port index (STM32_PORTx)
- * @param pin GPIO pin number
- * @param flags GPIO configuration flags
- * @retval 0 Success
- * @retval -ENODEV No wake-up line associated to specified GPIO pin
- * @retval <0 Unspecified error
- */
-int stm32_gpiomgr_enable_wakeup_pin(uint32_t port_idx, gpio_pin_t pin, gpio_flags_t flags);
-#endif /* defined(CONFIG_STM32_WKUP_PINS) */
 
 /*
  * GPIO port device API

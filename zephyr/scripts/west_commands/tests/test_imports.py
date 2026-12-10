@@ -23,8 +23,10 @@ def test_runner_imports():
 
     expected = set((
         # zephyr-keep-sorted-start
+        'alif_flash',
         'amebaflash',
         'arc-nsim',
+        'bflb_flash_command',
         'bflb_mcu_tool',
         'blackmagicprobe',
         'bossac',
@@ -35,6 +37,7 @@ def test_runner_imports():
         'esp32',
         'ezflashcli',
         'gd32isp',
+        'hi3861',
         'hifive1',
         'iar',
         'intel_adsp',

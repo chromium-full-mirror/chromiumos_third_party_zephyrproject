@@ -105,8 +105,8 @@ void modem_pipe_init(struct modem_pipe *pipe, void *data, const struct modem_pip
  * @param pipe Pipe instance
  * @param timeout Timeout waiting for pipe to open
  *
- * @retval 0 if pipe was successfully opened or was already open
- * @retval -errno code otherwise
+ * @return 0 if pipe was successfully opened or was already open, negative errno
+ *         value otherwise
  *
  * @warning Be cautious when using this synchronous version of the call.
  * It may block the calling thread, which in the case of the system workqueue
@@ -122,8 +122,8 @@ int modem_pipe_open(struct modem_pipe *pipe, k_timeout_t timeout);
  * @note The MODEM_PIPE_EVENT_OPENED event is invoked immediately if pipe is
  * already opened.
  *
- * @retval 0 if pipe open was called successfully or pipe was already open
- * @retval -errno code otherwise
+ * @return 0 if pipe open was called successfully or pipe was already open,
+ *         negative errno value otherwise
  */
 int modem_pipe_open_async(struct modem_pipe *pipe);
 
@@ -146,8 +146,8 @@ void modem_pipe_attach(struct modem_pipe *pipe, modem_pipe_api_callback callback
  * @param frags Array of data fragments to transmit
  * @param num_frags Number of fragments in @a frags
  *
- * @return Number of bytes placed in pipe (0 if pipe closed)
- * @retval -errno code on error
+ * @return Number of bytes placed in pipe (0 if pipe closed), negative errno
+ *         value on error
  *
  * @warning This call must be non-blocking
  */
@@ -161,8 +161,8 @@ int modem_pipe_transmit_chain(struct modem_pipe *pipe, const struct modem_pipe_d
  * @param buf Data to transmit
  * @param size Number of bytes to transmit
  *
- * @return Number of bytes placed in pipe (0 if pipe closed)
- * @retval -errno code on error
+ * @return Number of bytes placed in pipe (0 if pipe closed), negative errno
+ *         value on error
  *
  * @warning This call must be non-blocking
  */
@@ -177,14 +177,39 @@ static inline int modem_pipe_transmit(struct modem_pipe *pipe, const uint8_t *bu
 }
 
 /**
+ * @brief Transmit data through pipe, blocking until all data is queued or timeout
+ *
+ * Repeatedly calls the transmit API and waits for the pipe to become idle whenever it cannot
+ * accept more data. Returns once all of @a buf has been placed in the pipe.
+ *
+ * @param pipe Pipe to transmit through
+ * @param buf Data to transmit
+ * @param size Number of bytes to transmit
+ * @param timeout Maximum total time to wait for the pipe to accept all data
+ *
+ * @retval 0 All data was placed in the pipe
+ * @retval -EPIPE Pipe is closed or was closed while waiting
+ * @retval -EAGAIN @a timeout expired before all data was placed in the pipe. Part of the data
+ *                 may already have been transmitted.
+ * @retval -errno Error reported by the pipe backend
+ *
+ * @warning This call blocks the calling thread, so it must not be used from an ISR, from
+ * a pipe callback, or from a workqueue used by the pipe backend. In particular, do not call
+ * it from the system workqueue when CONFIG_MODEM_DEDICATED_WORKQUEUE is disabled: backend
+ * progress and transmit-idle notifications require that queue to run.
+ */
+int modem_pipe_transmit_blocking(struct modem_pipe *pipe, const uint8_t *buf, size_t size,
+				 k_timeout_t timeout);
+
+/**
  * @brief Receive data through pipe
  *
  * @param pipe Pipe to receive from
  * @param buf Destination for received data; must not be already in use in a modem module.
  * @param size Capacity of destination for received data
  *
- * @return Number of bytes received from pipe (0 if pipe closed)
- * @retval -errno code on error
+ * @return Number of bytes received from pipe (0 if pipe closed), negative errno
+ *         value on error
  *
  * @warning This call must be non-blocking
  */
@@ -203,8 +228,8 @@ void modem_pipe_release(struct modem_pipe *pipe);
  * @param pipe Pipe instance
  * @param timeout Timeout waiting for pipe to close
  *
- * @retval 0 if pipe open was called closed or pipe was already closed
- * @retval -errno code otherwise
+ * @return 0 if pipe open was called closed or pipe was already closed, negative
+ *         errno value otherwise
  *
  * @warning Be cautious when using this synchronous version of the call.
  * It may block the calling thread, which in the case of the system workqueue
@@ -220,8 +245,8 @@ int modem_pipe_close(struct modem_pipe *pipe, k_timeout_t timeout);
  * @note The MODEM_PIPE_EVENT_CLOSED event is invoked immediately if pipe is
  * already closed.
  *
- * @retval 0 if pipe close was called successfully or pipe was already closed
- * @retval -errno code otherwise
+ * @return 0 if pipe close was called successfully or pipe was already closed,
+ *         negative errno value otherwise
  */
 int modem_pipe_close_async(struct modem_pipe *pipe);
 

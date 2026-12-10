@@ -50,6 +50,7 @@ enum tcp_conn_option {
 	TCP_OPT_KEEPIDLE = 3,
 	TCP_OPT_KEEPINTVL = 4,
 	TCP_OPT_KEEPCNT = 5,
+	TCP_OPT_QUICKACK = 6,
 };
 
 /**
@@ -63,6 +64,23 @@ enum tcp_conn_option {
 uint16_t net_tcp_get_supported_mss(const struct tcp *conn);
 #else
 static inline uint16_t net_tcp_get_supported_mss(const struct tcp *conn)
+{
+	ARG_UNUSED(conn);
+	return 0;
+}
+#endif
+
+/**
+ * @brief Obtains the current retransmission timeout of a TCP context
+ *
+ * @param conn TCP context
+ *
+ * @return RTO in milliseconds, with its randomization and backoff
+ */
+#if defined(CONFIG_NET_NATIVE_TCP)
+uint32_t net_tcp_get_rto(const struct tcp *conn);
+#else
+static inline uint32_t net_tcp_get_rto(const struct tcp *conn)
 {
 	ARG_UNUSED(conn);
 	return 0;
@@ -372,7 +390,7 @@ static inline int net_tcp_put(struct net_context *context, bool force_close)
 }
 #endif
 
-#define NET_TCP_MAX_OPT_SIZE  8
+#define NET_TCP_MAX_OPT_SIZE  12
 
 #if defined(CONFIG_NET_TEST) && defined(CONFIG_NET_NATIVE_TCP)
 /** @brief Test hook to intercept TCP TX packets. Only for unit tests. */

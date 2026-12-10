@@ -21,6 +21,10 @@
 #define MBEDTLS_SUPPORT (CAP_RAW_KEY | CAP_SEPARATE_IO_BUFS | CAP_SYNC_OPS | \
 		      CAP_NO_IV_PREFIX)
 
+#define CRYPTO_CIPHER_AES_128_KEY_LEN 16U
+#define CRYPTO_CIPHER_AES_192_KEY_LEN 24U
+#define CRYPTO_CIPHER_AES_256_KEY_LEN 32U
+
 #define LOG_LEVEL CONFIG_CRYPTO_LOG_LEVEL
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(mbedtls_shim);
@@ -211,15 +215,15 @@ static int mbedtls_aead(struct cipher_ctx *ctx, struct cipher_aead_pkt *apkt, ui
 		return -EIO;
 	}
 
-	status = psa_aead_set_nonce(&psa_op, nonce, nonce_len);
-	if (status != PSA_SUCCESS) {
-		LOG_ERR("psa_aead_set_nonce() failed (%d)", status);
-		goto error;
-	}
-
 	status = psa_aead_set_lengths(&psa_op, apkt->ad_len, apkt->pkt->in_len);
 	if (status != PSA_SUCCESS) {
 		LOG_ERR("psa_aead_set_lengths() failed (%d)", status);
+		goto error;
+	}
+
+	status = psa_aead_set_nonce(&psa_op, nonce, nonce_len);
+	if (status != PSA_SUCCESS) {
+		LOG_ERR("psa_aead_set_nonce() failed (%d)", status);
 		goto error;
 	}
 
@@ -288,7 +292,9 @@ static int mbedtls_cipher_session_setup(const struct device *dev,
 		return -EINVAL;
 	}
 
-	if (ctx->keylen != 16U) {
+	if (ctx->keylen != CRYPTO_CIPHER_AES_128_KEY_LEN &&
+	    ctx->keylen != CRYPTO_CIPHER_AES_192_KEY_LEN &&
+	    ctx->keylen != CRYPTO_CIPHER_AES_256_KEY_LEN) {
 		LOG_ERR("%u key size is not supported", ctx->keylen);
 		return -EINVAL;
 	}
@@ -448,10 +454,30 @@ static int mbedtls_hash_session_setup(const struct device *dev,
 		session->psa_alg = PSA_ALG_SHA_512;
 		break;
 #endif
+#if CONFIG_PSA_WANT_ALG_SHA3_224
+	case CRYPTO_HASH_ALGO_SHA3_224:
+		session->psa_alg = PSA_ALG_SHA3_224;
+		break;
+#endif
+#if CONFIG_PSA_WANT_ALG_SHA3_256
+	case CRYPTO_HASH_ALGO_SHA3_256:
+		session->psa_alg = PSA_ALG_SHA3_256;
+		break;
+#endif
+#if CONFIG_PSA_WANT_ALG_SHA3_384
+	case CRYPTO_HASH_ALGO_SHA3_384:
+		session->psa_alg = PSA_ALG_SHA3_384;
+		break;
+#endif
+#if CONFIG_PSA_WANT_ALG_SHA3_512
+	case CRYPTO_HASH_ALGO_SHA3_512:
+		session->psa_alg = PSA_ALG_SHA3_512;
+		break;
+#endif
 	default:
 		LOG_ERR("Unsupported algo: %d", algo);
 		mbedtls_free_session(session);
-		return -EINVAL;
+		return -ENOTSUP;
 	}
 
 	ctx->hash_hndlr = mbedtls_hash_compute;

@@ -19,6 +19,8 @@ menuconfig WIFI_ESP32
 	select THREAD_STACK_INFO
 	select DYNAMIC_THREAD
 	select DYNAMIC_THREAD_ALLOC
+	select WIFI_HAS_2_4_GHZ
+	select WIFI_HAS_5_GHZ if SOC_FAMILY_ESPRESSIF_WIFI_SUPPORT_5G
 	help
 	  Enable ESP32 SoC WiFi support. Only supported in single
 	  core mode because the network stack is not aware of SMP
@@ -32,6 +34,9 @@ config HEAP_MEM_POOL_ADD_SIZE_ESP_WIFI
 	default 25400 if ESP_WIFI_HEAP_SPIRAM
 	help
 	  Make sure there is a minimal heap available for Wi-Fi driver.
+	  This covers the default Wi-Fi buffer numbers. Each static RX buffer
+	  above the default of 10 takes approximately 1.6KB more from the system heap,
+	  so increase CONFIG_HEAP_MEM_POOL_SIZE accordingly.
 
 choice ESP_WIFI_HEAP
 	prompt "Wi-Fi adapter heap memory"
@@ -63,9 +68,12 @@ config ESP32_WIFI_AP_STA_MODE
 	  an access point simultaneously.
 
 config ESP32_WIFI_STA_RECONNECT
-	bool "WiFi connection retry"
+	bool "Wi-Fi station reconnection"
+	default y
 	help
-	  Set auto WiFI reconnection when disconnected.
+	  Reconnect the station when an established connection is lost,
+	  retrying with the same backoff as a connection request until it
+	  succeeds or the application disconnects.
 
 config ESP32_WIFI_STA_SCAN_ALL
 	bool "Scan all available APs when connecting in station mode"
@@ -76,7 +84,7 @@ config ESP32_WIFI_STA_SCAN_ALL
 
 config ESP32_WIFI_NET_ALLOC_SPIRAM
 	bool "Allocate memory of WiFi and NET in SPIRAM"
-	depends on ESP_SPIRAM
+	depends on SOC_FAMILY_ESPRESSIF_SPIRAM
 	help
 	  Allocate memory of WiFi and NET stack in SPIRAM, increasing available RAM memory space
 	  for application stack.
@@ -88,11 +96,12 @@ config ESP32_WIFI_STATIC_RX_BUFFER_NUM
 	help
 	  Set the number of WiFi static RX buffers. Each buffer takes approximately 1.6KB of RAM.
 	  The static rx buffers are allocated when esp_wifi_init is called, they are not freed
-	  until esp_wifi_deinit is called.
+	  until esp_wifi_deinit is called. They are always taken from the system heap, also
+	  when ESP_WIFI_HEAP_SPIRAM is selected.
 
-	  WiFi hardware use these buffers to receive all 802.11 frames.
-	  A higher number may allow higher throughput but increases memory use. If ESP32_WIFI_AMPDU_RX_ENABLED
-	  is enabled, this value is recommended to set equal or bigger than ESP32_WIFI_RX_BA_WIN in order to
+	  WiFi hardware use these buffers to receive all 802.11 frames. A higher number may allow
+	  higher throughput but increases memory use. If ESP32_WIFI_AMPDU_RX_ENABLED is enabled,
+	  this value is recommended to set equal or bigger than ESP32_WIFI_RX_BA_WIN in order to
 	  achieve better throughput and compatibility with both stations and APs.
 
 config ESP32_WIFI_DYNAMIC_RX_BUFFER_NUM
@@ -107,6 +116,8 @@ config ESP32_WIFI_DYNAMIC_RX_BUFFER_NUM
 	  For each received data frame, the WiFi driver makes a copy to an RX buffer
 	  and then delivers it to the high layer TCP/IP stack. The dynamic RX buffer
 	  is freed after the higher layer has successfully received the data frame.
+	  The buffers come from the Wi-Fi adapter heap selected by ESP_WIFI_HEAP. If
+	  that heap is exhausted, received frames are dropped.
 
 	  For some applications, WiFi data frames may be received faster than the
 	  application can process them. In these cases we may run out of memory if
@@ -164,7 +175,7 @@ config ESP32_WIFI_STATIC_TX_BUFFER_NUM
 
 config ESP32_WIFI_CACHE_TX_BUFFER_NUM
 	int "Max number of WiFi cache TX buffers"
-	depends on ESP_SPIRAM && ESP_WIFI_HEAP_SPIRAM
+	depends on SOC_FAMILY_ESPRESSIF_SPIRAM && ESP_WIFI_HEAP_SPIRAM
 	range 16 128
 	default 32
 	help
@@ -207,11 +218,13 @@ choice ESP32_WIFI_MGMT_RX_BUFFER
 	help
 	  Select type of WiFi RX MGMT buffers:
 
-	  If "Static" is selected, WiFi RX MGMT buffers are allocated when WiFi is initialized and released
-	  when WiFi is de-initialized. The size of each static RX MGMT buffer is fixed to about 500 Bytes.
+	  If "Static" is selected, WiFi RX MGMT buffers are allocated when WiFi is initialized and
+	  released when WiFi is de-initialized. The size of each static RX MGMT buffer is fixed to
+	  about 500 Bytes.
 
-	  If "Dynamic" is selected, each WiFi RX MGMT buffer is allocated as needed when a MGMT data frame is
-	  received. The MGMT buffer is freed after the MGMT data frame has been processed by the WiFi driver.
+	  If "Dynamic" is selected, each WiFi RX MGMT buffer is allocated as needed when a MGMT data
+	  frame is received. The MGMT buffer is freed after the MGMT data frame has been processed
+	  by the WiFi driver.
 
 config ESP32_WIFI_STATIC_RX_MGMT_BUFFER
 	bool "Static"
@@ -234,7 +247,8 @@ config ESP32_WIFI_RX_MGMT_BUF_NUM_DEF
 	  Set the number of WiFi RX_MGMT buffers.
 
 	  For Management buffers, the number of dynamic and static management buffers is the same.
-	  In order to prevent memory fragmentation, the management buffer type should be set to static first.
+	  In order to prevent memory fragmentation, the management buffer type should be set to
+	  static first.
 
 config ESP32_WIFI_CSI_ENABLED
 	bool "WiFi CSI(Channel State Information)"
@@ -289,7 +303,7 @@ config ESP32_WIFI_RX_BA_WIN
 
 config ESP32_WIFI_AMSDU_TX_ENABLED
 	bool "WiFi AMSDU TX"
-	depends on ESP_SPIRAM
+	depends on SOC_FAMILY_ESPRESSIF_SPIRAM
 	help
 	  Select this option to enable AMSDU TX feature
 
@@ -309,7 +323,7 @@ config ESP32_WIFI_IRAM_OPT
 
 config ESP32_WIFI_EXTRA_IRAM_OPT
 	bool "Wi-Fi EXTRA IRAM speed optimization"
-	default y if SOC_ESP32_WIFI_HE_SUPPORT
+	default y if SOC_FAMILY_ESPRESSIF_WIFI_HE_SUPPORT
 	help
 	  Select this option to place additional frequently called Wi-Fi library functions
 	  in IRAM. When this option is disabled, more than 5Kbytes of IRAM memory will be saved
@@ -324,11 +338,11 @@ config ESP32_WIFI_RX_IRAM_OPT
 
 config ESP32_WIFI_SLP_IRAM_OPT
 	bool "Wi-Fi SLP IRAM speed optimization"
-	select SOC_ESP32_PM_SLP_DEFAULT_PARAMS_OPT if PM && TICKLESS_KERNEL
-	select ESP32_PM_SLP_IRAM_OPT if PM && TICKLESS_KERNEL
+	select SOC_FAMILY_ESPRESSIF_PM_SLP_DEFAULT_PARAMS_OPT if PM && TICKLESS_KERNEL
+	select SOC_FAMILY_ESPRESSIF_PM_SLP_IRAM_OPT if PM && TICKLESS_KERNEL
 	# Keep disabled in no-blobs builds: without CONFIG_PM this path
 	# links a modem sleep function that only the blobs provide.
-	default y if SOC_ESP32_WIFI_HE_SUPPORT && !BUILD_ONLY_NO_BLOBS
+	default y if SOC_FAMILY_ESPRESSIF_WIFI_HE_SUPPORT && !BUILD_ONLY_NO_BLOBS
 	help
 	  Select this option to place called Wi-Fi library TBTT process and receive
 	  beacon functions in IRAM. Some functions can be put in IRAM either by
@@ -444,10 +458,11 @@ config ESP32_WIFI_SLP_DEFAULT_MIN_ACTIVE_TIME
 	range 8 60
 	default 50
 	help
-	  Only for station in WIFI_PS_MIN_MODEM or WIFI_PS_MAX_MODEM. When the station enters the active state,
-	  it will work for at least ESP_WIFI_SLP_DEFAULT_MIN_ACTIVE_TIME. If a data packet is received or sent
-	  during this period, the time will be refreshed. If the time is up, but the station still has packets
-	  to receive or send, the time will also be refreshed. unit: milliseconds.
+	  Only for station in WIFI_PS_MIN_MODEM or WIFI_PS_MAX_MODEM. When the station enters the
+	  active state, it will work for at least ESP_WIFI_SLP_DEFAULT_MIN_ACTIVE_TIME. If a data
+	  packet is received or sent during this period, the time will be refreshed. If the time is
+	  up, but the station still has packets to receive or send, the time will also be refreshed.
+	  unit: milliseconds.
 
 config ESP32_WIFI_SLP_DEFAULT_MAX_ACTIVE_TIME
 	int "Maximum keep alive time"
@@ -463,10 +478,11 @@ config ESP32_WIFI_SLP_DEFAULT_WAIT_BROADCAST_DATA_TIME
 	range 10 30
 	default 15
 	help
-	  Only for station in WIFI_PS_MIN_MODEM or WIFI_PS_MAX_MODEM. When the station knows through the beacon
-	  that AP will send broadcast packet, it will wait for ESP_WIFI_SLP_DEFAULT_WAIT_BROADCAST_DATA_TIME
-	  before entering the sleep process. If a broadcast packet is received with more data bits, the time
-	  will refreshed. unit: milliseconds.
+	  Only for station in WIFI_PS_MIN_MODEM or WIFI_PS_MAX_MODEM. When the station knows through
+	  the beacon that AP will send broadcast packet, it will wait for
+	  ESP_WIFI_SLP_DEFAULT_WAIT_BROADCAST_DATA_TIME before entering the sleep process. If a
+	  broadcast packet is received with more data bits, the time will refreshed. unit:
+	  milliseconds.
 
 config ESP32_WIFI_FTM_ENABLE
 	bool "WiFi FTM"
@@ -496,7 +512,7 @@ menuconfig WIFI_ESP32_MESH
 	bool "ESP Wi-Fi mesh support"
 	depends on SOC_SERIES_ESP32 || SOC_SERIES_ESP32S2 || SOC_SERIES_ESP32S3 || \
 		SOC_SERIES_ESP32C3 || SOC_SERIES_ESP32C5 || SOC_SERIES_ESP32C6 || \
-		SOC_SERIES_ESP32C61
+		SOC_SERIES_ESP32C61 || SOC_SERIES_ESP32S31
 	select ESP32_WIFI_SOFTAP_SUPPORT
 	help
 	  Enable the self-organizing multi-hop Wi-Fi mesh network stack.
@@ -590,6 +606,14 @@ config WIFI_ESP32_MESH_VOTE_PERCENTAGE
 	  self-organized election, as a whole percent (100 = unanimous). Only
 	  relevant in the auto role.
 
+config WIFI_ESP32_MESH_ALLOW_ROOT_CONFLICTS
+	bool "Allow multiple roots in one mesh network"
+	help
+	  Let more than one root coexist in the same mesh network. When
+	  disabled, a root that detects another root yields and rejoins the
+	  tree as a child, so nodes booting at the same time still converge on
+	  a single root. Only relevant in the auto role.
+
 config WIFI_ESP32_MESH_SEND_BLOCK_TIME_MS
 	int "Mesh send block time (milliseconds)"
 	default 30000
@@ -654,7 +678,7 @@ endif # WIFI_ESP32_MESH
 
 config ESP32_WIFI_ENHANCED_LIGHT_SLEEP
 	bool "Wi-Fi modem automatically receives the beacon [EXPERIMENTAL]"
-	depends on MAC_BB_PD && SOC_ESP32_PM_SUPPORT_BEACON_WAKEUP
+	depends on ESP32_MAC_BB_PD && SOC_FAMILY_ESPRESSIF_PM_SUPPORT_BEACON_WAKEUP
 	select EXPERIMENTAL
 	help
 	  The Wi-Fi modem automatically receives the beacon frame during light sleep
@@ -662,12 +686,12 @@ config ESP32_WIFI_ENHANCED_LIGHT_SLEEP
 	  state machine instead of the RTC timer.
 
 	  EXPERIMENTAL: known to cause system hangs on disconnect in some
-	  configurations. Use plain MAC_BB_PD light sleep (without this option)
+	  configurations. Use plain ESP32_MAC_BB_PD light sleep (without this option)
 	  for reliable connected light sleep.
 
 config ESP32_WIFI_SLP_BEACON_LOST_OPT
 	bool "Wi-Fi sleep optimize when beacon lost"
-	depends on MAC_BB_PD
+	depends on ESP32_MAC_BB_PD
 	help
 	  Enable Wi-Fi sleep optimization when beacon loss occurs and immediately enter
 	  sleep mode when the Wi-Fi module detects beacon loss.
@@ -694,7 +718,8 @@ config ESP32_WIFI_SLP_PHY_ON_DELTA_EARLY_TIME
 	int "Delta early time for RF PHY on"
 	range 0 100
 	default 2
-	depends on ESP32_WIFI_SLP_BEACON_LOST_OPT && SOC_ESP32_WIFI_SUPPORT_VARIABLE_BEACON_WINDOW
+	depends on ESP32_WIFI_SLP_BEACON_LOST_OPT
+	depends on SOC_FAMILY_ESPRESSIF_WIFI_SUPPORT_VARIABLE_BEACON_WINDOW
 	help
 	  Delta early time for rf phy on, When the beacon is lost, the next rf phy on will
 	  be earlier the time specified by the configuration item, Unit: 32 microsecond.
@@ -703,7 +728,8 @@ config ESP32_WIFI_SLP_PHY_OFF_DELTA_TIMEOUT_TIME
 	int "Delta timeout time for RF PHY off"
 	range 0 8
 	default 2
-	depends on ESP32_WIFI_SLP_BEACON_LOST_OPT && SOC_ESP32_WIFI_SUPPORT_VARIABLE_BEACON_WINDOW
+	depends on ESP32_WIFI_SLP_BEACON_LOST_OPT
+	depends on SOC_FAMILY_ESPRESSIF_WIFI_SUPPORT_VARIABLE_BEACON_WINDOW
 	help
 	  Delta timeout time for rf phy off, When the beacon is lost, the next rf phy off will
 	  be delayed for the time specified by the configuration item. Unit: 1024 microsecond.
@@ -723,6 +749,7 @@ config ESP32_WIFI_MBEDTLS_CRYPTO
 	select PSA_WANT_ALG_ECDH
 	select PSA_WANT_ALG_ECDSA
 	select PSA_WANT_ALG_HMAC
+	select PSA_WANT_ALG_PBKDF2_HMAC
 	select PSA_WANT_ALG_SHA_1
 	select PSA_WANT_ALG_SHA_256
 	select PSA_WANT_ECC_SECP_R1_256
@@ -756,6 +783,7 @@ config ESP32_WIFI_ENTERPRISE_MBEDTLS_TLS_CLIENT
 	bool "Use MbedTLS TLS client for WPA-Enterprise"
 	depends on ESP32_WIFI_ENTERPRISE
 	default y
+	select MBEDTLS_SSL_CLI_C
 	help
 	  Use the Espressif supplicant MbedTLS TLS backend for EAP TLS
 	  handshakes. This is the backend used by Espressif's enterprise Wi-Fi
@@ -804,6 +832,167 @@ config ESP32_WIFI_BSS_MAX_IDLE_SUPPORT
 	help
 	  Enable BSS max idle feature capability advertisement in the Espressif
 	  Wi-Fi driver.
+
+config ESP32_WIFI_11KV_SUPPORT
+	bool "802.11k and 802.11v support"
+	depends on !WIFI_NM_WPA_SUPPLICANT
+	help
+	  Build the 802.11k (radio resource measurement) and 802.11v (wireless
+	  network management) code of the Espressif supplicant. This is the
+	  umbrella option; ESP32_WIFI_RRM_SUPPORT and ESP32_WIFI_WNM_SUPPORT
+	  are enabled with it and can be turned off individually.
+
+	  Roaming policy stays with the application: the driver advertises the
+	  capabilities and exposes the 11k/11v operations through the Wi-Fi
+	  management API, but never decides on its own to change AP.
+
+config ESP32_WIFI_RRM_SUPPORT
+	bool "802.11k (radio resource measurement)"
+	depends on ESP32_WIFI_11KV_SUPPORT
+	default y
+	help
+	  Radio measurements let a station observe and report on the radio
+	  environment. Only the measurements useful for network assisted
+	  roaming are implemented: beacon report, link measurement and
+	  neighbor report.
+
+	  Enabling this makes the station advertise RRM capability on
+	  association, which is what an AP looks for before it will answer a
+	  neighbor report request.
+
+config ESP32_WIFI_WNM_SUPPORT
+	bool "802.11v (BSS transition management)"
+	depends on ESP32_WIFI_11KV_SUPPORT
+	default y
+	help
+	  BSS transition management lets an AP ask a station to move to a
+	  specific AP, or tell it which APs are preferred. Only the operations
+	  useful for network assisted roaming are implemented.
+
+	  Enabling this makes the station advertise BTM capability on
+	  association, which is what an AP looks for before it will send a BSS
+	  transition management request.
+
+config ESP32_WIFI_SCAN_CACHE
+	bool "Keep scan results in cache"
+	depends on ESP32_WIFI_RRM_SUPPORT
+	help
+	  Retain scan results so a beacon report can be answered from the
+	  cache. Without this they are flushed as soon as the scan completes,
+	  and every report costs a fresh scan.
+
+	  The cached results are not reachable from the Zephyr port yet, so
+	  this currently only holds them for the supplicant's own use.
+
+config ESP32_WIFI_MBO_SUPPORT
+	bool "Multi Band Operation (MBO)"
+	depends on ESP32_WIFI_RRM_SUPPORT && ESP32_WIFI_WNM_SUPPORT
+	select ESP32_WIFI_SCAN_CACHE
+	help
+	  Enable Wi-Fi Agile Multiband (MBO) support. MBO builds on 802.11k
+	  and 802.11v, so both have to be enabled for this to be available,
+	  and the scan cache is turned on with it.
+
+	  Reporting non-preferred channels is not functional here: the scan
+	  entry points it builds on are stubbed out in the Zephyr port.
+
+config ESP32_WIFI_SKIP_DHCP_ON_ROAMING
+	bool "Keep the IP configuration when roaming to another AP"
+	depends on ESP32_WIFI_WNM_SUPPORT
+	default y
+	help
+	  A BSS transition moves the station between APs of the same network.
+	  With this enabled the interface stays up across the change and the
+	  address is kept, which is correct when both APs are in the same
+	  subnet (L2 roaming).
+
+	  Disable it if the APs are in different subnets, so that the roam is
+	  reported as a disconnect and the address is requested again.
+
+config ESP32_WIFI_ROAM_TIMEOUT_MS
+	int "Time (ms) a BSS transition is given to complete"
+	depends on ESP32_WIFI_WNM_SUPPORT
+	range 1000 60000
+	default 10000
+	help
+	  A BSS transition leaves the station without an access point until it
+	  associates with the one it moved to, and the Wi-Fi library reports
+	  nothing if that never happens. Give up after this long and report the
+	  link as lost, so a transition that stalls does not leave the interface
+	  up with no connection behind it.
+
+config ESP32_WIFI_SIGNAL_CHANGE_EVENT
+	bool "Report a signal change event when the AP signal weakens"
+	depends on ESP32_WIFI_RRM_SUPPORT || ESP32_WIFI_WNM_SUPPORT
+	help
+	  Watch the RSSI of the connected AP and raise
+	  NET_EVENT_WIFI_SIGNAL_CHANGE once it drops below the configured
+	  threshold. The event only reports: no scan, BSS transition query or
+	  reassociation is started because of it. An application can use it to
+	  decide whether to call the 11k and 11v operations.
+
+	  The Wi-Fi shell acts on this event, and registers
+	  NET_REQUEST_WIFI_START_ROAMING, only with
+	  WIFI_NM_WPA_SUPPLICANT_ROAMING. That option belongs to the
+	  wpa_supplicant network manager, which these options exclude, so an
+	  application supplies its own handler for the event. A transition
+	  the access point asks for with a BSS transition request is separate
+	  from this event and is carried out whenever WNM support is enabled.
+
+config ESP32_WIFI_LOW_RSSI_THRESHOLD
+	int "Signal strength (dBm) that raises the signal change event"
+	depends on ESP32_WIFI_SIGNAL_CHANGE_EVENT
+	range -99 -30
+	default -70
+	help
+	  Signal strength of the connected AP, in dBm, below which the signal
+	  change event is raised. A value close to -30 reports on a link that
+	  is still perfectly good and produces a lot of events.
+
+config ESP32_WIFI_LOW_RSSI_THRESHOLD_STEP
+	int "Amount (dB) to lower the threshold after each event"
+	depends on ESP32_WIFI_SIGNAL_CHANGE_EVENT
+	range 1 20
+	default 5
+	help
+	  The Wi-Fi library reports the threshold being crossed once and then
+	  has to be armed again. Arming it at the same value on a link that
+	  stays weak would repeat the same event, so it is armed this much
+	  lower each time. The library only reports a signal getting worse, so
+	  the driver samples the connected access point while the threshold sits
+	  below the configured value and restores it once the signal recovers.
+
+config ESP32_WIFI_RSSI_RECOVER_INTERVAL_MS
+	int "Interval (ms) between signal samples while the link is weak"
+	depends on ESP32_WIFI_SIGNAL_CHANGE_EVENT
+	range 1000 60000
+	default 5000
+	help
+	  How often the connected access point is sampled while the armed
+	  threshold sits below the configured value, waiting for the signal to
+	  recover. The Wi-Fi library only reports a signal getting worse, so
+	  recovery has to be polled.
+
+	  Each sample costs a call into the Wi-Fi library, so a short interval
+	  notices the link recovering sooner at the price of more wakeups on a
+	  station using power save.
+
+config ESP32_WIFI_11R_SUPPORT
+	bool "802.11r (fast BSS transition)"
+	depends on !WIFI_NM_WPA_SUPPLICANT
+	default y if ESP32_WIFI_ENTERPRISE
+	help
+	  Build the fast BSS transition code of the Espressif supplicant.
+	  802.11r shortens reassociation by carrying the key negotiation in
+	  the authentication exchange, so a roam does not need a full
+	  four-way handshake.
+
+	  The station only advertises FT when the connection request sets
+	  ft_used, so enabling this adds the fast BSS transition code to the
+	  image but does not change how the station associates by default.
+
+	  It defaults on with ESP32_WIFI_ENTERPRISE, where ft_used was honoured
+	  before this option existed.
 
 config ESP32_WIFI_ENABLE_WPA3_SAE
 	bool "WPA3-Personal"

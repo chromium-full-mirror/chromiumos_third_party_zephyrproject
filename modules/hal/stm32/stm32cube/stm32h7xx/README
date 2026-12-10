@@ -39,10 +39,6 @@ Patch List:
     -dos2unix applied
     -trailing white spaces removed
 
-   *Provision to enable hal & ll asserts added
-    -Added stm32cube/stm32h7xx/drivers/include/stm32_assert.h
-    -Removed unused stm32cube/stm32h7xx/drivers/include/stm32_assert_template.h
-
    *Fix SDIO initialization failure when skipping card identification sequence
      Fixes an issue in the STM32H7 SDIO driver where HAL_SDIO_Init() fails if
      the card identification sequence is skipped.
@@ -62,5 +58,23 @@ Patch List:
       https://github.com/STMicroelectronics/stm32h7xx-hal-driver/commit/13dbe01ff0be6a24e47d0b4d8cf4de3f22c754a
      - Impacted file: drivers/include/stm32h7xx_ll_system.h
      - See also: https://github.com/zephyrproject-rtos/hal_stm32/pull/381
+
+   *Fix Flash Latency in VOS0 for STM32H74x/H75x (DEV_ID 0x450)
+      Add missing VOS0 latency definitions and SYSCFG_PWRCR_ODEN check in
+      LL_SetFlashLatency() to properly configure 4 wait states when HCLK
+      is 240 MHz in VOS0 according to RM0433 Rev 8 Table 17.
+     Impacted files:
+      stm32cube/stm32h7xx/drivers/src/stm32h7xx_ll_utils.c
+     Internal reference: HAL1-28779
+
+   *Fix SDMMC interrupt storm on data error during interrupt-mode transfers
+     When a data error (TXUNDERR, RXOVERR, DCRCFAIL, DTIMEOUT) occurs during an
+     interrupt-mode SD transfer, HAL_SD_IRQHandler evaluates the level-triggered
+     TXFIFOHE/RXFIFOHF branches before the error branch in its else-if chain, so
+     the error branch is never reached and the interrupt refires forever. The
+     error path also did not mask the level-triggered FIFO interrupts.
+     Impacted file:
+      stm32cube/stm32h7xx/drivers/src/stm32h7xx_hal_sd.c
+     ST Internal Reference: 3b58a19a83364710b42ee9402fda1e6b
 
    See release_note.html from STM32Cube

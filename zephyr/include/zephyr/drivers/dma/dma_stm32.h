@@ -34,30 +34,44 @@
 #define STM32_DMA_STREAM_OFFSET 0
 #endif /* ! CONFIG_DMA_STM32_V1 */
 
+/** @cond INTERNAL_HIDDEN */
 /* macro for dma slot (only for dma-v1 or dma-v2 types) */
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32_dma_v2bis)
-#define STM32_DMA_SLOT(id, dir, slot) 0
-#define STM32_DMA_SLOT_BY_IDX(id, idx, slot) 0
+#define STM32_DT_DMA_SLOT(node_id, dir) 0
+#define STM32_DT_INST_DMA_SLOT(inst, dir) 0
+
+#define STM32_DT_DMA_SLOT_BY_IDX(node_id, idx) 0
+#define STM32_DT_INST_DMA_SLOT_BY_IDX(inst, idx) 0
 #else
-#define STM32_DMA_SLOT(id, dir, slot) DT_INST_DMAS_CELL_BY_NAME(id, dir, slot)
-#define STM32_DMA_SLOT_BY_IDX(id, idx, slot) DT_INST_DMAS_CELL_BY_IDX(id, idx, slot)
+#define STM32_DT_DMA_SLOT(node_id, dir) DT_DMAS_CELL_BY_NAME(node_id, dir, slot)
+#define STM32_DT_INST_DMA_SLOT(inst, dir) STM32_DT_DMA_SLOT(DT_DRV_INST(inst), dir)
+
+#define STM32_DT_DMA_SLOT_BY_IDX(node_id, idx) DT_DMAS_CELL_BY_IDX(node_id, idx, slot)
+#define STM32_DT_INST_DMA_SLOT_BY_IDX(inst, idx) STM32_DT_DMA_SLOT_BY_IDX(DT_DRV_INST(inst), idx)
 #endif
 
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32_dma_v2) || \
 	DT_HAS_COMPAT_STATUS_OKAY(st_stm32_dma_v2bis) || \
 	DT_HAS_COMPAT_STATUS_OKAY(st_stm32_dmamux)
-#define STM32_DMA_FEATURES(id, dir) 0
+#define STM32_DT_DMA_FEATURES(node_id, dir) 0
+#define STM32_DT_INST_DMA_FEATURES(inst, dir) 0
 #else
-#define STM32_DMA_FEATURES(id, dir)						\
-		DT_INST_DMAS_CELL_BY_NAME(id, dir, features)
+#define STM32_DT_DMA_FEATURES(node_id, dir) DT_DMAS_CELL_BY_NAME(node_id, dir, features)
+#define STM32_DT_INST_DMA_FEATURES(inst, dir) STM32_DT_DMA_FEATURES(DT_DRV_INST(inst), dir)
 #endif
 
-#define STM32_DMA_CTLR(id, dir)						\
-		DT_INST_DMAS_CTLR_BY_NAME(id, dir)
-#define STM32_DMA_CHANNEL_CONFIG(id, dir)					\
-		DT_INST_DMAS_CELL_BY_NAME(id, dir, channel_config)
-#define STM32_DMA_CHANNEL_CONFIG_BY_IDX(id, idx)				\
-		DT_INST_DMAS_CELL_BY_IDX(id, idx, channel_config)
+#define STM32_DT_DMA_CTLR(node_id, dir) DT_DMAS_CTLR_BY_NAME(node_id, dir)
+#define STM32_DT_INST_DMA_CTLR(inst, dir) STM32_DT_DMA_CTLR(DT_DRV_INST(inst), dir)
+
+#define STM32_DT_DMA_CHANNEL_CONFIG(node_id, dir)				\
+		DT_DMAS_CELL_BY_NAME(node_id, dir, channel_config)
+#define STM32_DT_INST_DMA_CHANNEL_CONFIG(inst, dir)				\
+		STM32_DT_DMA_CHANNEL_CONFIG(DT_DRV_INST(inst), dir)
+
+#define STM32_DT_DMA_CHANNEL_CONFIG_BY_IDX(node_id, idx)			\
+		DT_DMAS_CELL_BY_IDX(node_id, idx, channel_config)
+#define STM32_DT_INST_DMA_CHANNEL_CONFIG_BY_IDX(inst, idx)			\
+		STM32_DT_DMA_CHANNEL_CONFIG_BY_IDX(DT_DRV_INST(inst), idx)
 
 /* macros for channel-config */
 /* enable circular buffer */
@@ -105,9 +119,37 @@
 #define STM32_DMA_GET_INSTANCE(reg, channel)				\
 		STM32_DMA_GET_CHANNEL_INSTANCE((reg), (channel) - STM32_DMA_STREAM_OFFSET);
 #endif
+/** @endcond */
 
-#ifndef CONFIG_STM32_HAL2
 /** @cond INTERNAL_HIDDEN */
+#ifdef CONFIG_STM32_HAL2
+#ifdef CONFIG_USE_STM32_HAL_DMA
+/**
+ * @brief Convert Zephyr DMA configuration to STM32 HAL DMA init structure.
+ *
+ * The function initializes all common hal_dma_handle_t fields that can be
+ * derived from @p zephyr_config for HAL2 consumer drivers. It then calls
+ * HAL_DMA_SetConfigDirectXfer() on behalf of the caller, which don't
+ * need to call it.
+ *
+ * @warning This function is PRIVATE and intended for STM32 drivers only.  No
+ * guarantee is provided to any external caller.
+ *
+ * @param dma Pointer to the DMA device structure
+ * @param zephyr_config Pointer to Zephyr DMA configuration
+ * @param hdma Pointer to HAL DMA handle structure
+ * @param source_addr_adj Source address adjustment option
+ * @param dest_addr_adj Destination address adjustment option
+ *
+ * @retval 0 on success
+ * @retval -EINVAL if parameters are invalid or the configuration is inconsistent
+ * @retval -EIO if HAL_DMA_SetConfigDirectXfer() fails
+ */
+int dma_stm32_configure_zcfg(const struct device *dma, const struct dma_config *zephyr_config,
+			     hal_dma_handle_t *hdma, hal_dma_src_addr_increment_t source_addr_adj,
+			     hal_dma_dest_addr_increment_t dest_addr_adj);
+#endif /* CONFIG_USE_STM32_HAL_DMA */
+#else /* CONFIG_STM32_HAL2 */
 /**
  * @brief Convert Zephyr DMA configuration to STM32 HAL DMA init structure.
  *
@@ -134,7 +176,7 @@
 int dma_stm32_zcfg_to_halcfg(const struct device *dma, const struct dma_config *zephyr_config,
 			     DMA_InitTypeDef *hal_config, uint16_t source_addr_adj,
 			     uint16_t dest_addr_adj);
-/** @endcond */
 #endif /* CONFIG_STM32_HAL2 */
+/** @endcond */
 
 #endif /* ZEPHYR_INCLUDE_DRIVERS_DMA_DMA_STM32_H_ */

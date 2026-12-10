@@ -417,7 +417,7 @@ function(get_objects)
 
   if(${GET_TYPE} STREQUAL SECTION)
     # If we are retrieving sections, then we need to get _SECTIONS_FIXED,
-    # sections from sub-groups, and immediate setion children
+    # sections from sub-groups, and immediate section children
     get_property(sections GLOBAL PROPERTY ${GET_OBJECT}_SECTIONS_FIXED)
     list(APPEND out ${sections})
 
@@ -562,6 +562,7 @@ function(process_region_common)
       get_parent(OBJECT ${REGION_COMMON_OBJECT} PARENT parent TYPE REGION)
       get_property(address GLOBAL PROPERTY ${parent}_ADDRESS)
       set_property(GLOBAL PROPERTY ${section}_ADDRESS ${address})
+      set_property(GLOBAL PROPERTY ${section}_ADDRESS_INFERRED TRUE)
     endif()
   endif()
 
@@ -591,6 +592,7 @@ function(process_region_common)
       if(NOT DEFINED address)
         get_property(address GLOBAL PROPERTY ${region}_ADDRESS)
         set_property(GLOBAL PROPERTY ${section}_ADDRESS ${address})
+        set_property(GLOBAL PROPERTY ${section}_ADDRESS_INFERRED TRUE)
       endif()
     endif()
   endforeach()

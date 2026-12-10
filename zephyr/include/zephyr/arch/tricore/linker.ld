@@ -281,7 +281,9 @@ GROUP_START(DTCM)
 		__dtcm_data_end = .;
 	} GROUP_LINK_IN(DTCM AT> ROMABLE_REGION)
 
+	MPU_ALIGN(__dtcm_data_end - __dtcm_start);
 	__dtcm_end = .;
+	__dtcm_size = __dtcm_end - __dtcm_start;
 
 	__dtcm_data_load_start = LOADADDR(_DTCM_DATA_SECTION_NAME);
 
@@ -299,14 +301,11 @@ GROUP_END(DTCM)
 #include <zephyr/linker/debug-sections.ld>
 
 	/DISCARD/ : { *(.callinfo) }
-	/DISCARD/ : { *(.note.GNU-stack) }
 
-	/* Output sections silence lld's "--orphan-handling=warn". */
-#if defined(CONFIG_LLVM_USE_LLD)
-	SECTION_PROLOGUE(.symtab, 0,) { *(.symtab) }
-	SECTION_PROLOGUE(.strtab, 0,) { *(.strtab) }
-	SECTION_PROLOGUE(.shstrtab, 0,) { *(.shstrtab) }
-#endif
+#include <zephyr/linker/lld-orphan-sections.ld>
+
+	/* HighTec LLVM function attribute records: not loaded, kept as is */
+	SECTION_PROLOGUE(.hightec.function.traits, 0,) { KEEP(*(.hightec.function.traits*)) }
 
 	/* lld keeps .eh_frame even with --gc-sections; discard it. */
 #if !defined(CONFIG_CPP_EXCEPTIONS)

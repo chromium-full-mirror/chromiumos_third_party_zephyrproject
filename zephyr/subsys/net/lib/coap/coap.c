@@ -29,6 +29,8 @@ LOG_MODULE_REGISTER(net_coap, CONFIG_COAP_LOG_LEVEL);
 #include <zephyr/net/coap.h>
 #include <zephyr/net/coap_mgmt.h>
 
+#include "coap_internal.h"
+
 #if defined(CONFIG_COAP_OSCORE)
 #include "coap_oscore_internal.h"
 #endif /* CONFIG_COAP_OSCORE */
@@ -189,6 +191,14 @@ int coap_packet_init(struct coap_packet *cpkt, uint8_t *data, uint16_t max_len,
 	bool res;
 
 	if (!cpkt || !data || !max_len) {
+		return -EINVAL;
+	}
+
+	if (token_len > COAP_TOKEN_MAX_LEN) {
+		return -EINVAL;
+	}
+
+	if (token_len > 0 && token == NULL) {
 		return -EINVAL;
 	}
 
@@ -537,7 +547,9 @@ static int decode_delta(uint8_t *data, uint16_t offset, uint16_t *pos, uint16_t 
 			return -EINVAL;
 		}
 
-		opt = val + COAP_OPTION_EXT_269;
+		if (u16_add_overflow(val, COAP_OPTION_EXT_269, &opt)) {
+			return -EINVAL;
+		}
 	} else if (opt == COAP_OPTION_EXT_15) {
 		return -EINVAL;
 	}
@@ -547,9 +559,12 @@ static int decode_delta(uint8_t *data, uint16_t offset, uint16_t *pos, uint16_t 
 	return ret;
 }
 
-static int parse_option(uint8_t *data, uint16_t offset, uint16_t *pos,
-			uint16_t max_len, uint16_t *opt_delta, uint16_t *opt_len,
-			struct coap_option *option)
+/* Parse one option. The value is copied to option if it is not NULL, and its
+ * length is stored in value_len if that is not NULL.
+ */
+static int parse_option_len(uint8_t *data, uint16_t offset, uint16_t *pos,
+			    uint16_t max_len, uint16_t *opt_delta, uint16_t *opt_len,
+			    struct coap_option *option, uint16_t *value_len)
 {
 	uint16_t hdr_len;
 	uint16_t delta;
@@ -620,6 +635,10 @@ static int parse_option(uint8_t *data, uint16_t offset, uint16_t *pos,
 		return -EINVAL;
 	}
 
+	if (value_len != NULL) {
+		*value_len = len;
+	}
+
 	if (option) {
 		/*
 		 * Make sure the option data will fit into the value field of
@@ -649,6 +668,13 @@ static int parse_option(uint8_t *data, uint16_t offset, uint16_t *pos,
 	}
 
 	return r;
+}
+
+static int parse_option(uint8_t *data, uint16_t offset, uint16_t *pos,
+			uint16_t max_len, uint16_t *opt_delta, uint16_t *opt_len,
+			struct coap_option *option)
+{
+	return parse_option_len(data, offset, pos, max_len, opt_delta, opt_len, option, NULL);
 }
 
 /* Remove the raw data of an option. Also adjusting offsets.
@@ -794,6 +820,13 @@ int coap_packet_parse(struct coap_packet *cpkt, uint8_t *data, uint16_t len,
 	/* Token lengths 9-15 are reserved. */
 	tkl = cpkt->data[0] & 0x0f;
 	if (tkl > 8) {
+		return -EBADMSG;
+	}
+
+	/* RFC 7252, section 4.1: an Empty message has the token length set to
+	 * zero and no bytes after the message ID.
+	 */
+	if (data[1] == COAP_CODE_EMPTY && (tkl != 0U || len > BASIC_HEADER_SIZE)) {
 		return -EBADMSG;
 	}
 
@@ -990,7 +1023,7 @@ uint8_t coap_header_get_type(const struct coap_packet *cpkt)
 	return (cpkt->data[0] & 0x30) >> 4;
 }
 
-static uint8_t coap_header_get_raw_code(const struct coap_packet *cpkt)
+uint8_t coap_header_get_raw_code(const struct coap_packet *cpkt)
 {
 	if (!cpkt || !cpkt->data) {
 		return 0;
@@ -1496,7 +1529,8 @@ int insert_option(struct coap_packet *cpkt, uint16_t code, const uint8_t *value,
 
 static int update_descriptive_block(struct coap_block_context *ctx,
 				    const struct coap_packet *cpkt,
-				    uint16_t block_code, uint16_t size_code)
+				    uint16_t block_code, uint16_t size_code,
+				    bool allow_bert)
 {
 	size_t new_current;
 	size_t total_size = 0;
@@ -1508,6 +1542,13 @@ static int update_descriptive_block(struct coap_block_context *ctx,
 	}
 
 	if (GET_NUM(block) > MAX_BLOCK_NUM) {
+		return -EINVAL;
+	}
+
+	/* RFC 7959, section 2.2: SZX value 7 is reserved outside reliable
+	 * transports and leads to a 4.00 Bad Request response.
+	 */
+	if (!allow_bert && GET_BLOCK_SIZE(block) == COAP_BLOCK_BERT) {
 		return -EINVAL;
 	}
 
@@ -1553,6 +1594,13 @@ static int update_control_block1(struct coap_block_context *ctx,
 		return -EINVAL;
 	}
 
+	/* RFC 7959, section 2.2: SZX value 7 is reserved outside reliable
+	 * transports and leads to a 4.00 Bad Request response.
+	 */
+	if (GET_BLOCK_SIZE(block) == COAP_BLOCK_BERT) {
+		return -EINVAL;
+	}
+
 	new_current = GET_NUM(block) << (GET_BLOCK_SIZE(block) + 4);
 	if (new_current != ctx->current) {
 		return -EINVAL;
@@ -1585,11 +1633,18 @@ static int update_control_block2(struct coap_block_context *ctx,
 		return -EINVAL;
 	}
 
-	new_current = GET_NUM(block) << (GET_BLOCK_SIZE(block) + 4);
-
-	if (GET_MORE(block)) {
+	/* RFC 7959, section 2.2: SZX value 7 is reserved outside reliable
+	 * transports and leads to a 4.00 Bad Request response.
+	 */
+	if (GET_BLOCK_SIZE(block) == COAP_BLOCK_BERT) {
 		return -EINVAL;
 	}
+
+	new_current = GET_NUM(block) << (GET_BLOCK_SIZE(block) + 4);
+
+	/* RFC 7959, section 2.4: the M bit has no function in a Block2 request
+	 * and is ignored on reception.
+	 */
 
 	if (GET_NUM(block) > 0 && GET_BLOCK_SIZE(block) != ctx->block_size) {
 		return -EINVAL;
@@ -1612,7 +1667,8 @@ int coap_update_from_block(const struct coap_packet *cpkt,
 			return r;
 		}
 
-		return update_descriptive_block(ctx, cpkt, COAP_OPTION_BLOCK1, COAP_OPTION_SIZE1);
+		return update_descriptive_block(ctx, cpkt, COAP_OPTION_BLOCK1, COAP_OPTION_SIZE1,
+						false);
 	}
 
 	r = update_control_block1(ctx, cpkt);
@@ -1620,7 +1676,8 @@ int coap_update_from_block(const struct coap_packet *cpkt,
 		return r;
 	}
 
-	return update_descriptive_block(ctx, cpkt, COAP_OPTION_BLOCK2, COAP_OPTION_SIZE2);
+	return update_descriptive_block(ctx, cpkt, COAP_OPTION_BLOCK2, COAP_OPTION_SIZE2,
+					false);
 }
 
 int coap_next_block_for_option(const struct coap_packet *cpkt,
@@ -1763,9 +1820,9 @@ struct coap_observer *coap_observer_next_unused(
 	return NULL;
 }
 
-struct coap_pending *coap_pending_received(
-	const struct coap_packet *response,
-	struct coap_pending *pendings, size_t len)
+static struct coap_pending *pending_received(const struct coap_packet *response,
+					     const struct net_sockaddr *from,
+					     struct coap_pending *pendings, size_t len)
 {
 	struct coap_pending *p;
 	uint16_t resp_id = coap_header_get_id(response);
@@ -1780,10 +1837,33 @@ struct coap_pending *coap_pending_received(
 			continue;
 		}
 
+		if (from != NULL && !net_sockaddr_cmp(net_sad(&p->addr_storage), from)) {
+			continue;
+		}
+
 		return p;
 	}
 
 	return NULL;
+}
+
+struct coap_pending *coap_pending_received(
+	const struct coap_packet *response,
+	struct coap_pending *pendings, size_t len)
+{
+	return pending_received(response, NULL, pendings, len);
+}
+
+struct coap_pending *coap_pending_received_from(
+	const struct coap_packet *response,
+	const struct net_sockaddr *from,
+	struct coap_pending *pendings, size_t len)
+{
+	if (from == NULL) {
+		return NULL;
+	}
+
+	return pending_received(response, from, pendings, len);
 }
 
 struct coap_pending *coap_pending_next_to_expire(
@@ -1877,11 +1957,10 @@ size_t coap_pendings_count(struct coap_pending *pendings, size_t len)
 }
 
 /* Reordering according to RFC7641 section 3.4 but without timestamp comparison */
-IF_DISABLED(CONFIG_ZTEST, (static inline))
-bool coap_age_is_newer(int v1, int v2)
+bool coap_age_is_newer(uint32_t v1, uint32_t v2)
 {
-	return (v1 < v2 && v2 - v1 < (1 << 23))
-	    || (v1 > v2 && v1 - v2 > (1 << 23));
+	return (v1 < v2 && v2 - v1 < (1U << 23))
+	    || (v1 > v2 && v1 - v2 > (1U << 23));
 }
 
 static inline void coap_observer_increment_age(struct coap_resource *resource)
@@ -1960,7 +2039,8 @@ struct coap_reply *coap_response_received(
 
 		age = coap_get_option_int(response, COAP_OPTION_OBSERVE);
 		/* handle observed requests only if received in order */
-		if (age == -ENOENT || coap_age_is_newer(r->age, age)) {
+		if (age == -ENOENT ||
+		    (age >= 0 && (r->age < 0 || coap_age_is_newer(r->age, age)))) {
 			r->age = age;
 			if (coap_header_get_code(response) != COAP_RESPONSE_CODE_CONTINUE) {
 handle_reply:
@@ -2136,14 +2216,19 @@ struct coap_observer *coap_find_observer(
 	const struct net_sockaddr *addr,
 	const uint8_t *token, uint8_t token_len)
 {
-	if (token_len == 0U || token_len > COAP_TOKEN_MAX_LEN) {
+	/* An empty token is a token: together with the endpoint it names
+	 * one observer, RFC 7641 section 4.1. Only a lookup by token alone
+	 * needs it to be non-empty.
+	 */
+	if (token_len > COAP_TOKEN_MAX_LEN) {
 		return NULL;
 	}
 
 	for (size_t i = 0; i < len; i++) {
 		struct coap_observer *o = &observers[i];
 
-		if (o->tkl == token_len && memcmp(o->token, token, token_len) == 0 &&
+		if (o->tkl == token_len &&
+		    (token_len == 0U || memcmp(o->token, token, token_len) == 0) &&
 		    net_sockaddr_cmp(net_sad(&o->addr), addr)) {
 			return o;
 		}
@@ -2220,25 +2305,85 @@ void coap_set_transmission_parameters(const struct coap_transmission_parameters 
 
 int coap_check_unsupported_critical_options(const struct coap_packet *cpkt, uint16_t *opt)
 {
+	/* RFC 7252 Section 5.10, RFC 7959 Section 2.1 and RFC 8613 Section 2 */
+	static const struct {
+		uint16_t code;
+		uint16_t min_len;
+		uint16_t max_len;
+		bool repeatable;
+	} options[] = {
+		{ COAP_OPTION_IF_MATCH, 0U, 8U, true },
+		{ COAP_OPTION_URI_HOST, 1U, 255U, false },
+		{ COAP_OPTION_IF_NONE_MATCH, 0U, 0U, false },
+		{ COAP_OPTION_URI_PORT, 0U, 2U, false },
+		{ COAP_OPTION_OSCORE, 0U, 255U, false },
+		{ COAP_OPTION_URI_PATH, 0U, 255U, true },
+		{ COAP_OPTION_URI_QUERY, 0U, 255U, true },
+		{ COAP_OPTION_ACCEPT, 0U, 2U, false },
+		{ COAP_OPTION_BLOCK2, 0U, 3U, false },
+		{ COAP_OPTION_BLOCK1, 0U, 3U, false },
+		{ COAP_OPTION_PROXY_URI, 1U, 1034U, false },
+		{ COAP_OPTION_PROXY_SCHEME, 1U, 255U, false },
+	};
+	uint16_t opt_len = 0U;
+	uint16_t code = 0U;
+	uint16_t offset;
+	uint16_t end;
+	bool check_len;
+	bool first = true;
+
 	if (cpkt == NULL || opt == NULL) {
 		return -EINVAL;
 	}
 
-	/* RFC 8613 Section 2: OSCORE option (9) is critical.
-	 * RFC 7252 Section 5.4.1: Unrecognized critical options must be rejected.
-	 * If OSCORE support is not enabled, treat OSCORE option as unrecognized critical.
+	/* RFC 7252 Section 5.4.3: an option of a request with a length outside
+	 * the defined range is treated like an unrecognized option.
 	 */
-#if !defined(CONFIG_COAP_OSCORE)
-	struct coap_option option;
-	int ret;
+	check_len = coap_packet_is_request(cpkt);
+	offset = cpkt->hdr_len;
+	end = cpkt->hdr_len + cpkt->opt_len;
 
-	ret = coap_find_options(cpkt, COAP_OPTION_OSCORE, &option, 1);
-	if (ret > 0) {
-		/* OSCORE option found but not supported in this build */
-		*opt = COAP_OPTION_OSCORE;
-		return -ENOTSUP;
+	while (offset < end) {
+		uint16_t prev = code;
+		uint16_t len = 0U;
+		bool repeated;
+
+		if (parse_option_len(cpkt->data, offset, &offset, end, &code, &opt_len, NULL,
+				     &len) < 0) {
+			return -EINVAL;
+		}
+
+		/* Options are sorted by number, so a repeated one follows itself. */
+		repeated = !first && (code == prev);
+		first = false;
+
+		/* RFC 8613 Section 2: the OSCORE option is critical, so it is
+		 * unrecognized when OSCORE support is not enabled.
+		 */
+		if (!IS_ENABLED(CONFIG_COAP_OSCORE) && (code == COAP_OPTION_OSCORE)) {
+			*opt = code;
+			return -ENOTSUP;
+		}
+
+		ARRAY_FOR_EACH(options, i) {
+			if (code != options[i].code) {
+				continue;
+			}
+
+			/* RFC 7252 Section 5.4.5: a further occurrence of an option
+			 * that is not repeatable is treated like an unrecognized
+			 * option.
+			 */
+			if ((repeated && !options[i].repeatable) ||
+			    (check_len &&
+			     (len < options[i].min_len || len > options[i].max_len))) {
+				*opt = code;
+				return -ENOTSUP;
+			}
+
+			break;
+		}
 	}
-#endif
 
 	return 0;
 }
@@ -2253,6 +2398,14 @@ int coap_tcp_packet_init(struct coap_packet *cpkt, uint8_t *data,
 	bool res;
 
 	if (cpkt == NULL || data == NULL || max_len == 0) {
+		return -EINVAL;
+	}
+
+	if (token_len > COAP_TOKEN_MAX_LEN) {
+		return -EINVAL;
+	}
+
+	if (token_len > 0 && token == NULL) {
 		return -EINVAL;
 	}
 
@@ -2521,29 +2674,18 @@ static bool coap_tcp_packet_is_request(const struct coap_packet *cpkt)
 }
 
 
-/* For TCP/BERT, always use 1024-byte units for block numbering per RFC 8323 */
-#define COAP_TCP_BERT_BLOCK_SIZE (1024)
-
 int coap_tcp_append_block2_option(struct coap_packet *cpkt,
 				  struct coap_block_context *ctx)
 {
 	int r, val = 0;
-	uint32_t block_num;
+	uint32_t block_len = coap_block_size_to_bytes(ctx->block_size);
+	uint32_t block_num = ctx->current / block_len;
 
-	if (coap_tcp_packet_is_request(cpkt)) {
-		/* For BERT requests, block numbers are based on 1024-byte units.
-		 * ctx->current tracks the number of bytes received so far.
-		 * The block number we request is current/1024 (rounded down).
-		 */
-		block_num = ctx->current / COAP_TCP_BERT_BLOCK_SIZE;
-		SET_BLOCK_SIZE(val, ctx->block_size);
-		SET_NUM(val, block_num);
-	} else {
-		/* For responses, block_num indicates which block this is */
-		block_num = ctx->current / COAP_TCP_BERT_BLOCK_SIZE;
-		SET_BLOCK_SIZE(val, ctx->block_size);
-		SET_MORE(val, ctx->current + COAP_TCP_BERT_BLOCK_SIZE < ctx->total_size);
-		SET_NUM(val, block_num);
+	/* NUM counts blocks of the size given by SZX. For BERT that is 1024 bytes. */
+	SET_BLOCK_SIZE(val, ctx->block_size);
+	SET_NUM(val, block_num);
+	if (!coap_tcp_packet_is_request(cpkt)) {
+		SET_MORE(val, ctx->current + block_len < ctx->total_size);
 	}
 
 	r = coap_append_option_int(cpkt, COAP_OPTION_BLOCK2, val);
@@ -2600,9 +2742,9 @@ static int update_control_block2_tcp(struct coap_block_context *ctx,
 
 	new_current = GET_NUM(block) << (MIN(COAP_BLOCK_1024, GET_BLOCK_SIZE(block)) + 4);
 
-	if (GET_MORE(block)) {
-		return -EINVAL;
-	}
+	/* RFC 7959, section 2.4: the M bit has no function in a Block2 request
+	 * and is ignored on reception.
+	 */
 
 	if (GET_NUM(block) > 0 && GET_BLOCK_SIZE(block) != ctx->block_size) {
 		return -EINVAL;
@@ -2625,7 +2767,8 @@ int coap_tcp_update_from_block(const struct coap_packet *cpkt,
 			return r;
 		}
 
-		return update_descriptive_block(ctx, cpkt, COAP_OPTION_BLOCK1, COAP_OPTION_SIZE1);
+		return update_descriptive_block(ctx, cpkt, COAP_OPTION_BLOCK1, COAP_OPTION_SIZE1,
+						true);
 	}
 
 	r = update_control_block1_tcp(ctx, cpkt);
@@ -2633,7 +2776,8 @@ int coap_tcp_update_from_block(const struct coap_packet *cpkt,
 		return r;
 	}
 
-	return update_descriptive_block(ctx, cpkt, COAP_OPTION_BLOCK2, COAP_OPTION_SIZE2);
+	return update_descriptive_block(ctx, cpkt, COAP_OPTION_BLOCK2, COAP_OPTION_SIZE2,
+					true);
 }
 
 static int coap_tcp_next_block_for_option(const struct coap_packet *cpkt,

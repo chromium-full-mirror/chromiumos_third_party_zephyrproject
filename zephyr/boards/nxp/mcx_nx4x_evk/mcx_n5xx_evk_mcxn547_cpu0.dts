@@ -1,22 +1,13 @@
 /*
- * Copyright 2025 NXP
+ * Copyright 2025-2026 NXP
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 
 /dts-v1/;
 
-#include "mcx_n5xx_evk.dtsi"
-#include "mcx_nx4x_evk_cpu0.dtsi"
+#include "mcx_n5xx_evk_mcxn547_cpu0.dtsi"
 
 / {
 	model = "NXP MCX-N5XX-EVK board";
-};
-
-&inputmux0 {
-	status = "okay";
-};
-
-&freqme0 {
-	status = "okay";
 };

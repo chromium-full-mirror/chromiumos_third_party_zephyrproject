@@ -54,6 +54,7 @@ static void arp_entry_cleanup(struct arp_entry *entry, bool pending)
 
 		while (!k_fifo_is_empty(&entry->pending_queue)) {
 			pkt = k_fifo_get(&entry->pending_queue, K_FOREVER);
+			entry->pending_count--;
 			NET_DBG("Releasing pending pkt %p (ref %ld)",
 				pkt,
 				atomic_get(&pkt->atomic_ref) - 1);
@@ -62,14 +63,25 @@ static void arp_entry_cleanup(struct arp_entry *entry, bool pending)
 	}
 
 	entry->iface = NULL;
+	entry->is_static = false;
 
 	(void)memset(&entry->ip, 0, sizeof(struct net_in_addr));
 	(void)memset(&entry->eth, 0, sizeof(struct net_eth_addr));
 }
 
+static void arp_entry_release(sys_slist_t *list, sys_snode_t *prev,
+			      struct arp_entry *entry, bool pending)
+{
+	arp_entry_cleanup(entry, pending);
+
+	sys_slist_remove(list, prev, &entry->node);
+	sys_slist_prepend(&arp_free_entries, &entry->node);
+}
+
+/* A NULL iface matches an entry on any interface. */
 static struct arp_entry *arp_entry_find(sys_slist_t *list,
 					struct net_if *iface,
-					struct net_in_addr *dst,
+					const struct net_in_addr *dst,
 					sys_snode_t **previous)
 {
 	struct arp_entry *entry;
@@ -79,7 +91,7 @@ static struct arp_entry *arp_entry_find(sys_slist_t *list,
 			net_if_get_by_iface(iface), iface,
 			net_sprint_ipv4_addr(&entry->ip));
 
-		if (entry->iface == iface &&
+		if ((iface == NULL || entry->iface == iface) &&
 		    net_ipv4_addr_cmp(&entry->ip, dst)) {
 			NET_DBG("found dst %s",
 				net_sprint_ipv4_addr(dst));
@@ -166,20 +178,33 @@ static struct arp_entry *arp_entry_get_free(void)
 
 static struct arp_entry *arp_entry_get_last_from_table(void)
 {
+	sys_snode_t *prev = NULL, *oldest_prev = NULL, *oldest = NULL;
 	sys_snode_t *node;
 
-	/* We assume last entry is the oldest one,
-	 * so is the preferred one to be taken out.
+	/* We assume last entry is the oldest one, so is the preferred one to
+	 * be taken out. Static entries were added by the user, so they are
+	 * never evicted and the table can legitimately have nothing to give.
 	 */
 
-	node = sys_slist_peek_tail(&arp_table);
-	if (!node) {
+	SYS_SLIST_FOR_EACH_NODE(&arp_table, node) {
+		struct arp_entry *entry = CONTAINER_OF(node, struct arp_entry,
+						       node);
+
+		if (!entry->is_static) {
+			oldest = node;
+			oldest_prev = prev;
+		}
+
+		prev = node;
+	}
+
+	if (oldest == NULL) {
 		return NULL;
 	}
 
-	sys_slist_find_and_remove(&arp_table, node);
+	sys_slist_remove(&arp_table, oldest_prev, oldest);
 
-	return CONTAINER_OF(node, struct arp_entry, node);
+	return CONTAINER_OF(oldest, struct arp_entry, node);
 }
 
 
@@ -193,8 +218,8 @@ static void arp_entry_register_pending(struct arp_entry *entry)
 
 	/* Let's start the timer if necessary */
 	if (!k_work_delayable_remaining_get(&arp_request_timer)) {
-		k_work_reschedule(&arp_request_timer,
-				  K_MSEC(ARP_REQUEST_TIMEOUT));
+		net_work_reschedule(&arp_request_timer,
+				    K_MSEC(ARP_REQUEST_TIMEOUT));
 	}
 }
 
@@ -223,9 +248,9 @@ static void arp_request_timeout(struct k_work *work)
 	}
 
 	if (entry) {
-		k_work_reschedule(&arp_request_timer,
-				  K_MSEC(entry->req_start +
-					 ARP_REQUEST_TIMEOUT - current));
+		net_work_reschedule(&arp_request_timer,
+				    K_MSEC(entry->req_start +
+					   ARP_REQUEST_TIMEOUT - current));
 	}
 
 	k_mutex_unlock(&arp_mutex);
@@ -321,6 +346,7 @@ static inline struct net_pkt *arp_prepare(struct net_if *iface,
 		if (!net_pkt_ipv4_acd(pkt)) {
 			net_pkt_ref(pending);
 			k_fifo_put(&entry->pending_queue, pending);
+			entry->pending_count++;
 		}
 
 		entry->iface = net_pkt_iface(pkt);
@@ -471,8 +497,22 @@ int net_arp_prepare(struct net_pkt *pkt,
 			 */
 			pkt = net_pkt_ref(pkt);
 			if (k_queue_unique_append(&entry->pending_queue._queue, pkt)) {
+				entry->pending_count++;
+
 				NET_DBG("Pending ARP request for %s, queuing pkt %p",
 					net_sprint_ipv4_addr(addr), pkt);
+
+				/* Keep the latest packets, RFC 1122 section 2.3.2.2 */
+				if (entry->pending_count > CONFIG_NET_ARP_PENDING_MAX) {
+					struct net_pkt *oldest =
+						k_fifo_get(&entry->pending_queue, K_NO_WAIT);
+
+					entry->pending_count--;
+					NET_DBG("Pending queue for %s full, dropping pkt %p",
+						net_sprint_ipv4_addr(addr), oldest);
+					net_pkt_unref(oldest);
+				}
+
 				k_mutex_unlock(&arp_mutex);
 				return NET_ARP_PKT_QUEUED;
 			}
@@ -537,6 +577,13 @@ static bool arp_entry_update(struct net_if *iface,
 	entry = arp_entry_find(&arp_table, iface, src, &prev);
 	if (entry == NULL) {
 		return false;
+	}
+
+	/* The user pinned this entry, so keep the address they gave. It is
+	 * still reported as known, so the caller does not add a second one.
+	 */
+	if (entry->is_static) {
+		return true;
 	}
 
 	NET_DBG("Update ARP hwaddr %s -> %s",
@@ -688,10 +735,68 @@ static void arp_gratuitous_work_handler(struct k_work *work)
 
 	net_if_foreach(iface_cb, NULL);
 
-	k_work_reschedule(&arp_gratuitous_work,
-			  K_SECONDS(CONFIG_NET_ARP_GRATUITOUS_INTERVAL));
+	net_work_reschedule(&arp_gratuitous_work,
+			    K_SECONDS(CONFIG_NET_ARP_GRATUITOUS_INTERVAL));
 }
 #endif /* defined(CONFIG_NET_ARP_GRATUITOUS_TRANSMISSION) */
+
+/* Take a free entry, or evict the oldest dynamic one, and add it to the cache
+ * for src. Called with arp_mutex held.
+ */
+static struct arp_entry *arp_entry_add(struct net_if *iface,
+				       struct net_in_addr *src,
+				       struct net_eth_addr *hwaddr)
+{
+	struct arp_entry *entry;
+
+	entry = arp_entry_get_free();
+	if (entry == NULL) {
+		/* Then let's take one from table? */
+		entry = arp_entry_get_last_from_table();
+	}
+
+	if (entry == NULL) {
+		return NULL;
+	}
+
+	entry->req_start = k_uptime_get_32();
+	entry->iface = iface;
+	net_ipaddr_copy(&entry->ip, src);
+	memcpy(&entry->eth, hwaddr, sizeof(struct net_eth_addr));
+	sys_slist_prepend(&arp_table, &entry->node);
+
+	return entry;
+}
+
+int net_arp_add_static(struct net_if *iface,
+		       struct net_in_addr *addr,
+		       struct net_eth_addr *hwaddr)
+{
+	struct arp_entry *entry;
+
+	/* Let a request that is already in flight for this address complete
+	 * normally first, so that the packets queued on it are sent out.
+	 */
+	net_arp_update(iface, addr, hwaddr, false);
+
+	net_if_tx_lock(iface);
+	k_mutex_lock(&arp_mutex, K_FOREVER);
+
+	entry = arp_entry_find(&arp_table, iface, addr, NULL);
+	if (entry == NULL) {
+		entry = arp_entry_add(iface, addr, hwaddr);
+	}
+
+	if (entry != NULL) {
+		memcpy(&entry->eth, hwaddr, sizeof(struct net_eth_addr));
+		entry->is_static = true;
+	}
+
+	k_mutex_unlock(&arp_mutex);
+	net_if_tx_unlock(iface);
+
+	return entry == NULL ? -ENOMEM : 0;
+}
 
 void net_arp_update(struct net_if *iface,
 		    struct net_in_addr *src,
@@ -712,21 +817,7 @@ void net_arp_update(struct net_if *iface,
 			/* Add new entry as it was not found and force
 			 * was set.
 			 */
-			struct arp_entry *arp_ent;
-
-			arp_ent = arp_entry_get_free();
-			if (arp_ent == NULL) {
-				/* Then let's take one from table? */
-				arp_ent = arp_entry_get_last_from_table();
-			}
-
-			if (arp_ent != NULL) {
-				arp_ent->req_start = k_uptime_get_32();
-				arp_ent->iface = iface;
-				net_ipaddr_copy(&arp_ent->ip, src);
-				memcpy(&arp_ent->eth, hwaddr, sizeof(arp_ent->eth));
-				sys_slist_prepend(&arp_table, &arp_ent->node);
-			}
+			(void)arp_entry_add(iface, src, hwaddr);
 		}
 
 		k_mutex_unlock(&arp_mutex);
@@ -743,6 +834,7 @@ void net_arp_update(struct net_if *iface,
 		int ret;
 
 		pkt = k_fifo_get(&entry->pending_queue, K_FOREVER);
+		entry->pending_count--;
 
 		/* Set the dst in the pending packet */
 		(void)net_linkaddr_set(net_pkt_lladdr_dst(pkt),
@@ -968,15 +1060,12 @@ void net_arp_clear_cache(struct net_if *iface)
 	k_mutex_lock(&arp_mutex, K_FOREVER);
 
 	SYS_SLIST_FOR_EACH_CONTAINER_SAFE(&arp_table, entry, next, node) {
-		if (iface && iface != entry->iface) {
+		if ((iface != NULL && iface != entry->iface) || entry->is_static) {
 			prev = &entry->node;
 			continue;
 		}
 
-		arp_entry_cleanup(entry, false);
-
-		sys_slist_remove(&arp_table, prev, &entry->node);
-		sys_slist_prepend(&arp_free_entries, &entry->node);
+		arp_entry_release(&arp_table, prev, entry, false);
 	}
 
 	prev = NULL;
@@ -985,15 +1074,12 @@ void net_arp_clear_cache(struct net_if *iface)
 
 	SYS_SLIST_FOR_EACH_CONTAINER_SAFE(&arp_pending_entries,
 					  entry, next, node) {
-		if (iface && iface != entry->iface) {
+		if (iface != NULL && iface != entry->iface) {
 			prev = &entry->node;
 			continue;
 		}
 
-		arp_entry_cleanup(entry, true);
-
-		sys_slist_remove(&arp_pending_entries, prev, &entry->node);
-		sys_slist_prepend(&arp_free_entries, &entry->node);
+		arp_entry_release(&arp_pending_entries, prev, entry, true);
 	}
 
 	if (sys_slist_is_empty(&arp_pending_entries)) {
@@ -1003,15 +1089,59 @@ void net_arp_clear_cache(struct net_if *iface)
 	k_mutex_unlock(&arp_mutex);
 }
 
+bool net_arp_entry_rm(struct net_if *iface, const struct net_in_addr *addr)
+{
+	sys_snode_t *prev = NULL;
+	struct arp_entry *entry;
+	bool removed = false;
+
+	k_mutex_lock(&arp_mutex, K_FOREVER);
+
+	entry = arp_entry_find(&arp_table, iface, addr, &prev);
+	if (entry != NULL) {
+		arp_entry_release(&arp_table, prev, entry, false);
+		removed = true;
+		goto out;
+	}
+
+	/* The address may still be waiting to be resolved, in which case the
+	 * packets queued on it are dropped along with the entry. The walk
+	 * above left prev pointing into the resolved list, so start over.
+	 */
+	prev = NULL;
+
+	entry = arp_entry_find(&arp_pending_entries, iface, addr, &prev);
+	if (entry != NULL) {
+		arp_entry_release(&arp_pending_entries, prev, entry, true);
+		removed = true;
+
+		if (sys_slist_is_empty(&arp_pending_entries)) {
+			k_work_cancel_delayable(&arp_request_timer);
+		}
+	}
+
+out:
+	k_mutex_unlock(&arp_mutex);
+
+	return removed;
+}
+
 int net_arp_clear_pending(struct net_if *iface, struct net_in_addr *dst)
 {
-	struct arp_entry *entry = arp_entry_find_pending(iface, dst);
+	struct arp_entry *entry;
 
+	k_mutex_lock(&arp_mutex, K_FOREVER);
+
+	entry = arp_entry_get_pending(iface, dst);
 	if (!entry) {
+		k_mutex_unlock(&arp_mutex);
 		return -ENOENT;
 	}
 
 	arp_entry_cleanup(entry, true);
+	sys_slist_prepend(&arp_free_entries, &entry->node);
+
+	k_mutex_unlock(&arp_mutex);
 
 	return 0;
 }
@@ -1037,15 +1167,24 @@ void net_arp_init(void)
 {
 	int i;
 
+	/* Start from a known state so that calling this more than once, as a
+	 * test does to get a clean cache, rebuilds the lists instead of
+	 * linking the same entries into them again.
+	 */
+	sys_slist_init(&arp_free_entries);
+	sys_slist_init(&arp_pending_entries);
+	sys_slist_init(&arp_table);
+
 	for (i = 0; i < CONFIG_NET_ARP_TABLE_SIZE; i++) {
 		/* Inserting entry as free with initialised packet queue */
 		k_fifo_init(&arp_entries[i].pending_queue);
+		arp_entries[i].pending_count = 0;
 		sys_slist_prepend(&arp_free_entries, &arp_entries[i].node);
 	}
 
 #if defined(CONFIG_NET_ARP_GRATUITOUS_TRANSMISSION)
-	k_work_reschedule(&arp_gratuitous_work,
-			  K_SECONDS(CONFIG_NET_ARP_GRATUITOUS_INTERVAL));
+	net_work_reschedule(&arp_gratuitous_work,
+			    K_SECONDS(CONFIG_NET_ARP_GRATUITOUS_INTERVAL));
 #endif /* defined(CONFIG_NET_ARP_GRATUITOUS_TRANSMISSION) */
 }
 

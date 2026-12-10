@@ -6,11 +6,11 @@
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/init.h>
+#include <zephyr/logging/log.h>
 #include <zephyr/drivers/interrupt_controller/riscv_aia.h>
 #include <zephyr/drivers/interrupt_controller/riscv_aplic_direct.h>
 #include <zephyr/arch/riscv/icsr.h>
 #include <zephyr/arch/riscv/irq.h>
-#include <zephyr/logging/log.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/sw_isr_table.h>
 #include <zephyr/irq.h>
@@ -47,7 +47,7 @@ static inline uint32_t hart_and_prio_to_target(uint32_t hart_id, uint32_t prio)
 	return (hart_id << APLIC_TARGET_HART_SHIFT) | (prio & APLIC_IPRIO_MASK);
 }
 
-int riscv_aplic_direct_mode_enable(const struct device *dev, bool enable)
+void riscv_aplic_direct_mode_enable(const struct device *dev, bool enable)
 {
 	const struct aplic_cfg *cfg = dev->config;
 	struct aplic_data *data = dev->data;
@@ -63,8 +63,6 @@ int riscv_aplic_direct_mode_enable(const struct device *dev, bool enable)
 	wr32(cfg->base, APLIC_DOMAINCFG, v);
 
 	k_spin_unlock(&data->lock, key);
-
-	return 0;
 }
 
 int riscv_aplic_is_enabled(uint32_t local_irq)
@@ -72,9 +70,7 @@ int riscv_aplic_is_enabled(uint32_t local_irq)
 	const struct device *dev = riscv_aplic_get_dev();
 	const struct aplic_cfg *cfg = dev->config;
 
-	if (local_irq == 0 || local_irq > cfg->num_sources) {
-		return 0;
-	}
+	__ASSERT_NO_MSG(IN_RANGE(local_irq, 1, cfg->num_sources));
 
 	const uint32_t setie_offset = APLIC_SETIE_BASE + local_irq_to_reg_offset(local_irq);
 	const uint32_t setie_value = rd32(cfg->base, setie_offset);
@@ -82,22 +78,17 @@ int riscv_aplic_is_enabled(uint32_t local_irq)
 	return !!(setie_value & local_irq_to_reg_bitpos(local_irq));
 }
 
-int riscv_aplic_set_priority(const struct device *dev, uint32_t local_irq, uint32_t prio)
+void riscv_aplic_set_priority(const struct device *dev, uint32_t local_irq, uint32_t prio)
 {
 	const struct aplic_cfg *cfg = dev->config;
 	struct aplic_data *data = dev->data;
 
-	if (local_irq == 0U || local_irq > cfg->num_sources) {
-		return -EINVAL;
-	}
+	__ASSERT_NO_MSG(IN_RANGE(local_irq, 1, cfg->num_sources));
 
 	uint32_t target_offset = aplic_target_off(local_irq);
 
 	if (prio > cfg->max_prio) {
-		LOG_WRN("AIA-APLIC-Direct: Invalid priority specified (irq %u, prio %u, max_prio "
-			"%u)",
-			local_irq, prio, cfg->max_prio);
-		return -EINVAL;
+		prio = cfg->max_prio;
 	}
 
 	k_spinlock_key_t key = k_spin_lock(&data->lock);
@@ -114,23 +105,17 @@ int riscv_aplic_set_priority(const struct device *dev, uint32_t local_irq, uint3
 	wr32(cfg->base, target_offset, hart_and_prio_to_target(hart_id, prio));
 
 	k_spin_unlock(&data->lock, key);
-
-	return 0;
 }
 
 #if defined(CONFIG_RISCV_APLIC_DIRECT_IRQ_AFFINITY)
-int riscv_aplic_irq_set_affinity(const struct device *dev, uint32_t local_irq, uint32_t hart_id)
+void riscv_aplic_irq_set_affinity(const struct device *dev, uint32_t local_irq, uint32_t hart_id)
 {
 	const struct aplic_cfg *cfg = dev->config;
 	struct aplic_data *data = dev->data;
 
-	if ((local_irq == 0) || (local_irq > cfg->num_sources)) {
-		return -EINVAL;
-	}
+	__ASSERT_NO_MSG(IN_RANGE(local_irq, 1, cfg->num_sources));
 
-	if (hart_id >= arch_num_cpus()) {
-		return -EINVAL;
-	}
+	__ASSERT_NO_MSG(hart_id < arch_num_cpus());
 
 	uint32_t target_offset = aplic_target_off(local_irq);
 
@@ -141,8 +126,6 @@ int riscv_aplic_irq_set_affinity(const struct device *dev, uint32_t local_irq, u
 	wr32(cfg->base, target_offset, hart_and_prio_to_target(hart_id, prio));
 
 	k_spin_unlock(&data->lock, key);
-
-	return 0;
 }
 #endif
 
@@ -156,14 +139,27 @@ const struct device *riscv_aplic_get_saved_dev(void)
 	return save_dev[arch_curr_cpu()->id];
 }
 
+void z_riscv_log_saved_info(unsigned long cause)
+{
+	if (cause == (IS_ENABLED(CONFIG_RISCV_S_MODE) ? RISCV_IRQ_SEXT : RISCV_IRQ_MEXT)) {
+		unsigned int irq = riscv_aplic_get_saved_irq();
+		const struct device *dev = riscv_aplic_get_saved_dev();
+
+		LOG_ERR("APLIC interrupt line causing the IRQ: %u (%p)", irq, dev);
+	}
+}
+
 void aplic_irq_handler(const struct device *dev)
 {
+	DEVICE_DT_ASSUME_ANY(dev, riscv_aplic);
+
 	const struct aplic_cfg *cfg = dev->config;
 	const struct _isr_table_entry *ite;
 
 	/* Claim the interrupt - Clears pending bit if possible */
 	const uint32_t claimi_offset = aplic_claimi_off(arch_proc_id());
-	const uint32_t local_irq = rd32(cfg->base, claimi_offset) >> APLIC_INTERRUPT_IDENTITY_SHIFT;
+	const uint32_t claimi = rd32(cfg->base, claimi_offset);
+	const uint32_t local_irq = claimi >> APLIC_INTERRUPT_IDENTITY_SHIFT;
 
 	/*
 	 * Save IRQ in save_irq. To be used, if need be, by
@@ -171,6 +167,11 @@ void aplic_irq_handler(const struct device *dev)
 	 * as IRQ number held by the claim_complete register is
 	 * cleared upon read.
 	 */
+#ifdef CONFIG_RISCV_NESTED_INTERRUPTS
+	const uint32_t outer_irq = save_irq[arch_curr_cpu()->id];
+	const struct device *outer_dev = save_dev[arch_curr_cpu()->id];
+#endif /* CONFIG_RISCV_NESTED_INTERRUPTS */
+
 	save_irq[arch_curr_cpu()->id] = local_irq;
 	save_dev[arch_curr_cpu()->id] = dev;
 
@@ -183,13 +184,37 @@ void aplic_irq_handler(const struct device *dev)
 		z_irq_spurious(NULL);
 	}
 
+#ifdef CONFIG_RISCV_NESTED_INTERRUPTS
+	const uint32_t thres_offset = aplic_ithreshold_off(arch_proc_id());
+	const uint32_t outer_thres = rd32(cfg->base, thres_offset);
+
+	/*
+	 * The threshold masks this priority number and above, so only a more
+	 * urgent source can preempt. It also holds back a level triggered
+	 * source, which the claim does not clear.
+	 */
+	wr32(cfg->base, thres_offset, claimi & APLIC_IPRIO_MASK);
+	arch_irq_unlock(RV_STATUS_IE);
+#endif /* CONFIG_RISCV_NESTED_INTERRUPTS */
+
 	/* Call the corresponding IRQ handler in _sw_isr_table */
 	ite = &cfg->isr_table[local_irq];
 	ite->isr(ite->arg);
+
+#ifdef CONFIG_RISCV_NESTED_INTERRUPTS
+	/* Undo the above in the opposite order */
+	(void)arch_irq_lock();
+	wr32(cfg->base, thres_offset, outer_thres);
+
+	save_irq[arch_curr_cpu()->id] = outer_irq;
+	save_dev[arch_curr_cpu()->id] = outer_dev;
+#endif /* CONFIG_RISCV_NESTED_INTERRUPTS */
 }
 
 int aplic_direct_init(const struct device *dev)
 {
+	DEVICE_DT_ASSUME_ANY(dev, riscv_aplic);
+
 	const struct aplic_cfg *cfg = dev->config;
 
 	riscv_aplic_domain_enable(dev, true);

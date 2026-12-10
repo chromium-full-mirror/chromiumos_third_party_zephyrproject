@@ -45,9 +45,12 @@ LOG_MODULE_REGISTER(sy1xx_mac, CONFIG_ETHERNET_LOG_LEVEL);
 /* Clock divider mask */
 #define SY1XX_MAC_CTRL_CLK_DIV_MASK (0x3)
 
-#define MAX_MAC_PACKET_LEN      1600
-#define MAX_TX_RETRIES          5
-#define RECEIVE_GRACE_TIME_MSEC 1
+#define MAX_MAC_PACKET_LEN         1600
+#define SY1XX_MAC_RX_TIMESTAMP_SIZE 8
+#define SY1XX_MAC_RX_STATUS_SIZE    1
+#define SY1XX_MAC_RX_METADATA_SIZE  (SY1XX_MAC_RX_TIMESTAMP_SIZE + SY1XX_MAC_RX_STATUS_SIZE)
+#define MAX_TX_RETRIES             5
+#define RECEIVE_GRACE_TIME_MSEC    1
 
 #define SY1XX_ETH_STACK_SIZE      4096
 #define SY1XX_ETH_THREAD_PRIORITY K_PRIO_PREEMPT(0)
@@ -110,6 +113,8 @@ static void sy1xx_mac_rx_thread_entry(void *p1, void *p2, void *p3);
 
 static int sy1xx_mac_initialize(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct sy1xx_mac_dev_config *cfg = (struct sy1xx_mac_dev_config *)dev->config;
 	struct sy1xx_mac_dev_data *data = (struct sy1xx_mac_dev_data *)dev->data;
 	int ret;
@@ -171,6 +176,8 @@ static void sy1xx_mac_set_mac_addr(const struct device *dev)
 
 static int sy1xx_mac_start(const struct device *dev, struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct sy1xx_mac_dev_config *cfg = (struct sy1xx_mac_dev_config *)dev->config;
 	struct sy1xx_mac_dev_data *data = (struct sy1xx_mac_dev_data *)dev->data;
 
@@ -196,6 +203,8 @@ static int sy1xx_mac_start(const struct device *dev, struct net_if *iface __unus
 
 static int sy1xx_mac_stop(const struct device *dev, struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct sy1xx_mac_dev_data *data = (struct sy1xx_mac_dev_data *)dev->data;
 
 	k_thread_suspend(&data->rx_data_thread);
@@ -206,6 +215,9 @@ static void phy_link_state_changed(const struct device *pdev, struct phy_link_st
 				   void *user_data)
 {
 	const struct device *dev = (const struct device *)user_data;
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct sy1xx_mac_dev_data *const data = dev->data;
 	const struct sy1xx_mac_dev_config *const cfg = dev->config;
 	bool is_up;
@@ -279,6 +291,9 @@ static void phy_link_state_changed(const struct device *pdev, struct phy_link_st
 static void sy1xx_mac_iface_init(struct net_if *iface)
 {
 	const struct device *dev = net_if_get_device(iface);
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct sy1xx_mac_dev_config *cfg = (struct sy1xx_mac_dev_config *)dev->config;
 	struct sy1xx_mac_dev_data *const data = dev->data;
 
@@ -320,6 +335,8 @@ static int sy1xx_mac_set_config(const struct device *dev,
 				enum ethernet_config_type type,
 				const struct ethernet_config *config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct sy1xx_mac_dev_data *data = (struct sy1xx_mac_dev_data *)dev->data;
 	int ret = 0;
 
@@ -342,6 +359,8 @@ static int sy1xx_mac_set_config(const struct device *dev,
 static const struct device *sy1xx_mac_get_phy(const struct device *dev,
 					      struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct sy1xx_mac_dev_config *const cfg = dev->config;
 
 	return cfg->phy_dev;
@@ -407,15 +426,23 @@ static int sy1xx_mac_low_level_receive(const struct device *dev, uint8_t *rx, ui
 
 	/* rx udma is ready */
 	bytes_transferred = SY1XX_UDMA_READ_REG(cfg->base_addr, SY1XX_UDMA_CFG_REG) & 0x0000ffff;
-	if (bytes_transferred) {
-		/* message received, copy data */
-		memcpy(rx, data->dma_buffers->rx, bytes_transferred);
-		*len = bytes_transferred;
-		ret = 0;
-	} else {
+	if (bytes_transferred == 0) {
 		/* no data, should never happen */
 		SY1XX_UDMA_CANCEL_RX(cfg->base_addr);
 		ret = -EINVAL;
+	} else if (bytes_transferred < SY1XX_MAC_RX_METADATA_SIZE +
+		   NET_ETH_MINIMAL_FRAME_SIZE) {
+		LOG_ERR("rx frame too short (%u bytes)", bytes_transferred);
+		ret = -EINVAL;
+	} else {
+		/*
+		 * The MAC appends its internal RTC timestamp and RX status to every
+		 * received frame. Do not pass this MAC-specific metadata to the
+		 * Ethernet stack.
+		 */
+		*len = bytes_transferred - SY1XX_MAC_RX_METADATA_SIZE;
+		memcpy(rx, data->dma_buffers->rx, *len);
+		ret = 0;
 	}
 
 	/* start new reception */
@@ -426,6 +453,8 @@ static int sy1xx_mac_low_level_receive(const struct device *dev, uint8_t *rx, ui
 
 static int sy1xx_mac_send(const struct device *dev, struct net_pkt *pkt)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct sy1xx_mac_dev_data *const data = dev->data;
 	int ret;
 	uint32_t retries_left;
@@ -496,6 +525,9 @@ static int sy1xx_mac_receive_data(const struct device *dev, uint8_t *rx, uint16_
 static void sy1xx_mac_rx_thread_entry(void *p1, void *p2, void *p3)
 {
 	const struct device *dev = p1;
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct sy1xx_mac_dev_data *const data = dev->data;
 	int ret;
 
@@ -518,7 +550,7 @@ static void sy1xx_mac_rx_thread_entry(void *p1, void *p2, void *p3)
 	}
 }
 
-const struct ethernet_api sy1xx_mac_driver_api = {
+DEVICE_API(ethernet, sy1xx_mac_driver_api) = {
 	.start = sy1xx_mac_start,
 	.stop = sy1xx_mac_stop,
 	.iface_api.init = sy1xx_mac_iface_init,

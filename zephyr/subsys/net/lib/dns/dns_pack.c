@@ -13,18 +13,10 @@
 
 #include "dns_internal.h"
 
-static inline uint16_t dns_strlen(const char *str)
-{
-	if (str == NULL) {
-		return 0;
-	}
-	return (uint16_t)strlen(str);
-}
-
 int dns_msg_pack_qname(uint16_t *len, uint8_t *buf, uint16_t size,
 		       const char *domain_name)
 {
-	uint16_t dn_size;
+	size_t dn_size;
 	uint16_t lb_start;
 	uint16_t lb_index;
 	uint16_t lb_size;
@@ -34,24 +26,48 @@ int dns_msg_pack_qname(uint16_t *len, uint8_t *buf, uint16_t size,
 	lb_index = 1U;
 	lb_size = 0U;
 
-	dn_size = dns_strlen(domain_name);
-	if (dn_size == 0U) {
+	if (domain_name == NULL || domain_name[0] == '\0') {
 		return -EINVAL;
 	}
 
+	dn_size = strlen(domain_name);
+
 	/* traverse the domain name str, including the null-terminator :) */
 	for (i = 0U; i < dn_size + 1; i++) {
+		if (lb_index >= DNS_NAME_MAX_SIZE) {
+			/* RFC 1035 ch. 3.1: a name is at most 255 octets */
+			return -EINVAL;
+		}
+
 		if (lb_index >= size) {
 			return -ENOMEM;
 		}
 
 		switch (domain_name[i]) {
 		default:
+			if (lb_size >= DNS_LABEL_MAX_SIZE) {
+				/* RFC 1035 ch. 3.1: a label is at most 63 octets */
+				return -EINVAL;
+			}
+
 			buf[lb_index] = domain_name[i];
 			lb_size += 1U;
 			break;
 		case '.':
+			if (lb_size == 0U && dn_size != 1U) {
+				/* Only the root, ".", has an empty label */
+				return -EINVAL;
+			}
+
 			buf[lb_start] = lb_size;
+			if (i == (dn_size - 1U)) {
+				/* A trailing dot explicitly represents the root label. */
+				if (lb_size > 0U) {
+					buf[lb_index++] = 0U;
+				}
+				*len = lb_index;
+				return 0;
+			}
 			lb_size = 0U;
 			lb_start = lb_index;
 			break;
@@ -98,7 +114,7 @@ static int skip_fqdn(uint8_t *answer, int buf_sz)
 				return -EINVAL;
 			}
 			break;
-		} else if (answer[i] < DNS_LABEL_MAX_SIZE) {
+		} else if (answer[i] <= DNS_LABEL_MAX_SIZE) {
 			i += answer[i] + 1;
 		} else {
 			return -EINVAL;

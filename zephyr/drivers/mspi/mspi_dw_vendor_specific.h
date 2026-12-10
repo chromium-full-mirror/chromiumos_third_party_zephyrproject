@@ -47,6 +47,15 @@ static inline void vendor_specific_resume(const struct device *dev)
 	} while (rxftlr != rxftlr_mod);
 }
 
+static inline void vendor_specific_dev_config(const struct device *dev,
+					      const enum mspi_dev_cfg_mask param_mask,
+					      const struct mspi_dev_cfg *cfg)
+{
+	ARG_UNUSED(dev);
+	ARG_UNUSED(param_mask);
+	ARG_UNUSED(cfg);
+}
+
 static inline void vendor_specific_irq_clear(const struct device *dev)
 {
 	ARG_UNUSED(dev);
@@ -100,6 +109,66 @@ static inline int vendor_specific_xip_disable(const struct device *dev,
 #elif DT_HAS_COMPAT_STATUS_OKAY(nordic_nrf_mspi)
 #include <nrfx.h>
 
+/* Elastic buffer support. Used to handle PVT variation on the MSPI PADs when
+ * in Controller mode.
+ */
+/* Check whether an nrf_mspi peripheral uses elatstic buffer and is controller */
+#define NRF_MSPI_EB_ENABLED(inst)					       \
+	UTIL_AND(DT_INST_PROP_OR(inst, nordic_enable_elastic_buffer, 0),	       \
+		 DT_INST_ENUM_HAS_VALUE(inst, op_mode,			       \
+					mspi_op_mode_controller))
+#define NRF_MSPI_EB_OR(inst) NRF_MSPI_EB_ENABLED(inst) ||
+#define NRF_MSPI_EB_USED (DT_INST_FOREACH_STATUS_OKAY(NRF_MSPI_EB_OR) 0)
+
+/* Check the correct PORT is being used */
+#define NRF_MSPI_EB_ADDR(inst)						       \
+	COND_CODE_1(DT_INST_NODE_HAS_PROP(inst, nordic_hspadctrl),	       \
+		(DT_REG_ADDR(DT_INST_PHANDLE(inst, nordic_hspadctrl))), (0))
+
+#define NRF_MSPI_EB_SUPPORTED(inst)					       \
+	COND_CODE_1(DT_INST_NODE_HAS_PROP(inst, nordic_hspadctrl),	       \
+		(DT_PROP(DT_INST_PHANDLE(inst, nordic_hspadctrl),	       \
+			 hspadctrl_supported)), (0))
+
+#define NRF_MSPI_EB_ASSERT_PSEL(node_id, prop, idx, port)		       \
+	BUILD_ASSERT(NRF_GET_PIN(DT_PROP_BY_IDX(node_id, prop, idx)) ==        \
+		      NRF_PIN_DISCONNECTED ||				       \
+		     NRF_GET_PORT(DT_PROP_BY_IDX(node_id, prop, idx)) == (port), \
+		"nordic,enable-elastic-buffer needs every MSPI pin routed to the GPIO"\
+		" port that nordic,hspadctrl points at");
+
+#define NRF_MSPI_EB_ASSERT_PINS(inst)					       \
+	IF_ENABLED(UTIL_AND(DT_INST_PINCTRL_HAS_IDX(inst, 0),		       \
+			    DT_INST_NODE_HAS_PROP(inst, nordic_hspadctrl)),    \
+		(DT_FOREACH_CHILD_VARGS(DT_INST_PHANDLE(inst, pinctrl_0),      \
+					DT_FOREACH_PROP_ELEM_VARGS, psels,     \
+					NRF_MSPI_EB_ASSERT_PSEL,		       \
+					DT_PROP(DT_INST_PHANDLE(inst,	       \
+						nordic_hspadctrl), port))))
+
+#define NRF_MSPI_EB_DATA_INIT(inst)					       \
+	IF_ENABLED(NRF_MSPI_EB_ENABLED(inst),				       \
+		(.eb_regs = (NRF_GPIOHSPADCTRL_Type *)NRF_MSPI_EB_ADDR(inst),   \
+		 .eb_index = DT_INST_PROP_OR(inst, nordic_hspadctrl_index, 0), \
+		 .eb_rx_delay = DT_INST_PROP_OR(inst, nordic_eb_rx_delay, 0),))
+
+#define NRF_MSPI_EB_ASSERTS(inst)					       \
+	IF_ENABLED(NRF_MSPI_EB_ENABLED(inst), (				       \
+		BUILD_ASSERT(NRF_MSPI_EB_SUPPORTED(inst),		       \
+			"nordic,enable-elastic-buffer needs nordic,hspadctrl to point"\
+			" at a GPIO port that has hspadctrl-supported");       \
+		BUILD_ASSERT(DT_INST_NODE_HAS_PROP(inst, nordic_hspadctrl_index)\
+			     && DT_INST_NODE_HAS_PROP(inst, nordic_eb_rx_delay)\
+			     && DT_INST_NODE_HAS_PROP(inst, rx_sample_delay_initial), \
+			"nordic,enable-elastic-buffer needs nordic,hspadctrl-index,"  \
+			" nordic,eb-rx-delay and rx-sample-delay-initial");    \
+		NRF_MSPI_EB_ASSERT_PINS(inst)))
+
+#if NRF_MSPI_EB_USED
+/* Apply the elastic buffer configuration. */
+static void nrf_mspi_eb_apply(const struct device *dev, bool check_delays);
+#endif
+
 static inline void vendor_specific_init(const struct device *dev)
 {
 	const struct mspi_dw_config *config = dev->config;
@@ -110,6 +179,20 @@ static inline void vendor_specific_init(const struct device *dev)
 
 	preg->INTENSET = BIT(MSPI_INTENSET_CORE_Pos)
 		       | BIT(MSPI_INTENSET_DMADONE_Pos);
+}
+
+static inline void vendor_specific_dev_config(const struct device *dev,
+					      const enum mspi_dev_cfg_mask param_mask,
+					      const struct mspi_dev_cfg *cfg)
+{
+	ARG_UNUSED(param_mask);
+	ARG_UNUSED(cfg);
+
+#if NRF_MSPI_EB_USED
+	nrf_mspi_eb_apply(dev, true);
+#else
+	ARG_UNUSED(dev);
+#endif
 }
 
 static inline void vendor_specific_suspend(const struct device *dev)
@@ -127,6 +210,13 @@ static inline void vendor_specific_resume(const struct device *dev)
 
 	preg->ENABLE = 1;
 
+#if NRF_MSPI_EB_USED
+	/* GPIOHSPADCTRL is a separate peripheral and pinctrl puts the pads into
+	 * their sleep state while suspended, so the buffer is set up again
+	 * rather than assumed to have kept its configuration.
+	 */
+	nrf_mspi_eb_apply(dev, false);
+#endif
 }
 
 static inline void vendor_specific_irq_clear(const struct device *dev)
@@ -193,24 +283,113 @@ typedef struct {
 
 /* Number of jobs needed for transmit transaction */
 #define MAX_NUM_JOBS 5
+#endif /* defined(CONFIG_MSPI_DMA) */
 
 /* Vendor-specific data structure for Nordic MSPI */
 typedef struct {
-	MSPI_TRANSFER_LIST_Type *transfer_list;
-	EVDMA_JOB_Type *joblist;
+	/* NULL when this instance does not use the elastic buffer */
+	NRF_GPIOHSPADCTRL_Type *eb_regs;
+	uint8_t eb_index;
+	uint8_t eb_rx_delay;
+#if defined(CONFIG_MSPI_DMA)
+	struct {
+		MSPI_TRANSFER_LIST_Type *transfer_list;
+		EVDMA_JOB_Type *joblist;
+	};
+#endif
 } nordic_mspi_vendor_data_t;
 
 /* Static allocation macros for vendor-specific data */
-#define VENDOR_SPECIFIC_DATA_DEFINE(inst) \
-	static MSPI_TRANSFER_LIST_Type mspi_dw_##inst##_transfer_list; \
-	static EVDMA_JOB_Type mspi_dw_##inst##_joblist[MAX_NUM_JOBS]; \
+#define VENDOR_SPECIFIC_DATA_DEFINE(inst)				       \
+	IF_ENABLED(CONFIG_MSPI_DMA,					       \
+		(static MSPI_TRANSFER_LIST_Type mspi_dw_##inst##_transfer_list; \
+		 static EVDMA_JOB_Type mspi_dw_##inst##_joblist[MAX_NUM_JOBS];))\
+	NRF_MSPI_EB_ASSERTS(inst)					       \
 	static const nordic_mspi_vendor_data_t mspi_dw_##inst##_vendor_data = { \
-		.transfer_list = &mspi_dw_##inst##_transfer_list, \
-		.joblist = &mspi_dw_##inst##_joblist[0] \
+		IF_ENABLED(CONFIG_MSPI_DMA,				       \
+			(.transfer_list = &mspi_dw_##inst##_transfer_list,      \
+			 .joblist = &mspi_dw_##inst##_joblist[0],))	       \
+		NRF_MSPI_EB_DATA_INIT(inst)				       \
 	};
 
 #define VENDOR_SPECIFIC_DATA_GET(inst) (void *)&mspi_dw_##inst##_vendor_data
 
+#if NRF_MSPI_EB_USED
+/* Apply the elastic buffer configuration. */
+static void nrf_mspi_eb_apply(const struct device *dev, bool check_delays)
+{
+	const struct mspi_dw_config *config = dev->config;
+	const nordic_mspi_vendor_data_t *vendor_data = config->vendor_specific_data;
+	struct mspi_dw_data *dev_data = dev->data;
+	uint32_t sck_phase;
+	uint32_t ctrl;
+	bool cpol;
+	bool cpha;
+
+	/* NULL unless the instance is a controller that uses the buffer */
+	if (vendor_data->eb_regs == NULL) {
+		return;
+	}
+
+	cpol = (dev_data->ctrlr0 & CTRLR0_SCPOL_BIT) != 0;
+	cpha = (dev_data->ctrlr0 & CTRLR0_SCPH_BIT) != 0;
+
+	/* The feedback clock is always used inverted, so the buffer takes the
+	 * edge opposite to the one the configured polarity and phase sample on,
+	 * which is the rising edge when the two agree. The polarity and phase
+	 * themselves are programmed to match the core.
+	 */
+	sck_phase = (cpol == cpha) ? GPIOHSPADCTRL_CTRL_SCKPHASE_Falling
+				   : GPIOHSPADCTRL_CTRL_SCKPHASE_Rising;
+
+	ctrl = FIELD_PREP(GPIOHSPADCTRL_CTRL_RXDELAY_Msk, vendor_data->eb_rx_delay) |
+	       FIELD_PREP(GPIOHSPADCTRL_CTRL_SCKPHASE_Msk, sck_phase) |
+	       FIELD_PREP(GPIOHSPADCTRL_CTRL_OUTPUTCPOL_Msk, cpol) |
+	       FIELD_PREP(GPIOHSPADCTRL_CTRL_OUTPUTCHPA_Msk, cpha) |
+	       FIELD_PREP(GPIOHSPADCTRL_CTRL_CSNPOL_Msk, GPIOHSPADCTRL_CTRL_CSNPOL_LOW) |
+	       FIELD_PREP(GPIOHSPADCTRL_CTRL_SCKFBPADEN_Msk, GPIOHSPADCTRL_CTRL_SCKFBPADEN_Enabled);
+
+	vendor_data->eb_regs->CTRL[vendor_data->eb_index] = ctrl;
+
+	/* DATAENABLE/SCKEN must be set in a separate AHB transaction */
+	ctrl |= FIELD_PREP(GPIOHSPADCTRL_CTRL_DATAENABLE_Msk,
+			   GPIOHSPADCTRL_CTRL_DATAENABLE_Enabled) |
+		FIELD_PREP(GPIOHSPADCTRL_CTRL_SCKEN_Msk, GPIOHSPADCTRL_CTRL_SCKEN_Enabled);
+
+	vendor_data->eb_regs->CTRL[vendor_data->eb_index] = ctrl;
+
+	if (!check_delays) {
+		return;
+	}
+
+	/* With CPHA set, the buffer only covers a round trip delay of up to half
+	 * an SCK period. A full period needs CPOL and CPHA swapped relative to
+	 * the core plus a wait cycle inserted, which is not implemented.
+	 */
+	if (cpha) {
+		LOG_WRN("Elastic buffer with CPHA=1 currently only covers a round trip "
+			"delay of up to half an SCK period");
+	}
+
+	/* The core has to sample after the buffer has released the data, which
+	 * takes RXDELAY plus two cycles of fixed pipeline, but before the next
+	 * SCK cycle overwrites it.
+	 */
+	if (dev_data->baudr != 0) {
+		uint32_t rsd_min = vendor_data->eb_rx_delay + 3;
+		uint32_t rsd_max = vendor_data->eb_rx_delay + 2 + dev_data->baudr;
+
+		if (dev_data->rx_sample_dly < rsd_min || dev_data->rx_sample_dly > rsd_max) {
+			LOG_WRN("RX sample delay %u outside [%u, %u] expected "
+				"for elastic buffer delay %u",
+				dev_data->rx_sample_dly, rsd_min, rsd_max,
+				vendor_data->eb_rx_delay);
+		}
+	}
+}
+#endif /* NRF_MSPI_EB_USED */
+
+#if defined(CONFIG_MSPI_DMA)
 static inline void vendor_specific_start_dma_xfer(const struct device *dev)
 {
 	struct mspi_dw_data *dev_data = dev->data;
@@ -322,6 +501,114 @@ static inline bool vendor_specific_read_dma_irq(const struct device *dev)
 }
 #endif /*defined(CONFIG_MSPI_DMA)*/
 
+#elif DT_HAS_COMPAT_STATUS_OKAY(alif_ensemble_ospi)
+#include <zephyr/drivers/clock_control.h>
+
+/* Register of the AES block in front of the SSI core */
+#define ALIF_OSPI_AES_RXDS_DELAY	0x20U
+
+#define ALIF_OSPI_RXDS_DELAY_0_MASK	GENMASK(4, 0)
+#define ALIF_OSPI_RXDS_DELAY_1_MASK	GENMASK(12, 8)
+
+BUILD_ASSERT(!IS_ENABLED(CONFIG_MSPI_DMA), "Alif Ensemble OSPI does not support MSPI DMA");
+
+struct alif_ospi_vendor_data {
+	/* Mapped address of the AES block, set in vendor_specific_init() */
+	mm_reg_t *aes;
+	uintptr_t aes_phys;
+	size_t aes_size;
+	const struct device *clk_dev;
+	clock_control_subsys_t clk_id;
+	uint8_t rxds_delay;
+};
+
+#define VENDOR_SPECIFIC_DATA_DEFINE(inst)					\
+	static mm_reg_t mspi_dw_##inst##_aes;					\
+	static const struct alif_ospi_vendor_data mspi_dw_##inst##_vendor_data = { \
+		.aes = &mspi_dw_##inst##_aes,					\
+		.aes_phys = DT_INST_REG_ADDR_BY_NAME(inst, wrapper),		\
+		.aes_size = DT_INST_REG_SIZE_BY_NAME(inst, wrapper),		\
+		.clk_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(inst)),		\
+		.clk_id = (clock_control_subsys_t)DT_INST_CLOCKS_CELL(inst, clkid), \
+		.rxds_delay = DT_INST_PROP(inst, alif_rxds_delay),		\
+	}
+
+#define VENDOR_SPECIFIC_DATA_GET(inst) (void *)&mspi_dw_##inst##_vendor_data
+
+static inline void vendor_specific_init(const struct device *dev)
+{
+	const struct mspi_dw_config *config = dev->config;
+	const struct alif_ospi_vendor_data *vendor_data = config->vendor_specific_data;
+
+	device_map(vendor_data->aes, vendor_data->aes_phys, vendor_data->aes_size,
+		   K_MEM_CACHE_NONE);
+}
+
+static inline void vendor_specific_suspend(const struct device *dev)
+{
+	const struct mspi_dw_config *config = dev->config;
+	const struct alif_ospi_vendor_data *vendor_data = config->vendor_specific_data;
+	int rc;
+
+	rc = clock_control_off(vendor_data->clk_dev, vendor_data->clk_id);
+	if (rc < 0) {
+		LOG_ERR("Cannot disable the OSPI clock (%d)", rc);
+	}
+}
+
+static inline void vendor_specific_resume(const struct device *dev)
+{
+	const struct mspi_dw_config *config = dev->config;
+	const struct alif_ospi_vendor_data *vendor_data = config->vendor_specific_data;
+	int rc;
+
+	rc = clock_control_on(vendor_data->clk_dev, vendor_data->clk_id);
+	if (rc < 0) {
+		LOG_ERR("Cannot enable the OSPI clock (%d)", rc);
+		return;
+	}
+
+	sys_write32(FIELD_PREP(ALIF_OSPI_RXDS_DELAY_0_MASK, vendor_data->rxds_delay) |
+		    FIELD_PREP(ALIF_OSPI_RXDS_DELAY_1_MASK, vendor_data->rxds_delay),
+		    *vendor_data->aes + ALIF_OSPI_AES_RXDS_DELAY);
+}
+
+static inline void vendor_specific_dev_config(const struct device *dev,
+					      const enum mspi_dev_cfg_mask param_mask,
+					      const struct mspi_dev_cfg *cfg)
+{
+	ARG_UNUSED(dev);
+	ARG_UNUSED(param_mask);
+	ARG_UNUSED(cfg);
+}
+
+static inline void vendor_specific_irq_clear(const struct device *dev)
+{
+	ARG_UNUSED(dev);
+}
+
+static inline int vendor_specific_xip_enable(const struct device *dev,
+					     const struct mspi_dev_id *dev_id,
+					     const struct mspi_memmap_cfg *cfg)
+{
+	ARG_UNUSED(dev);
+	ARG_UNUSED(dev_id);
+	ARG_UNUSED(cfg);
+
+	return -ENOTSUP;
+}
+
+static inline int vendor_specific_xip_disable(const struct device *dev,
+					      const struct mspi_dev_id *dev_id,
+					      const struct mspi_memmap_cfg *cfg)
+{
+	ARG_UNUSED(dev);
+	ARG_UNUSED(dev_id);
+	ARG_UNUSED(cfg);
+
+	return 0;
+}
+
 #else /* Supply empty vendor specific macros for generic case */
 
 static inline void vendor_specific_init(const struct device *dev)
@@ -335,6 +622,14 @@ static inline void vendor_specific_suspend(const struct device *dev)
 static inline void vendor_specific_resume(const struct device *dev)
 {
 	ARG_UNUSED(dev);
+}
+static inline void vendor_specific_dev_config(const struct device *dev,
+					      const enum mspi_dev_cfg_mask param_mask,
+					      const struct mspi_dev_cfg *cfg)
+{
+	ARG_UNUSED(dev);
+	ARG_UNUSED(param_mask);
+	ARG_UNUSED(cfg);
 }
 static inline void vendor_specific_irq_clear(const struct device *dev)
 {

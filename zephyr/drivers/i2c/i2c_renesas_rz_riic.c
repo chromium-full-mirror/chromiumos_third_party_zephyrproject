@@ -163,6 +163,8 @@ struct rz_riic_controller_bitrate {
 
 static int i2c_rz_riic_configure(const struct device *dev, uint32_t dev_config)
 {
+	DEVICE_DT_ASSUME_ANY(dev, renesas_rz_riic, renesas_rz_iic);
+
 	const struct i2c_rz_riic_config *config = dev->config;
 	struct i2c_rz_riic_data *data = dev->data;
 	fsp_err_t err;
@@ -211,6 +213,8 @@ static int i2c_rz_riic_configure(const struct device *dev, uint32_t dev_config)
 
 static int i2c_rz_riic_get_config(const struct device *dev, uint32_t *dev_config)
 {
+	DEVICE_DT_ASSUME_ANY(dev, renesas_rz_riic, renesas_rz_iic);
+
 	struct i2c_rz_riic_data *data = (struct i2c_rz_riic_data *const)dev->data;
 	*dev_config = data->dev_config;
 
@@ -222,6 +226,8 @@ static int i2c_rz_riic_get_config(const struct device *dev, uint32_t *dev_config
 static int i2c_rz_riic_transfer(const struct device *dev, struct i2c_msg *msgs, uint8_t num_msgs,
 				uint16_t addr)
 {
+	DEVICE_DT_ASSUME_ANY(dev, renesas_rz_riic, renesas_rz_iic);
+
 	const struct i2c_rz_riic_config *config = dev->config;
 	struct i2c_rz_riic_data *data = (struct i2c_rz_riic_data *const)dev->data;
 	struct i2c_msg *current, *next;
@@ -636,7 +642,9 @@ static DEVICE_API(i2c, i2c_rz_riic_driver_api) = {
 	I2C_RZ_IRQ_CONNECT(index, tei, iic_master_tei_isr);
 
 #define I2C_RZ_EXTENDED_CFG(index)                                                                 \
-	static riic_master_extended_cfg_t g_i2c_controller##index##_extend = {};
+	static riic_master_extended_cfg_t g_i2c_controller##index##_extend = {                     \
+		.p_reg = (void *)DT_INST_REG_ADDR(index),                                          \
+	};
 #endif /* CONFIG_I2C_RENESAS_RZ_IIC */
 
 #define I2C_RZ_RIIC_INIT(index)                                                                    \
@@ -651,7 +659,7 @@ static DEVICE_API(i2c, i2c_rz_riic_driver_api) = {
 		.p_transfer_tx = NULL,                                                             \
 		.p_transfer_rx = NULL,                                                             \
 		.p_callback = i2c_rz_riic_callback,                                                \
-		.p_context = DEVICE_DT_GET(DT_DRV_INST(index)),                                    \
+		.p_context = (void *)DEVICE_DT_GET(DT_DRV_INST(index)),                            \
 		.rxi_irq = DT_INST_IRQ_BY_NAME(index, rxi, irq),                                   \
 		.txi_irq = DT_INST_IRQ_BY_NAME(index, txi, irq),                                   \
 		.tei_irq = DT_INST_IRQ_BY_NAME(index, tei, irq),                                   \

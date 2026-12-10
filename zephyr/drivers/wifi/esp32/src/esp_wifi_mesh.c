@@ -201,8 +201,7 @@ static struct esp_wifi_mesh_config runtime_cfg = {
  * mode. The mesh softAP only ever needs to be open or PSK/SAE-secured, so
  * this covers that practical subset rather than every wifi_security_type.
  */
-static int mesh_authmode_from_security(enum wifi_security_type security,
-					wifi_auth_mode_t *authmode)
+static int mesh_authmode_from_security(enum wifi_security_type security, wifi_auth_mode_t *authmode)
 {
 	switch (security) {
 	case WIFI_SECURITY_TYPE_NONE:
@@ -330,20 +329,25 @@ int esp_wifi_mesh_get_routing_table(struct esp_wifi_mesh_addr *macs, size_t max,
 	return 0;
 }
 
-static void notify_app(enum esp_wifi_mesh_event event, int reason)
+static void notify_app_with_layer(enum esp_wifi_mesh_event event, int reason, int layer)
 {
 	if (app_event_cb == NULL) {
 		return;
 	}
 
 	struct esp_wifi_mesh_event_info info = {
-		.layer = esp_mesh_get_layer(),
+		.layer = (layer >= 0) ? layer : esp_mesh_get_layer(),
 		.is_root = esp_mesh_is_root(),
 		.routing_table_size = esp_mesh_get_routing_table_size(),
 		.reason = reason,
 	};
 
 	app_event_cb(event, &info);
+}
+
+static void notify_app(enum esp_wifi_mesh_event event, int reason)
+{
+	notify_app_with_layer(event, reason, -1);
 }
 
 /* Translate the vendor mesh events into the Zephyr-native callback. */
@@ -387,6 +391,13 @@ static void mesh_event_handler(void *arg, esp_event_base_t base, int32_t event_i
 	case MESH_EVENT_ROUTING_TABLE_REMOVE:
 		notify_app(ESP_WIFI_MESH_EVENT_ROUTING_TABLE_CHANGE, 0);
 		break;
+	case MESH_EVENT_LAYER_CHANGE: {
+		mesh_event_layer_change_t *layer_change = event_data;
+
+		notify_app_with_layer(ESP_WIFI_MESH_EVENT_LAYER_CHANGE, 0,
+				      layer_change != NULL ? layer_change->new_layer : -1);
+		break;
+	}
 	case MESH_EVENT_TODS_STATE: {
 		mesh_event_toDS_state_t *state = event_data;
 
@@ -407,7 +418,21 @@ static void mesh_event_handler(void *arg, esp_event_base_t base, int32_t event_i
 
 int esp_wifi_mesh_start(void)
 {
+	int ret;
+	wifi_mode_t prev_mode;
 	mesh_cfg_t cfg = MESH_INIT_CONFIG_DEFAULT();
+
+	if (esp_wifi_mesh_is_active()) {
+		return -EALREADY;
+	}
+
+	/*
+	 * Save the prev mode to restore back in case of failure.
+	 * Fallback to default NULL mode if the get_mode fails.
+	 */
+	if (esp_wifi_get_mode(&prev_mode) != ESP_OK) {
+		prev_mode = ESP32_WIFI_MODE_NULL;
+	}
 
 	/*
 	 * Self-organized election is driven by router reachability, so the auto
@@ -424,13 +449,15 @@ int esp_wifi_mesh_start(void)
 
 	if (esp_mesh_init() != ESP_OK) {
 		LOG_ERR("esp_mesh_init failed");
-		return -EIO;
+		ret = -EIO;
+		goto err_restore;
 	}
 
 	if (esp_event_handler_register(MESH_EVENT, ESP_EVENT_ANY_ID, mesh_event_handler, NULL) !=
 	    ESP_OK) {
 		LOG_ERR("mesh event register failed");
-		return -EIO;
+		ret = -EIO;
+		goto err_deinit;
 	}
 
 	esp_mesh_set_topology(MESH_TOPO_TREE);
@@ -477,7 +504,8 @@ int esp_wifi_mesh_start(void)
 
 	if (esp_mesh_set_ap_authmode(mesh_authmode) != ESP_OK) {
 		LOG_ERR("failed to set authmode for AP");
-		return -EIO;
+		ret = -EIO;
+		goto err_unregister;
 	}
 
 	cfg.mesh_ap.max_connection = runtime_cfg.max_connections;
@@ -488,7 +516,8 @@ int esp_wifi_mesh_start(void)
 
 	if (cfg_ret != ESP_OK) {
 		LOG_ERR("esp_mesh_set_config failed (0x%x)", cfg_ret);
-		return -EIO;
+		ret = -EIO;
+		goto err_unregister;
 	}
 
 	/*
@@ -508,7 +537,8 @@ int esp_wifi_mesh_start(void)
 
 	if (esp_mesh_start() != ESP_OK) {
 		LOG_ERR("esp_mesh_start failed");
-		return -EIO;
+		ret = -EIO;
+		goto err_unregister;
 	}
 
 	/*
@@ -536,6 +566,13 @@ int esp_wifi_mesh_start(void)
 	esp_mesh_send_block_time(CONFIG_WIFI_ESP32_MESH_SEND_BLOCK_TIME_MS);
 
 	/*
+	 * Nodes booting together can each elect themselves root and then keep
+	 * two separate networks, since the mesh stack allows root conflicts by
+	 * default. Disallowing them makes one root yield and rejoin as a child.
+	 */
+	esp_mesh_allow_root_conflicts(IS_ENABLED(CONFIG_WIFI_ESP32_MESH_ALLOW_ROOT_CONFLICTS));
+
+	/*
 	 * The Wi-Fi station is already started by the driver before the mesh
 	 * stack registers its event handlers, so the mesh misses the initial
 	 * WIFI_EVENT_STA_START that would kick off parent scanning. Wait for the
@@ -552,6 +589,23 @@ int esp_wifi_mesh_start(void)
 	esp_wifi_mesh_dispatch_event(WIFI_EVENT, WIFI_EVENT_STA_START, NULL);
 
 	return 0;
+
+err_unregister:
+	if (esp_event_handler_unregister(MESH_EVENT, ESP_EVENT_ANY_ID, mesh_event_handler) !=
+	    ESP_OK) {
+		LOG_ERR("mesh event unregister failed");
+	}
+
+err_deinit:
+	if (esp_mesh_deinit() != ESP_OK) {
+		LOG_ERR("esp_mesh_deinit failed");
+	}
+	esp_wifi_mesh_set_active(false);
+
+err_restore:
+	(void)esp_wifi_set_mode(prev_mode);
+
+	return ret;
 }
 
 #if !defined(CONFIG_WIFI_ESP32_MESH_IP)

@@ -5,14 +5,6 @@
 menu "STM32WBA Bluetooth configuration"
 	depends on BT_STM32WBA
 
-config BT_STM32WBA_USE_TEMP_BASED_CALIB
-	bool "STM32WBA Radio calibration based on temperature sensor"
-	default y
-	select SENSOR
-	select STM32_TEMP
-	help
-	  Allows the linklayer to calibrate itself on the current temperature read on the ADC4
-
 choice BT_STM32WBA_LIB_CONFIG
 	prompt "STM32WBA Bluetooth library configuration"
 	default BT_STM32WBA_FULL_LIB if \
@@ -60,7 +52,6 @@ config BT_STM32_IPM
 	depends on DT_HAS_ST_STM32WB_RF_ENABLED
 	select USE_STM32_HAL_CORTEX
 	select HAS_STM32LIB
-	select BT_HCI_SETUP
 	help
 	  STM32WB HCI driver using the shared memory transport between
 	  CPU1 and the wireless coprocessor on CPU2.

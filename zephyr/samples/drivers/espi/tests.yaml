@@ -3,11 +3,19 @@ sample:
     master
   name: eSPI driver sample
 tests:
+  sample.drivers.espi.nxp:
+    tags:
+      - drivers
+      - espi
+    platform_allow:
+      - frdm_mcxa577
+    depends_on: espi
+    build_only: true
   sample.drivers.espi:
     tags:
       - drivers
       - espi
-    filter: dt_compat_enabled("intel-rvp,board-power")
+    filter: dt_compat_enabled("intel,rvp-board-power")
     depends_on: espi
     harness: console
     harness_config:
@@ -32,9 +40,7 @@ tests:
         - "espi: Flash channel is ready"
         - "espi: Test eSPI write flash"
         - "espi: 16 write flash transactions completed"
-        - "espi: 16 write flash transactions completed"
         - "espi: Test eSPI read flash"
-        - "espi: 16 read flash transactions completed"
         - "espi: 16 read flash transactions completed"
         - "espi: eSPI test - Handshake with eSPI master..."
         - "espi: 1st phase completed"

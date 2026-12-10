@@ -57,7 +57,7 @@ BUILD_ASSERT(offsetof(struct _isr_table_entry, isr)
 
         The function prepares parser to work.
         Parameters:
-        - intlist_data: The binnary data from intlist section
+        - intlist_data: The binary data from intlist section
         - config: The configuration object
         - log: The logging object, has to have error and debug methods
         """
@@ -194,10 +194,7 @@ BUILD_ASSERT(offsetof(struct _isr_table_entry, isr)
         # Process intlist and write to the tables created
         for irq, flags, sname in intlist["interrupts"]:
             if self.__config.test_isr_direct(flags):
-                if not 0 <= irq - offset < len(vt):
-                    self.__log.error(
-                        f"IRQ {irq - offset} (offset={offset}) exceeds the maximum of {len(vt) - 1}"
-                    )
+                self.__config.check_table_index(irq - offset, offset, nvec)
                 vt[irq - offset] = sname
             else:
                 # Regular interrupt
@@ -209,10 +206,7 @@ BUILD_ASSERT(offsetof(struct _isr_table_entry, isr)
 
                 table_index = self.__config.get_swt_table_index(offset, irq)
 
-                if not 0 <= table_index < len(swt):
-                    self.__log.error(
-                        f"IRQ {table_index} (offset={offset}) exceeds the maximum of {len(swt) - 1}"
-                    )
+                self.__config.check_table_index(table_index, offset, nvec)
                 # Check if the given section name does not repeat outside of current interrupt
                 for i in range(nvec):
                     if i == irq:
@@ -294,6 +288,8 @@ BUILD_ASSERT(offsetof(struct _isr_table_entry, isr)
 
     def __write_shared_handlers(self, fp):
         array_name = self.__config.shared_array_name
+        if not self.__config.check_sym("CONFIG_DYNAMIC_INTERRUPTS"):
+            fp.write("const ")
         fp.write(f"extern struct z_shared_isr_table_entry {array_name}[{self.__nv}];\n")
 
         shared_cnt = self.__config.get_sym('CONFIG_SHARED_IRQ_MAX_NUM_CLIENTS')

@@ -12,6 +12,18 @@
 #endif
 
 /*
+ * xtensa_triple_fault_breadcrumb - record triple fault state for host diagnosis.
+ *
+ * Weak default is a no-op. SoC families that support it link in a strong
+ * override, so the shared vector code stays free of per-SoC #ifdefs.
+ * Called via CALL0; may clobber a2/a3/a4.
+ */
+.weak xtensa_triple_fault_breadcrumb
+.align 4
+xtensa_triple_fault_breadcrumb:
+	ret
+
+/*
  * xtensa_spill_reg_windows
  *
  * Spill all register windows.  Not a C function, enter this via CALL0
@@ -149,6 +161,14 @@ _high_restore_done:
  */
 .global _restore_context
 _restore_context:
+#if defined(CONFIG_XTENSA_LIBC) && !defined(CONFIG_XTENSA_LIBC_DYNAMIC_REENT)
+	/* Update the reentrancy pointer for the new current thread */
+	rsr   a6, ZSR_CPU
+	l32i  a6, a6, ___cpu_t_current_OFFSET
+	addi  a6, a6, _thread_offset_to_reent
+	movi  a7, _reent_ptr
+	s32i  a6, a7, 0
+#endif
 	call0 xtensa_restore_high_regs
 
 	l32i a0, a1, ___xtensa_irq_bsa_t_pc_OFFSET
@@ -185,9 +205,9 @@ _restore_ps_after:
 	FPU_REG_RESTORE
 #endif
 
-#if defined(CONFIG_XTENSA_EAGER_HIFI_SHARING)
-.extern _xtensa_hifi_load
-	call0 _xtensa_hifi_load
+#if defined(CONFIG_XTENSA_EAGER_CP_SHARING)
+.extern _xtensa_cp_load
+	call0 _xtensa_cp_load
 #endif
 
 	ODD_REG_RESTORE a0, a1
@@ -334,12 +354,12 @@ __switch_swap_same_domain:
 	movi a0, _switch_restore_pc
 	s32i a0, a1, ___xtensa_irq_bsa_t_pc_OFFSET
 
-#if defined(CONFIG_XTENSA_EAGER_HIFI_SHARING)
-	call0 _xtensa_hifi_save
-#elif defined(CONFIG_XTENSA_LAZY_HIFI_SHARING)
-	/* Disable HiFi sharing */
+#if defined(CONFIG_XTENSA_EAGER_CP_SHARING)
+	call0 _xtensa_cp_save
+#elif defined(CONFIG_XTENSA_LAZY_CP_SHARING)
+	/* Disable the shared coprocessor */
 	rsr a6, CPENABLE
-	movi a7, ~(1 << XCHAL_CP_ID_AUDIOENGINELX)
+	movi a7, ~(1 << XTENSA_CP_ID)
 	and a6, a6, a7
 	wsr a6, CPENABLE
 #endif
@@ -456,7 +476,8 @@ DEF_EXCINT XCHAL_NMILEVEL, _handle_excint, xtensa_nmi_c
 DEF_EXCINT XCHAL_DEBUGLEVEL, _handle_excint, xtensa_debugint_c
 #endif
 
-#ifdef CONFIG_XTENSA_EMULATE_UNSUPPORTED_UNSIGNED_LOAD_STORE
+#if defined(CONFIG_XTENSA_EMULATE_UNSUPPORTED_UNSIGNED_LOAD_STORE) || \
+	defined(CONFIG_XTENSA_SMALL_VECTOR_TABLE_ENTRY)
 #include "emulate_load_store.S"
 .pushsection .iram.text, "ax"
 _Level1RealVectorExtended:
@@ -466,7 +487,7 @@ _Level1RealVectorExtended:
  * caller function of the code that took the exception, and that can't
  * be done in C).  A prototype exists which mucks with the stack frame
  * from the C handler instead, but that would add a LARGE overhead to
- * some alloca() calls (those whent he caller has been spilled) just
+ * some alloca() calls (those when the caller has been spilled) just
  * to save these five cycles during other exceptions and L1
  * interrupts.  Maybe revisit at some point, with better benchmarking.
  * Note that _xt_alloca_exc is Xtensa-authored code which expects A0
@@ -476,7 +497,9 @@ _Level1RealVectorExtended:
 .pushsection .UserExceptionVector.text, "ax"
 .global _Level1RealVector
 _Level1RealVector:
-#endif /* CONFIG_XTENSA_EMULATE_UNSUPPORTED_UNSIGNED_LOAD_STORE */
+#endif /* defined(CONFIG_XTENSA_EMULATE_UNSUPPORTED_UNSIGNED_LOAD_STORE) || \
+	* defined(CONFIG_XTENSA_SMALL_VECTOR_TABLE_ENTRY)
+	*/
 	wsr a0, ZSR_A0SAVE
 	rsync
 	rsr.exccause a0
@@ -544,13 +567,16 @@ _syscall:
 #endif /* CONFIG_USERSPACE */
 .popsection
 
-#if defined(CONFIG_XTENSA_EMULATE_UNSUPPORTED_UNSIGNED_LOAD_STORE)
+#if defined(CONFIG_XTENSA_EMULATE_UNSUPPORTED_UNSIGNED_LOAD_STORE) || \
+	defined(CONFIG_XTENSA_SMALL_VECTOR_TABLE_ENTRY)
 .pushsection .UserExceptionVector.text, "ax"
 .global _Level1RealVector
 _Level1RealVector:
 	j _Level1RealVectorExtended
 .popsection
-#endif /* CONFIG_XTENSA_EMULATE_UNSUPPORTED_UNSIGNED_LOAD_STORE */
+#endif /* defined(CONFIG_XTENSA_EMULATE_UNSUPPORTED_UNSIGNED_LOAD_STORE) || \
+	* defined(CONFIG_XTENSA_SMALL_VECTOR_TABLE_ENTRY)
+	*/
 
 /* In theory you can have levels up to 15, but known hardware only uses 7. */
 #if XCHAL_NMILEVEL > 7
@@ -632,6 +658,7 @@ _TripleFault:
 	movi a2, SYS_exit
 	simcall
 #endif
+	call0 xtensa_triple_fault_breadcrumb
 1:
 	j	1b
 

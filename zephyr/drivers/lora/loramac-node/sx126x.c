@@ -349,6 +349,12 @@ void SX126xIoRfSwitchInit(void)
 {
 	LOG_DBG("Configuring DIO2");
 	SX126xSetDio2AsRfSwitchCtrl(DIO2_TX_ENABLE);
+
+	/*
+	 * Last hook of SX126xInit(), with the radio awake in STDBY_RC after
+	 * its reset, and before RadioInit() selects the regulator mode.
+	 */
+	sx126x_chip_setup();
 }
 
 void SX126xReset(void)
@@ -471,6 +477,9 @@ static int sx126x_lora_init(const struct device *dev)
 
 static DEVICE_API(lora, sx126x_lora_api) = {
 	.config = sx12xx_lora_config,
+#ifdef CONFIG_LORA_GFSK
+	.config_gfsk = sx12xx_lora_config_gfsk,
+#endif
 	.airtime = sx12xx_airtime,
 	.send = sx12xx_lora_send,
 	.send_async = sx12xx_lora_send_async,
