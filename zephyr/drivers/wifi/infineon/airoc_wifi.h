@@ -22,17 +22,15 @@
 #ifdef CONFIG_WIFI_NM_WPA_SUPPLICANT
 #include <driver.h>
 #include <driver_zephyr.h>
-#include <whd_chip_constants.h>
 #include <whd_utils.h>
 #include <whd_wlioctl.h>
 #include <zephyr/net/net_if.h>
-#include <zephyr/net/wifi_mgmt.h>
 #include <zephyr/net/wifi_nm.h>
 #endif
 
 #define DT_DRV_COMPAT infineon_airoc_wifi
 
-#if DT_PROP(DT_DRV_INST(0), spi_data_irq_shared)
+#if DT_PROP_OR(DT_DRV_INST(0), spi_data_irq_shared, 0)
 #define SPI_DATA_IRQ_SHARED
 #include <zephyr/drivers/pinctrl.h>
 
