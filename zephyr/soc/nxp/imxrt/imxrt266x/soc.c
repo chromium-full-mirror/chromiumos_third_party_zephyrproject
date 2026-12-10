@@ -28,6 +28,7 @@
 #include <fsl_common.h>
 #include <fsl_powercon.h>
 #include <fsl_resetcon.h>
+#include <fsl_power.h>
 
 LOG_MODULE_REGISTER(soc, CONFIG_SOC_LOG_LEVEL);
 
@@ -102,6 +103,16 @@ static void soc_llc_init(void)
 	llc->CCUCAOR = LLC_CCUCAOR_WRALLOCPARTIALEN(1U);
 }
 
+#ifdef CONFIG_NXP_NEUTRON
+static void soc_neutron_init(void)
+{
+	POWER_SetDomainRunMode(kPOWER_DomainNpu, kPDCON_EventNoneOrActive);
+
+	CLOCK_EnableClock(kCLOCK_CMPT_npu_core);
+	CLOCK_EnableClock(kCLOCK_CMPT_npu_mem);
+}
+#endif /* CONFIG_NXP_NEUTRON */
+
 /*
  * Release the sleep hold, which comes out of reset set. It pins the CMC state
  * machine at its current step, so a WFI never completes: only a debugger halt
@@ -135,7 +146,7 @@ void soc_reset_hook(void)
 void soc_early_init_hook(void)
 {
 	/* Access control first: every step after it is a peripheral access. */
-	soc_trdc_setup();
+	soc_ele_release_rdc();
 
 	soc_release_sleep_hold();
 
@@ -151,11 +162,21 @@ void soc_early_init_hook(void)
 	sys_cache_data_enable();
 
 	/*
-	 * Clocks last: this reconfigures the PLLs, which parks both XSPI
+	 * Clocks next: this reconfigures the PLLs, which parks both XSPI
 	 * controllers -- including the flash this code runs from -- so everything
 	 * it depends on has to be working already.
 	 */
 	soc_clock_init();
+
+	/*
+	 * Last: soc_trdc_assign_masters() writes MEDIA__TRDC, which sits on the
+	 * MEDIA domain bus that soc_clock_init() just started clocking via
+	 * mediabus_rootclk. Any earlier and that write stalls the bus forever.
+	 */
+	soc_trdc_assign_masters();
+#ifdef CONFIG_NXP_NEUTRON
+	soc_neutron_init();
+#endif
 }
 
 #ifdef CONFIG_NXP_IMXRT_BOOT_HEADER

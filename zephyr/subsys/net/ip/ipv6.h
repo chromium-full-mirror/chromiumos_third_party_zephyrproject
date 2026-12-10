@@ -341,6 +341,14 @@ static inline enum net_verdict net_ipv6_prepare_for_send(struct net_pkt *pkt)
 }
 #endif
 
+static inline bool net_ipv6_pkt_iface_bound(struct net_pkt *pkt)
+{
+	struct net_context *context = net_pkt_context(pkt);
+
+	return net_pkt_ipv6_iface_bound(pkt) ||
+	       (context != NULL && net_context_is_bound_to_iface(context));
+}
+
 /**
  * @brief Lock IPv6 Neighbor table mutex
  *
@@ -721,6 +729,21 @@ static inline void net_ipv6_set_ecn(uint8_t *tc, uint8_t ecn)
 	*tc &= ~NET_IPV6_ECN_MASK;
 	*tc |= ecn & NET_IPV6_ECN_MASK;
 }
+
+/**
+ * @brief Get the valid lifetime that the Valid Lifetime of a Prefix Information
+ *        option sets on an address configured by stateless address
+ *        autoconfiguration, see RFC 4862 ch 5.5.3 e).
+ *
+ * @param ifaddr Address that the advertised prefix matches.
+ * @param valid_lifetime Advertised Valid Lifetime (in seconds).
+ * @param new_lifetime Valid lifetime to set on the address (in seconds).
+ *
+ * @retval true Valid lifetime of the address is to be set to @p new_lifetime
+ * @retval false Advertised Valid Lifetime is ignored
+ */
+bool net_ipv6_slaac_valid_lifetime(const struct net_if_addr *ifaddr, uint32_t valid_lifetime,
+				   uint32_t *new_lifetime);
 
 /**
  * @brief Start IPv6 privacy extension procedure.

@@ -1229,6 +1229,7 @@ test_i2c_ina236: ina236@a2 {
 test_i2c_as6212: as6212@a3 {
 	compatible = "ams,as6212";
 	reg = <0xa3>;
+	alert-gpios = <&test_gpio 0 0>;
 };
 
 test_i2c_p3t1755: p3t1755@a4 {
@@ -1482,6 +1483,7 @@ test_rv3032: rv3032c7@c2 {
 test_i2c_as6221: as6221@c3 {
 	compatible = "ams,as6221";
 	reg = <0xc3>;
+	alert-gpios = <&test_gpio 0 0>;
 };
 
 test_i2c_opt3004: opt3004@c4 {
@@ -1734,4 +1736,52 @@ test_i2c_cht8305: cht8305@e0 {
 	reg = <0xe0>;
 	heater;
 	disable-clock-stretching;
+};
+
+test_i2c_sts35: sts35@e1 {
+	compatible = "sensirion,sts35";
+	reg = <0xe1>;
+};
+
+test_i2c_tsl2522: tsl2522@e2 {
+	compatible = "ams,tsl2522";
+	reg = <0xe2>;
+	measurement-time-steps = <180>;
+	number-of-samples = <256>;
+	int-gpios = <&test_gpio 0 0>;
+};
+
+test_i2c_stc31: stc31@e3 {
+	compatible = "sensirion,stc31";
+	reg = <0xe3>;
+	binary-gas = <0x0001>;
+};
+
+test_i2c_adxl373: adxl373@e4 {
+	compatible = "adi,adxl373";
+	reg = <0xe4>;
+	int1-gpios = <&test_gpio 0 0>;
+};
+
+test_i2c_ictx53xx: ictx53xx@e5 {
+	compatible = "invensense,ictx53xx";
+	reg = <0xe5>;
+};
+
+test_i2c_scd30: scd30@e6 {
+	compatible = "sensirion,scd30";
+	reg = <0xe6>;
+	measurement-interval = <2>;
+};
+
+test_i2c_opt4048: opt4048@e7 {
+	compatible = "ti,opt4048";
+	reg = <0xe7>;
+};
+
+test_i2c_mlx90632: mlx90632@e8 {
+	compatible = "melexis,mlx90632";
+	reg = <0xe8>;
+	power-mode = "continuous";
+	refresh-rate = <2>;
 };

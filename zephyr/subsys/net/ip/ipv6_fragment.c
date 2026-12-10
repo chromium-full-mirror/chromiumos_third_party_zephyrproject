@@ -158,7 +158,7 @@ static struct net_ipv6_reassembly *reassembly_get(uint32_t id,
 		return NULL;
 	}
 
-	k_work_reschedule(&reassembly[avail].timer, IPV6_REASSEMBLY_TIMEOUT);
+	net_work_reschedule(&reassembly[avail].timer, IPV6_REASSEMBLY_TIMEOUT);
 
 	net_ipv6_addr_copy_raw(reassembly[avail].src.s6_addr, src);
 	net_ipv6_addr_copy_raw(reassembly[avail].dst.s6_addr, dst);
@@ -271,6 +271,8 @@ static struct net_pkt *reassemble_packet(struct net_ipv6_reassembly *reass)
 
 	struct net_pkt *pkt;
 	struct net_buf *last;
+	struct net_buf *buf;
+	size_t frag_start;
 	uint8_t next_hdr;
 	int i, len, ret;
 
@@ -340,7 +342,18 @@ static struct net_pkt *reassemble_packet(struct net_ipv6_reassembly *reass)
 
 	next_hdr = ipv6.frag_hdr->nexthdr;
 
-	if (net_pkt_pull(pkt, sizeof(struct net_ipv6_frag_hdr))) {
+	/* When the fragment header lies in the first buffer, remove it by
+	 * moving the headers in front of it up and pulling the buffer, so
+	 * that only those headers are copied instead of the payload after it.
+	 */
+	frag_start = net_pkt_ipv6_fragment_start(pkt);
+	buf = pkt->buffer;
+
+	if ((frag_start + sizeof(struct net_ipv6_frag_hdr)) <= buf->len) {
+		memmove(buf->data + sizeof(struct net_ipv6_frag_hdr), buf->data, frag_start);
+		(void)net_buf_pull(buf, sizeof(struct net_ipv6_frag_hdr));
+		net_pkt_cursor_init(pkt);
+	} else if (net_pkt_pull(pkt, sizeof(struct net_ipv6_frag_hdr))) {
 		NET_ERR("Failed to remove fragment header");
 		goto error;
 	}
@@ -665,6 +678,7 @@ static int send_ipv6_fragment(struct net_pkt *pkt,
 
 	net_pkt_cursor_init(pkt);
 
+	net_pkt_set_ipv6_iface_bound(frag_pkt, net_ipv6_pkt_iface_bound(pkt));
 	net_pkt_set_ll_proto_type(frag_pkt, net_pkt_ll_proto_type(pkt));
 
 	/* We copy original headers back to the fragment packet
@@ -878,6 +892,20 @@ enum net_verdict net_ipv6_prepare_for_send_fragment(struct net_pkt *pkt)
 use_interface_mtu:
 		mtu = net_if_get_mtu(net_pkt_iface(pkt));
 		mtu = MAX(NET_IPV6_MTU, mtu);
+	}
+
+	/* A block is split into datagrams before the driver and is never
+	 * fragmented. Its datagrams no longer fit if the path MTU dropped
+	 * after the send call.
+	 */
+	if (net_pkt_gso_type(pkt) != NET_GSO_NONE) {
+		if (net_gso_max_segment_len(pkt) > mtu) {
+			NET_DBG("GSO segment %zu larger than MTU %u",
+				net_gso_max_segment_len(pkt), mtu);
+			return NET_DROP;
+		}
+
+		return NET_OK;
 	}
 
 	if (mtu >= pkt_len) {

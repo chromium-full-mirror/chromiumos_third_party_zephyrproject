@@ -95,8 +95,8 @@ LOG_MODULE_REGISTER(eth_xmc4xxx);
 #define ETH_LINK_DUPLEX_FULL 1
 
 #define ETH_PTP_CLOCK_FREQUENCY       50000000
-#define ETH_PTP_RATE_ADJUST_RATIO_MIN 0.9
-#define ETH_PTP_RATE_ADJUST_RATIO_MAX 1.1
+/* The rate can be adjusted by +-10 % */
+#define ETH_PTP_RATE_ADJUST_SCALED_PPM_MAX (100000 * PTP_CLOCK_SCALED_PPM_ONE)
 
 struct eth_xmc4xxx_data {
 	struct net_if *iface;
@@ -235,6 +235,8 @@ static inline void eth_xmc4xxx_trigger_dma_rx(ETH_GLOBAL_TypeDef *regs)
 
 static int eth_xmc4xxx_send(const struct device *dev, struct net_pkt *pkt)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_xmc4xxx_data *dev_data = dev->data;
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 	struct net_buf *frag;
@@ -639,6 +641,8 @@ static void eth_xmc4xxx_handle_tx(const struct device *dev)
 
 static void eth_xmc4xxx_isr(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	uint32_t lock;
 	uint32_t status;
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
@@ -701,6 +705,9 @@ static void phy_link_state_changed(const struct device *phy_dev, struct phy_link
 				   void *user_data)
 {
 	struct device *dev = user_data;
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_xmc4xxx_data *dev_data = dev->data;
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 	bool is_up = state->is_up;
@@ -718,6 +725,8 @@ static void phy_link_state_changed(const struct device *phy_dev, struct phy_link
 static const struct device *eth_xmc4xxx_get_phy(const struct device *dev,
 						struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 
 	return dev_cfg->phy_dev;
@@ -726,6 +735,9 @@ static const struct device *eth_xmc4xxx_get_phy(const struct device *dev,
 static void eth_xmc4xxx_iface_init(struct net_if *iface)
 {
 	const struct device *dev = net_if_get_device(iface);
+
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_xmc4xxx_data *dev_data = dev->data;
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 
@@ -753,6 +765,8 @@ static void eth_xmc4xxx_iface_init(struct net_if *iface)
 static struct net_stats_eth *eth_xmc4xxx_stats(const struct device *dev,
 					       struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_xmc4xxx_data *dev_data = dev->data;
 
 	return &dev_data->stats;
@@ -882,6 +896,8 @@ static inline int eth_xmc4xxx_init_timestamp_control_reg(ETH_GLOBAL_TypeDef *reg
 
 static int eth_xmc4xxx_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_xmc4xxx_data *dev_data = dev->data;
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 	int ret;
@@ -981,6 +997,8 @@ static int eth_xmc4xxx_set_config(const struct device *dev,
 				  enum ethernet_config_type type,
 				  const struct ethernet_config *config)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct eth_xmc4xxx_data *dev_data = dev->data;
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 
@@ -1025,6 +1043,8 @@ static void eth_xmc4xxx_irq_config(void)
 static const struct device *eth_xmc4xxx_get_ptp_clock(const struct device *dev,
 						      struct net_if *iface __unused)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 
 	return dev_cfg->ptp_clock;
@@ -1035,6 +1055,8 @@ static const struct device *eth_xmc4xxx_get_ptp_clock(const struct device *dev,
 int eth_xmc4xxx_vlan_setup(const struct device *dev, struct net_if *iface, uint16_t tag,
 			   bool enable)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	ARG_UNUSED(iface);
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 
@@ -1053,7 +1075,7 @@ int eth_xmc4xxx_vlan_setup(const struct device *dev, struct net_if *iface, uint1
 }
 #endif
 
-static const struct ethernet_api eth_xmc4xxx_api = {
+static DEVICE_API(ethernet, eth_xmc4xxx_api) = {
 	.iface_api.init = eth_xmc4xxx_iface_init,
 	.send = eth_xmc4xxx_send,
 	.set_config = eth_xmc4xxx_set_config,
@@ -1071,6 +1093,10 @@ static const struct ethernet_api eth_xmc4xxx_api = {
 };
 
 PINCTRL_DT_INST_DEFINE(0);
+
+BUILD_ASSERT(DT_INST_ENUM_HAS_VALUE(0, phy_connection_type, mii) ||
+		     DT_INST_ENUM_HAS_VALUE(0, phy_connection_type, rmii),
+	     "Only mii and rmii are supported");
 
 static struct eth_xmc4xxx_config eth_xmc4xxx_config = {
 	.regs = (ETH_GLOBAL_TypeDef *)DT_INST_REG_ADDR(0),
@@ -1091,7 +1117,9 @@ static struct eth_xmc4xxx_config eth_xmc4xxx_config = {
 		.rxer = DT_INST_ENUM_IDX(0, rxer_port_ctrl),
 		.col = DT_INST_ENUM_IDX_OR(0, col_port_ctrl, 0),
 		.clk_tx = DT_INST_ENUM_IDX_OR(0, tx_clk_port_ctrl, 0),
-		.mode = DT_INST_ENUM_IDX_OR(0, phy_connection_type, 0),
+		.mode = DT_INST_ENUM_HAS_VALUE(0, phy_connection_type, rmii)
+				? XMC_ETH_MAC_PORT_CTRL_MODE_RMII
+				: XMC_ETH_MAC_PORT_CTRL_MODE_MII,
 		.mdio = DT_INST_ENUM_IDX_OR(0, mdi_port_ctrl, 0),
 	}};
 
@@ -1108,6 +1136,8 @@ ETH_NET_DEVICE_DT_INST_DEFINE(0, eth_xmc4xxx_init, NULL, &eth_xmc4xxx_data, &eth
 
 static int eth_xmc4xxx_ptp_clock_set(const struct device *dev, struct net_ptp_time *tm)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 
 	dev_cfg->regs->SYSTEM_TIME_NANOSECONDS_UPDATE = tm->nanosecond;
@@ -1124,6 +1154,8 @@ static int eth_xmc4xxx_ptp_clock_set(const struct device *dev, struct net_ptp_ti
 
 static int eth_xmc4xxx_ptp_clock_get(const struct device *dev, struct net_ptp_time *tm)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 
 	uint32_t nanosecond_0 = dev_cfg->regs->SYSTEM_TIME_NANOSECONDS;
@@ -1147,6 +1179,8 @@ static int eth_xmc4xxx_ptp_clock_get(const struct device *dev, struct net_ptp_ti
 
 static int eth_xmc4xxx_ptp_clock_adjust(const struct device *dev, int increment)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 	uint32_t increment_tmp;
 
@@ -1173,19 +1207,21 @@ static int eth_xmc4xxx_ptp_clock_adjust(const struct device *dev, int increment)
 	return 0;
 }
 
-static int eth_xmc4xxx_ptp_clock_rate_adjust(const struct device *dev, double ratio)
+static int eth_xmc4xxx_ptp_clock_adjust_rate(const struct device *dev, int64_t scaled_ppm)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct eth_xmc4xxx_config *dev_cfg = dev->config;
 	struct eth_xmc4xxx_data *dev_data = dev->data;
-	uint64_t K = dev_data->timestamp_addend;
+	uint32_t K;
 
-	if (ratio < ETH_PTP_RATE_ADJUST_RATIO_MIN || ratio > ETH_PTP_RATE_ADJUST_RATIO_MAX) {
+	if ((scaled_ppm < -ETH_PTP_RATE_ADJUST_SCALED_PPM_MAX) ||
+	    (scaled_ppm > ETH_PTP_RATE_ADJUST_SCALED_PPM_MAX)) {
 		return -EINVAL;
 	}
 
 	/* f_out = f_cpu * K / 2^32, where K = TIMESTAMP_ADDEND. Target F_out = 50MHz  */
-	K = K * ratio + 0.5;
-	if (K > UINT32_MAX) {
+	if (ptp_clock_adjust_by_scaled_ppm(dev_data->timestamp_addend, scaled_ppm, &K) != 0) {
 		return -EINVAL;
 	}
 	dev_cfg->regs->TIMESTAMP_ADDEND = K;
@@ -1204,7 +1240,7 @@ static DEVICE_API(ptp_clock, ptp_api_xmc4xxx) = {
 	.set = eth_xmc4xxx_ptp_clock_set,
 	.get = eth_xmc4xxx_ptp_clock_get,
 	.adjust = eth_xmc4xxx_ptp_clock_adjust,
-	.rate_adjust = eth_xmc4xxx_ptp_clock_rate_adjust,
+	.adjust_rate = eth_xmc4xxx_ptp_clock_adjust_rate,
 };
 
 DEVICE_DT_INST_DEFINE(0, NULL, NULL, &eth_xmc4xxx_data, &eth_xmc4xxx_config, POST_KERNEL,

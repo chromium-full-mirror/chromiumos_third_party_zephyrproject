@@ -169,17 +169,14 @@ jobs:
       CCACHE_REMOTE_ONLY: "true"
       # `--specs` is ignored because ccache is unable to resolve the toolchain specs file path.
       CCACHE_IGNOREOPTIONS: '-specs=* --specs=*'
-      BSIM_OUT_PATH: /opt/bsim/
-      BSIM_COMPONENTS_PATH: /opt/bsim/components
+      BSIM_OUT_PATH: /opt/bsim_west/bsim/
+      BSIM_COMPONENTS_PATH: /opt/bsim_west/bsim/components
       TWISTER_COMMON: ' --test-config tests/test_config_ci.yaml --force-color --inline-logs -v -N -M --retry-failed 2 --timeout-multiplier 2 --post-build-checks '
       WEEKLY_OPTIONS: ' -M --build-only --all --show-footprint --report-filtered -j 32'
       PR_OPTIONS: ' --clobber-output --integration -j 16'
       PUSH_OPTIONS: ' --clobber-output -M --show-footprint --report-filtered -j 16'
       LLVM_TOOLCHAIN_PATH: /usr/lib/llvm-20
       HEXAGON_TOOLCHAIN_PATH: /opt/toolchains/hexagon/host
-      # Module Rust samples have no Cargo.lock, so resolve crates to the
-      # newest versions that support the rustc in the CI image.
-      CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
     steps:
       - name: Print cloud service information
         run: |
@@ -372,7 +369,7 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
 
       - name: Publish Unit Test Results
-        uses: EnricoMi/publish-unit-test-result-action@7622c5bf3d112a72ab4fa3951c2aa5723d8ab92d # v2.25.0
+        uses: EnricoMi/publish-unit-test-result-action@da5b7be67623cd59bbbd1a0ce4f022050a55605f # v2.26.0
         with:
           check_name: Unit Test Results
           files: "**/twister.xml"

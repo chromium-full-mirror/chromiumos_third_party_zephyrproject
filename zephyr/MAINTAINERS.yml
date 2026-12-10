@@ -229,6 +229,7 @@ ADI Platforms:
     - boards/shields/mikroe_accel_click/
     - boards/shields/mikroe_accel22_click/
     - boards/shields/mikroe_adac_click/
+    - boards/shields/mikroe_surface_temp_2_click/
     - boards/shields/pmod_acl/
     - drivers/*/*max*
     - drivers/*/*max*/
@@ -247,6 +248,7 @@ ADI Platforms:
     - dts/vendor/adi/
     - include/zephyr/drivers/misc/tmc6460/
     - samples/drivers/misc/tmc6460/
+    - samples/shields/adi_lsmspg/
     - soc/adi/
   files-regex:
     - ^drivers/(adc|dac|gpio|mfd|regulator)/.*adp?\d+
@@ -366,12 +368,20 @@ ARM64 arch:
     - kernel
 
 ASPEED Platforms:
-  status: odd fixes
+  status: maintained
+  maintainers:
+    - billy-tsai
   files:
+    - boards/aspeed/
     - soc/aspeed/
     - dts/arm/aspeed/
+    - dts/riscv/aspeed/
+    - dts/bindings/*/aspeed,*
     - drivers/*/*_ast10x0.c
+    - drivers/*/*_ast27xx*.c
+    - drivers/*/*ast2700*.c
     - drivers/*/Kconfig.aspeed
+    - include/zephyr/dt-bindings/*/ast27xx*
   labels:
     - "platform: ASPEED"
 
@@ -397,12 +407,18 @@ Alif Semiconductor Platforms:
     - sudhir-alifsemi
     - AnttiKauppila-AlifSemi
     - VeijoPesonen
+    - danieldegrasse
+    - ehay64
+    - petejohanson-adi
+    - MaureenHelm
   files:
     - boards/alif/
     - drivers/*/*alif*
+    - drivers/*/*/*alif*
     - dts/arm/alif/
     - dts/bindings/*/alif,*
     - include/zephyr/dt-bindings/*/alif*.h
+    - scripts/west_commands/runners/alif_flash.py
     - soc/alif/
   labels:
     - "platform: Alif Semiconductor"
@@ -414,9 +430,12 @@ Allwinner Platforms:
   maintainers:
     - khaidox
   files:
+    - boards/luckfox/luckfox_lume/
     - boards/xunlong/opi_zero2w/
     - dts/arm/allwinner/
     - dts/arm64/allwinner/
+    - dts/riscv/allwinner/
+    - dts/vendor/allwinner/
     - soc/allwinner/
   labels:
     - "platform: Allwinner"
@@ -459,6 +478,7 @@ Antmicro platforms:
     - tgorochowik
   collaborators:
     - kgugala
+    - rosowskimik
   files:
     - boards/antmicro/
     - soc/antmicro/
@@ -560,8 +580,8 @@ BeagleBoard Platforms:
   status: maintained
   maintainers:
     - jadonk
-  collaborators:
     - ayush1325
+  collaborators:
     - con-pax
     - vaishnavachath
     - glneo
@@ -614,6 +634,7 @@ Biometrics Drivers:
     - include/zephyr/drivers/biometrics/
     - samples/drivers/biometrics/
     - tests/drivers/biometrics/
+    - tests/drivers/build_all/biometrics/
     - doc/hardware/peripherals/biometrics.rst
   labels:
     - "area: Biometrics"
@@ -734,7 +755,6 @@ Bluetooth HCI:
     - sjanc
     - HoZHel
     - cvinayak
-    - HaavardRei
     - MerinMGeorge
   files:
     - include/zephyr/drivers/bluetooth/
@@ -949,6 +969,7 @@ Bouffalolab Platforms:
     - boards/**/*bflb*
     - boards/**/*bflb*/
     - boards/aithinker/ai_*/
+    - boards/aithinker/aipi_*/
     - boards/doiting/
     - boards/others/bl704l_dvk/
     - boards/thirdreality/
@@ -1421,8 +1442,6 @@ Devicetree:
 
 Devicetree Bindings:
   status: odd fixes
-  collaborators:
-    - JarmouniA
   files-regex:
     - ^dts/bindings/.*zephyr.*
   files:
@@ -1493,6 +1512,20 @@ Display controllers:
     - drivers.display
     - sample.display
 
+Division by Reciprocal:
+  status: maintained
+  maintainers:
+    - npitre
+  files:
+    - doc/kernel/div64.rst
+    - include/zephyr/sys/div64.h
+    - lib/os/div64.c
+    - lib/os/time_units.c
+    - tests/lib/div64/
+    - tests/unit/time_units/reciprocal.c
+  tests:
+    - libraries.div64
+
 Documentation:
   status: maintained
   meta: true
@@ -1503,7 +1536,6 @@ Documentation:
     - carlescufi
   files:
     - AGENTS.md
-    - CLAUDE.md
     - CODE_OF_CONDUCT.md
     - CONTRIBUTING.rst
     - doc/glossary.rst
@@ -1737,8 +1769,6 @@ Documentation Infrastructure:
 "Drivers: Clock control":
   status: maintained
   maintainers:
-    - nordic-krch
-  collaborators:
     - danieldegrasse
   files:
     - drivers/clock_control/
@@ -1840,7 +1870,8 @@ Documentation Infrastructure:
     - dts/bindings/crypto/
     - include/zephyr/crypto/
     - samples/drivers/crypto/
-    - tests/crypto/
+    - tests/crypto/crypto_aes/
+    - tests/crypto/crypto_hash/
     - doc/services/crypto/
     - tests/drivers/build_all/crypto/
   labels:
@@ -2186,7 +2217,6 @@ Documentation Infrastructure:
 "Drivers: GPIO":
   status: odd fixes
   collaborators:
-    - henrikbrixandersen
     - dnltz
   files:
     - doc/hardware/peripherals/gpio.rst
@@ -2198,6 +2228,22 @@ Documentation Infrastructure:
     - tests/drivers/gpio/
     - tests/drivers/build_all/gpio/
     - samples/drivers/gpio/
+  file-groups:
+    - name: GPIO driver subsystem
+      collaborators:
+        - henrikbrixandersen
+      files:
+        - doc/hardware/peripherals/gpio.rst
+        - drivers/gpio/gpio_hogs.c
+        - drivers/gpio/gpio_shell.c
+        - drivers/gpio/gpio_handlers.c
+        - dts/bindings/gpio/gpio-*
+        - dts/bindings/gpio/zephyr,*
+        - include/zephyr/drivers/gpio.h
+        - include/zephyr/dt-bindings/gpio/gpio.h
+        - tests/drivers/gpio/
+        - tests/drivers/build_all/gpio/
+        - samples/drivers/gpio/
   labels:
     - "area: GPIO"
   tests:
@@ -2543,6 +2589,7 @@ Documentation Infrastructure:
   status: odd fixes
   collaborators:
     - ithinuel
+    - TomasGalbickaNXP
   files:
     - include/zephyr/drivers/mbox.h
     - drivers/mbox/
@@ -2584,6 +2631,7 @@ Documentation Infrastructure:
     - zafersn
     - wkhadgar
     - JordanYates
+    - pedrohqr
   files:
     - drivers/modem/
     - tests/drivers/build_all/modem/
@@ -2697,6 +2745,7 @@ Documentation Infrastructure:
     - yangbolu1991
   files:
     - drivers/ptp_clock/
+    - dts/bindings/ptp_clock/
     - include/zephyr/drivers/ptp_clock.h
     - tests/drivers/ptp_clock/
   labels:
@@ -2807,8 +2856,26 @@ Documentation Infrastructure:
   tests:
     - drivers.regulator
 
+"Drivers: Relay":
+  status: maintained
+  maintainers:
+    - Vec7or
+  files:
+    - doc/hardware/peripherals/relay.rst
+    - drivers/relay/
+    - dts/bindings/relay/
+    - include/zephyr/drivers/relay/
+    - tests/drivers/build_all/relay/
+    - tests/drivers/relay/
+  labels:
+    - "area: Relay"
+  tests:
+    - drivers.relay
+
 "Drivers: Reset":
-  status: odd fixes
+  status: maintained
+  maintainers:
+    - andrei-edward-popa
   files:
     - drivers/reset/
     - include/zephyr/drivers/reset.h
@@ -2947,6 +3014,7 @@ Documentation Infrastructure:
         - drivers/sensor/silabs/
         - drivers/sensor/st/
         - drivers/sensor/tdk/
+        - drivers/sensor/ti/
         - drivers/sensor/wsen/
   labels:
     - "area: Sensors"
@@ -3031,6 +3099,7 @@ Documentation Infrastructure:
   collaborators:
     - teburd
     - andyross
+    - ZhaoxiangJin
   files:
     - drivers/timer/
     - include/zephyr/drivers/timer/
@@ -3065,12 +3134,18 @@ Documentation Infrastructure:
     - tgorochowik
   collaborators:
     - kgugala
+    - hongquan-prog
   files:
+    - drivers/*/*virtio*.c
+    - drivers/*/Kconfig.virtio*
     - drivers/virtio/
+    - dts/bindings/*/virtio,*.yaml
     - dts/bindings/virtio/
     - include/zephyr/drivers/virtio.h
     - include/zephyr/drivers/virtio/
+    - subsys/fs/virtiofs/
     - tests/drivers/build_all/virtio/
+    - tests/drivers/virtio/
   labels:
     - "area: VIRTIO"
   tests:
@@ -3365,6 +3440,17 @@ Ezurio platforms:
   labels:
     - "platform: Ezurio"
 
+Fastbit Platforms:
+  status: maintained
+  maintainers:
+    - kiran-fastbit
+    - shreyas-fastbit
+  files:
+    - boards/fastbit/
+    - dts/bindings/gpio/fastbit,nano-header.yaml
+  labels:
+    - "platform: Fastbit"
+
 Filesystems:
   status: maintained
   maintainers:
@@ -3384,6 +3470,16 @@ Filesystems:
   tests:
     - filesystem
     - sample.filesystem
+
+Flipper Platforms:
+  status: maintained
+  maintainers:
+    - brgl
+  files:
+    - boards/flipper/
+    - dts/bindings/gpio/flipper,gpio-header.yaml
+  labels:
+    - "platform: Flipper"
 
 Formatted Output:
   status: maintained
@@ -3510,6 +3606,7 @@ Hexagon arch:
   status: maintained
   maintainers:
     - androm3da
+    - malto101
   collaborators:
     - dkalowsk
   files:
@@ -3533,6 +3630,7 @@ IPC:
     - anangl
   collaborators:
     - arnopo
+    - TomasGalbickaNXP
   files:
     - include/zephyr/ipc/
     - samples/subsys/ipc/
@@ -3599,7 +3697,6 @@ Infineon Platforms:
     - sreeramIfx
     - teburd
   collaborators:
-    - mcatee-infineon
     - talih0
     - billwatersiii
     - jsbatch
@@ -3608,7 +3705,7 @@ Infineon Platforms:
     - MerinMGeorge
     - ifx-rmcs
     - parthitce
-    - stites-infineon
+    - amartsan
   files:
     - boards/cypress/
     - boards/infineon/
@@ -3948,10 +4045,10 @@ Linters and Static Analyzers:
     - scripts/checkpatch.pl
     - scripts/checkpatch/
     - scripts/ci/check_compliance.py
-    - scripts/ci/guideline_check.py
     - scripts/ci/pylintrc
     - scripts/coccicheck
     - scripts/coccinelle/
+    - scripts/coding_guidelines/
     - scripts/gitlint/
     - scripts/pylint/
     - scripts/spelling.txt
@@ -4181,7 +4278,7 @@ Microchip MEC Platforms:
   status: maintained
   maintainers:
     - jvasanth1
-    - scottwcpg
+    - Manimaran-A
   collaborators:
     - VenkatKotakonda
     - albertofloyd
@@ -4214,7 +4311,7 @@ Microchip PIC32 Platforms:
   collaborators:
     - fabin-mchp
     - Farsin-Nasar-Microchip
-    - mchp-asif
+    - muhammed-azf
     - sunil-abraham
     - AzharMCHP
     - nandojve
@@ -4265,7 +4362,7 @@ Microchip SAM MCU Platforms:
     - ArunMCHP
     - fabin-mchp
     - Farsin-Nasar-Microchip
-    - mchp-asif
+    - muhammed-azf
     - sunil-abraham
     - stephanosio
   files:
@@ -4361,6 +4458,7 @@ Modem:
   collaborators:
     - SeppoTakalo
     - wkhadgar
+    - pedrohqr
   files:
     - subsys/modem/
     - include/zephyr/modem/
@@ -4463,6 +4561,9 @@ NXP Platform Drivers:
     - include/zephyr/drivers/misc/flexram/
     - arch/arm/core/mpu/nxp_mpu.c
     - dts/bindings/*/nxp*
+    - dts/bindings/ethernet/*/nxp,*
+    - drivers/ethernet/dsa/dsa_tag_netc.*
+    - drivers/ethernet/phy/*tja*
   files-exclude:
     - drivers/wifi/
     - drivers/bluetooth/
@@ -4474,6 +4575,24 @@ NXP Platform Drivers:
         - MarkWangChinese
       files:
         - drivers/usb/
+    - name: NXP Ethernet
+      description: >-
+        NXP ethernet MAC, MDIO and PHY drivers (ENET, ENET_QOS, i.MX NETC,
+        DWC ethernet QoS), excluding S32.
+      collaborators:
+        - Martin-Pitonak-NXP
+        - protohohol
+      files:
+        - drivers/ethernet/*nxp*/
+        - drivers/ethernet/*nxp*
+        - drivers/ethernet/*/*nxp*
+        - drivers/ethernet/dsa/dsa_tag_netc.*
+        - drivers/ethernet/phy/*tja*
+        - dts/bindings/ethernet/nxp,*
+        - dts/bindings/ethernet/*/nxp,*
+        - dts/bindings/dsa/nxp,*
+        - include/zephyr/dt-bindings/ethernet/nxp_*
+        - include/zephyr/drivers/ethernet/eth_nxp_*
   labels:
     - "platform: NXP"
   description: NXP Drivers
@@ -4707,6 +4826,9 @@ NXP Platforms (MPU):
     - tests/arch/arm64/arm64_gicv3_its/boards/imx*.conf
   files-regex:
     - boards/nxp/.*m?imx[^(rt)].*/
+  files-exclude:
+    - drivers/video/imx*
+    - drivers/video/Kconfig.imx*
   labels:
     - "platform: NXP MPU"
     - "platform: NXP"
@@ -4806,6 +4928,7 @@ Networking:
     - doc/services/connectivity/networking/api/ethernet*.rst
     - doc/services/connectivity/networking/api/lldp.rst
     - doc/services/connectivity/networking/api/vlan.rst
+    - doc/services/connectivity/networking/api/stun.rst
     - doc/services/connectivity/networking/dsa*
     - doc/services/connectivity/networking/eth_*.rst
     - include/zephyr/net/gptp.h
@@ -4818,6 +4941,7 @@ Networking:
     - include/zephyr/net/ethernet*.h
     - include/zephyr/net/dsa*.h
     - include/zephyr/net/lldp.h
+    - include/zephyr/net/stun*.h
     - samples/net/ethernet/
     - samples/net/sockets/coap_*/
     - samples/net/sockets/*http*/
@@ -4826,6 +4950,7 @@ Networking:
     - samples/net/ocpp/
     - samples/net/wifi/
     - samples/net/dhcpv4_client/
+    - samples/net/stun/
     - subsys/net/l2/ethernet/
     - subsys/net/l2/ieee802154/
     - subsys/net/l2/wifi/
@@ -4838,6 +4963,8 @@ Networking:
     - subsys/net/lib/ptp/
     - subsys/net/lib/tls_credentials/
     - subsys/net/lib/dhcpv4/
+    - subsys/net/lib/shell/stun_shell.c
+    - subsys/net/lib/stun/
     - tests/net/dhcpv4/
     - tests/net/ieee802154/
     - tests/net/lib/mcp/
@@ -4846,8 +4973,11 @@ Networking:
     - tests/net/wifi/
     - tests/net/arp/
     - tests/net/bridge/
+    - tests/net/bridge_stp/
     - tests/net/ethernet_mgmt/
     - tests/net/vlan/
+    - tests/net/lib/stun/
+    - tests/net/lib/stun_client/
   labels:
     - "area: Networking"
   tests:
@@ -4975,6 +5105,7 @@ Networking:
     - samples/net/ethernet/
     - tests/net/arp/
     - tests/net/bridge/
+    - tests/net/bridge_stp/
     - tests/net/ethernet_mgmt/
     - tests/net/vlan/
     - doc/services/connectivity/networking/api/ethernet*.rst
@@ -5021,6 +5152,7 @@ Networking:
     - rlubos
   collaborators:
     - SeppoTakalo
+    - pedrohqr
   files:
     - samples/net/lwm2m_client/
     - tests/net/lib/lwm2m/
@@ -5092,6 +5224,7 @@ Networking:
   files:
     - doc/services/connectivity/networking/api/ieee802154.rst
     - include/zephyr/net/ieee802154*.h
+    - samples/net/ieee802154/
     - subsys/net/l2/ieee802154/
     - subsys/net/lib/config/ieee802154*
     - tests/net/ieee802154/
@@ -5154,6 +5287,27 @@ Networking:
     - sample.net.ptp
     - net.ptp
 
+"Networking: STUN":
+  status: maintained
+  maintainers:
+    - kshypachov
+  collaborators:
+    - rlubos
+    - jukkar
+  files:
+    - doc/services/connectivity/networking/api/stun.rst
+    - include/zephyr/net/stun*.h
+    - samples/net/stun/
+    - subsys/net/lib/shell/stun_shell.c
+    - subsys/net/lib/stun/
+    - tests/net/lib/stun/
+    - tests/net/lib/stun_client/
+  labels:
+    - "area: Networking"
+  tests:
+    - net.stun
+    - sample.net.stun
+
 "Networking: Wi-Fi":
   status: maintained
   maintainers:
@@ -5202,8 +5356,9 @@ Nuvoton NPCM Platforms:
     - soc/nuvoton/npcm/
     - boards/nuvoton/npcm*/
     - dts/arm/nuvoton/
-    - drivers/*/*_npcm*
-    - include/zephyr/dt-bindings/*/npcm_*
+    - dts/bindings/*/*npcm*
+    - drivers/*/*npcm*
+    - include/zephyr/dt-bindings/*/npcm*
   labels:
     - "platform: Nuvoton NPCM"
 
@@ -5465,14 +5620,23 @@ Precision Timing:
     - awojasinski
     - jukkar
   files:
+    - drivers/ethernet/Kconfig.stm32_hal
+    - drivers/ethernet/eth_stm32_hal_ptp.c
+    - drivers/ethernet/eth_stm32_hal_ptp_output.h
     - include/zephyr/precision_timing/
+    - samples/net/pps_out/
     - samples/subsys/precision_timing/
     - subsys/precision_timing/
+    - tests/drivers/ethernet/stm32_ptp_output/
+    - tests/drivers/ethernet/stm32_ptp_output_timing/
     - tests/subsys/precision_timing/
-    - doc/kernel/precision_timing.rst
+    - doc/services/precision_timing/
   labels:
     - "area: Precision Timing"
   tests:
+    - drivers.ethernet.stm32_ptp_output
+    - drivers.ethernet.stm32_ptp_output_timing
+    - sample.net.pps_out
     - sample.subsys.precision_timing
     - subsys.precision_timing
 
@@ -5606,6 +5770,17 @@ RX arch:
     - arch.rx
     - arch
     - kernel
+
+Radxa ROCK 5B Platforms:
+  status: maintained
+  maintainers:
+    - zevorn
+  files:
+    - boards/radxa/rock_5b/
+    - boards/radxa/rock_5b_plus/
+    - boards/radxa/common/rk3588_rock_5b_common.dtsi
+  labels:
+    - "platform: Rockchip"
 
 Random:
   status: maintained
@@ -5875,7 +6050,10 @@ Retention:
     - "area: Retention"
 
 Rockchip Platforms:
-  status: odd fixes
+  status: maintained
+  maintainers:
+    - zevorn
+    - hongquan-prog
   files:
     - dts/arm/rockchip/
     - dts/arm64/rockchip/
@@ -5887,6 +6065,20 @@ Rockchip Platforms:
     - include/zephyr/dt-bindings/*/*rk35*
   labels:
     - "platform: Rockchip"
+
+Rust:
+  status: maintained
+  maintainers:
+    - d3zd3z
+  collaborators:
+    - felipebalbi
+    - kurtjd
+    - jerrysxie
+  files:
+    - doc/develop/languages/rust/
+    - modules/Kconfig.rust
+  labels:
+    - "area: Rust"
 
 SPARC arch:
   status: odd fixes
@@ -5928,20 +6120,39 @@ ST Sensors:
   tests:
     - drivers.sensor
 
-STM32 Platforms:
+STM32 Platforms (Boards & Samples):
   status: maintained
   maintainers:
     - erwango
   collaborators:
-    - FRASTM
+    - djiatsaf-st
+    - etienne-lms
+  files:
+    - boards/st/
+    - samples/boards/st/
+  files-exclude:
+    - boards/st/*wb*/
+    - boards/st/stm32mp*/
+  labels:
+    - "platform: STM32"
+  description: >-
+    ST MCU development boards and samples.
+  tests:
+    - sample.boards.stm32
+
+STM32 Platforms (Drivers & Bindings):
+  status: maintained
+  maintainers:
+    - erwango
+    - mathieuchopstm
+  collaborators:
     - gautierg-st
     - GeorgeCGV
-    - mathieuchopstm
     - djiatsaf-st
     - etienne-lms
     - juickar
+    - rgallaispou
   files:
-    - boards/st/
     - drivers/*/*stm32*.c
     - drivers/*/*stm32*.h
     - drivers/*/*/*stm32*
@@ -5949,10 +6160,7 @@ STM32 Platforms:
     - dts/arm/st/
     - dts/bindings/*/*stm32*
     - soc/st/stm32/
-    - samples/boards/st/
   files-exclude:
-    - boards/st/*wb*/
-    - boards/st/stm32mp*/
     - drivers/bluetooth/hci/*stm32*.c
     - drivers/clock_control/clock_stm32_ll_mp*.c
     - drivers/ieee802154/*stm32*.c
@@ -5961,7 +6169,7 @@ STM32 Platforms:
   labels:
     - "platform: STM32"
   description: >-
-    STM32 SOCs, dts files and related drivers. ST MCU development boards.
+    STM32 SOCs, dts files and related drivers.
   tests:
     - sample.boards.stm32
 
@@ -5971,6 +6179,7 @@ STM32 Platforms (MPU):
     - erwango
     - arnopo
   collaborators:
+    - eszSTM
     - avolmat-st
     - etienne-lms
     - juickar
@@ -5990,8 +6199,8 @@ STM32 Platforms (Wireless):
   status: maintained
   maintainers:
     - erwango
-  collaborators:
     - asm5878
+  collaborators:
     - HoZHel
     - mathieuchopstm
     - vtardy-st
@@ -6030,7 +6239,6 @@ Samples:
     - kartben
   collaborators:
     - nashif
-    - JarmouniA
   files:
     - samples/sample_definition_and_criteria.rst
     - samples/
@@ -6214,6 +6422,7 @@ Silabs Platforms:
   collaborators:
     - jerome-pouiller
     - Martinhoff-maker
+    - evkosenk
   files:
     - soc/silabs/
     - boards/silabs/
@@ -6229,7 +6438,8 @@ Silabs Platforms:
   file-groups:
     - name: Silabs IEEE 802.15.4
       collaborators:
-        - db00lean
+        - mitoryu-silabs
+        - sreerajatha94
       files:
         - drivers/ieee802154/
   labels:
@@ -6364,6 +6574,15 @@ Sysbuild:
   tests:
     - sample.sysbuild
 
+T3 Gemstone Platforms:
+  status: maintained
+  maintainers:
+    - alitalhq
+  files:
+    - boards/t3gemstone/
+  labels:
+    - "platform: T3 Gemstone"
+
 TDK Sensors:
   status: maintained
   maintainers:
@@ -6385,13 +6604,28 @@ TI AM13 Platforms:
     - glneo
   collaborators:
     - s-m33r
+    - soumya-TI
     - Aman-Lachhiramka-ti
+    - natto1784
   files:
     - boards/ti/*am13*/
     - dts/arm/ti/am13*/
     - soc/ti/am13*/
+    - soc/ti/mspm_am13/
   labels:
     - "platform: TI AM13"
+
+TI AM26 Platforms:
+  status: maintained
+  maintainers:
+    - glneo
+    - soumya-TI
+  files:
+    - boards/ti/*am26*/
+    - dts/arm/ti/am26*/
+    - soc/ti/am26*/
+  labels:
+    - "platform: TI AM26"
 
 TI K3 Platforms:
   status: maintained
@@ -6399,13 +6633,13 @@ TI K3 Platforms:
     - glneo
   collaborators:
     - gramsay0
-    - dnltz
     - vaishnavachath
     - natto1784
     - Kronosblaster
     - soumya-TI
+    - Sunil-Hegde
   files:
-    - boards/ti/*am2*/
+    - boards/ti/*am24*/
     - boards/ti/*am6*/
     - drivers/*/*davinci*
     - drivers/*/*omap*
@@ -6435,8 +6669,11 @@ TI MSPM Platforms:
     - Girinandha-M
     - santhosh-c-c
     - soumya-TI
+    - Sunil-Hegde
+    - natto1784
   files:
     - soc/ti/mspm/
+    - soc/ti/mspm_am13/
     - boards/ti/*mspm*/
     - dts/arm/ti/mspm*/
     - dts/bindings/*/*mspm0*
@@ -6444,6 +6681,15 @@ TI MSPM Platforms:
     - modules/Kconfig.mspm0
   labels:
     - "platform: TI MSPM"
+
+TI Sensors:
+  status: maintained
+  maintainers:
+    - glneo
+  files:
+    - drivers/sensor/ti/
+  tests:
+    - drivers.sensor
 
 TI SimpleLink Platforms:
   status: maintained
@@ -6760,10 +7006,10 @@ USB:
 USB-C:
   status: maintained
   maintainers:
-    - sambhurst
     - keith-zephyr
   collaborators:
     - ncadieux
+    - alevkoy
   files:
     - drivers/usb_c/
     - dts/bindings/usb-c/
@@ -6845,6 +7091,7 @@ Utilities:
   files:
     - include/zephyr/data/cobs.h
     - lib/utils/
+    - tests/lib/bitmap/
     - tests/unit/timeutil/
     - tests/unit/time_units/
     - tests/unit/rbtree/
@@ -6927,6 +7174,15 @@ WCH Platforms:
   labels:
     - "platform: WinChipHead"
 
+Waveshare Platforms:
+  status: maintained
+  maintainers:
+    - hongquan-prog
+  files:
+    - boards/waveshare/
+  labels:
+    - "platform: Waveshare"
+
 West:
   status: maintained
   maintainers:
@@ -6936,6 +7192,7 @@ West:
     - carlescufi
     - marc-hb
     - sylvioalves
+    - andu-nordic
   files:
     - scripts/west-commands.yml
     - scripts/west_commands/
@@ -7077,6 +7334,8 @@ West:
     - modules/cmsis-nn/
   labels:
     - "area: CMSIS-NN"
+  tests:
+    - libraries.cmsis_nn
 
 "West project: cmsis_6":
   status: maintained
@@ -7099,6 +7358,8 @@ West:
     - modules/dhara/
   labels:
     - "area: Disk Access"
+  tests:
+    - drivers.disk.ftl
 
 "West project: edtt":
   status: maintained
@@ -7184,7 +7445,6 @@ West:
     - sreeramIfx
   collaborators:
     - nashif
-    - mcatee-infineon
   files:
     - modules/Kconfig.cypress
   labels:
@@ -7237,14 +7497,12 @@ West:
   collaborators:
     - parthitce
     - talih0
-    - mcatee-infineon
     - billwatersiii
     - jsbatch
     - Peterson-Brett
     - lauracarlesso
     - MerinMGeorge
     - ifx-rmcs
-    - stites-infineon
   files:
     - modules/Kconfig.infineon
     - modules/hal_infineon/
@@ -7443,7 +7701,6 @@ West:
   maintainers:
     - erwango
   collaborators:
-    - FRASTM
     - gautierg-st
     - etienne-lms
     - mathieuchopstm
@@ -7452,6 +7709,7 @@ West:
     - asm5878
     - HoZHel
     - vtardy-st
+    - rgallaispou
   files:
     - modules/Kconfig.stm32
   labels:
@@ -7609,6 +7867,7 @@ West:
   collaborators:
     - pdgendt
     - uLipe
+    - AndreCostaaa
   files:
     - modules/lvgl/
     - tests/lib/gui/lvgl/
@@ -7629,6 +7888,7 @@ West:
     - tomi-font
   collaborators:
     - ithinuel
+    - tpambor
   files:
     - modules/mbedtls/
     - tests/crypto/psa/
@@ -7669,16 +7929,6 @@ West:
     - modules/Kconfig.syst
   labels:
     - "area: Tracing"
-
-"West project: mldsa-native":
-  status: maintained
-  maintainers:
-    - ceolin
-    - valeriosetti
-    - tomi-font
-  files: []
-  labels:
-    - "area: TF-PSA-Crypto"
 
 "West project: nanopb":
   status: maintained
@@ -7833,6 +8083,8 @@ West:
     - ceolin
     - valeriosetti
     - tomi-font
+  collaborators:
+    - tpambor
   files: []
   labels:
     - "area: TF-PSA-Crypto"
@@ -7930,18 +8182,6 @@ West:
   labels:
     - "area: CBOR"
 
-"West project: zephyr-lang-rust":
-  status: maintained
-  maintainers:
-    - d3zd3z
-  collaborators:
-    - felipebalbi
-    - kurtjd
-    - jerrysxie
-  files: []
-  labels:
-    - "area: Rust"
-
 "West project: zephyr-xenlib":
   status: maintained
   maintainers:
@@ -7991,6 +8231,7 @@ Xen Platform:
     - boards/xen/
     - dts/bindings/xen/
     - snippets/xen-dom0/
+    - modules/xenlib/
   labels:
     - "area: Xen Platform"
 

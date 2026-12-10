@@ -18,7 +18,7 @@
  * @brief Interfaces for display controllers.
  * @defgroup display_interface Display
  * @since 1.14
- * @version 0.10.0
+ * @version 0.11.0
  * @ingroup io_interfaces
  * @{
  *
@@ -41,12 +41,12 @@ extern "C" {
 /**
  * @brief Display pixel formats
  *
- * Display pixel format enumeration.
+ * Display pixel format bitmasks.
  *
  * In case a pixel format consists out of multiple bytes the byte order is
  * big endian.
  */
-enum display_pixel_format {
+enum {
 	/**
 	 * @brief 24-bit RGB format with 8 bits per component.
 	 *
@@ -266,7 +266,44 @@ enum display_pixel_format {
 	 * which is what makes it worth writing pictures out in.
 	 */
 	PIXEL_FORMAT_YUYV = BIT(15),
+
+	/**
+	 * @brief 2-plane YUV 4:2:0 format.
+	 *
+	 * A full-resolution Y (luma) plane followed immediately by a
+	 * half-resolution, interleaved U/V (chroma) plane.
+	 * The chroma plane is subsampled by 2 in each direction, thus the
+	 * frame size shall be even in width and height.
+	 *
+	 * Below shows how data are organized in memory, for a 4x2 image.
+	 * Each row of the U/V plane has lower-half padding to keep consistent
+	 * pitch value with the Y plane.
+	 *
+	 * @code{.unparsed}
+	 *   Byte 0   | Byte 1   | Byte 2   | Byte 3   |
+	 *   7......0   7......0   7......0   7......0
+	 * | Yyyyyyyy | Yyyyyyyy | Yyyyyyyy | Yyyyyyyy | (row 0, Y plane)
+	 *   Byte 4   | Byte 5   | Byte 6   | Byte 7   |
+	 *   7......0   7......0   7......0   7......0
+	 * | Yyyyyyyy | Yyyyyyyy | Yyyyyyyy | Yyyyyyyy | (row 1, Y plane)
+	 *   Byte 8   | Byte 9   | Byte 10   | Byte 11   |
+	 *   7......0   7......0   7......0   7......0
+	 * | Uuuuuuuu | Vvvvvvvv | Xxxxxxxx | Xxxxxxxx | (row 0, interleaved U/V plane)
+	 *   7......0   7......0   7......0   7......0
+	 * | Uuuuuuuu | Vvvvvvvv | Xxxxxxxx | Xxxxxxxx | (row 1, interleaved U/V plane)
+	 * @endcode
+	 */
+	PIXEL_FORMAT_NV12 = BIT(16),
 };
+
+/**
+ * @brief Typedef used for all display formats
+ *
+ * This typedef represents a display pixel format (PIXEL_FORMAT_xx).
+ * It is currently being defined within display.h but will be removed
+ * when display pixel format will start using Zephyr common pixel formats.
+ */
+typedef uint32_t pixel_format_t;
 
 /**
  * @brief Bits required per pixel for display format
@@ -291,7 +328,8 @@ enum display_pixel_format {
 	(((fmt & PIXEL_FORMAT_BGRA_8888) >> 12) * 32U) +			\
 	(((fmt & PIXEL_FORMAT_I_4) >> 13) * 4U) +				\
 	(((fmt & PIXEL_FORMAT_L_4) >> 14) * 4U) +				\
-	(((fmt & PIXEL_FORMAT_YUYV) >> 15) * 16U))
+	(((fmt & PIXEL_FORMAT_YUYV) >> 15) * 16U) +				\
+	(((fmt & PIXEL_FORMAT_NV12) >> 16) * 16U))
 
 /**
  * @brief Display screen information
@@ -353,12 +391,14 @@ struct display_capabilities {
 	uint16_t x_resolution;
 	/** Display resolution in the Y direction */
 	uint16_t y_resolution;
-	/** Bitwise or of pixel formats supported by the display */
-	uint32_t supported_pixel_formats;
+	/** Zero-terminated table with static storage duration; it remains valid after
+	 * display_get_capabilities() returns and must not be modified.
+	 */
+	const pixel_format_t *supported_pixel_formats;
 	/** Information about display panel */
 	uint32_t screen_info;
 	/** Currently active pixel format for the display */
-	enum display_pixel_format current_pixel_format;
+	pixel_format_t current_pixel_format;
 	/** Current display orientation */
 	enum display_orientation current_orientation;
 	/** Supported callback events mask, 0 when event callback unsupported */
@@ -544,8 +584,7 @@ typedef void (*display_get_capabilities_api)(const struct device *dev,
  * See display_set_pixel_format() for argument description
  */
 typedef int (*display_set_pixel_format_api)(const struct device *dev,
-					    const enum display_pixel_format
-					    pixel_format);
+					    const pixel_format_t pixel_format);
 
 /**
  * @brief Callback API to set orientation used by the display.
@@ -864,6 +903,34 @@ static inline void display_get_capabilities(const struct device *dev,
 }
 
 /**
+ * @brief Check pixel_format support
+ *
+ * @param capabilities Pointer to capabilities structure retrieved via display_get_capabilities
+ * @param pixel_format Pixel format support to be checked
+ *
+ * @return true if format is supported else false.
+ */
+static inline bool display_is_pixel_format_supported(
+		const struct display_capabilities *capabilities,
+		const pixel_format_t pixel_format)
+{
+	size_t i = 0;
+
+	__ASSERT(capabilities != NULL, "display_capabilities struct is NULL");
+	__ASSERT(capabilities->supported_pixel_formats != NULL,
+		 "supported_pixel_format pointer is NULL");
+
+	while (capabilities->supported_pixel_formats[i] != 0) {
+		if (capabilities->supported_pixel_formats[i] == pixel_format) {
+			return true;
+		}
+		i++;
+	}
+
+	return false;
+}
+
+/**
  * @brief Set pixel format used by the display
  *
  * @param dev Pointer to device structure
@@ -878,7 +945,7 @@ static inline void display_get_capabilities(const struct device *dev,
  */
 static inline int
 display_set_pixel_format(const struct device *dev,
-			 const enum display_pixel_format pixel_format)
+			 const pixel_format_t pixel_format)
 {
 	const struct display_driver_api *api = DEVICE_API_GET(display, dev);
 

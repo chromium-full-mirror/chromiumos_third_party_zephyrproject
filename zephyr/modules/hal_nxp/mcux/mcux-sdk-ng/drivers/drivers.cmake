@@ -158,7 +158,6 @@ set_variable_ifdef(CONFIG_DMA_NXP_SDMA          CONFIG_MCUX_COMPONENT_driver.sdm
 set_variable_ifdef(CONFIG_ADC_MCUX_GAU          CONFIG_MCUX_COMPONENT_driver.cns_adc)
 set_variable_ifdef(CONFIG_DAC_MCUX_GAU          CONFIG_MCUX_COMPONENT_driver.cns_dac)
 set_variable_ifdef(CONFIG_DAI_NXP_ESAI          CONFIG_MCUX_COMPONENT_driver.esai)
-set_variable_ifdef(CONFIG_MCUX_LPCMP            CONFIG_MCUX_COMPONENT_driver.lpcmp)
 set_variable_ifdef(CONFIG_MCUX_SYSCTR_TIMER     CONFIG_MCUX_COMPONENT_driver.sysctr)
 if(CONFIG_NXP_RF_IMU)
     if(CONFIG_SOC_MCXW70AC)
@@ -179,7 +178,9 @@ set_variable_ifdef(CONFIG_DISPLAY_MCUX_LCDIFV3  CONFIG_MCUX_COMPONENT_driver.lcd
 set_variable_ifdef(CONFIG_COUNTER_MCUX_SNVS_SRTC    CONFIG_MCUX_COMPONENT_driver.snvs_lp)
 set_variable_ifdef(CONFIG_BBRAM_NXP_IMX_SNVS_GPR    CONFIG_MCUX_COMPONENT_driver.snvs_lp)
 set_variable_ifdef(CONFIG_DISPLAY_MCUX_DCNANO_LCDIF CONFIG_MCUX_COMPONENT_driver.lcdif)
+set_variable_ifdef(CONFIG_DISPLAY_NXP_DCIF          CONFIG_MCUX_COMPONENT_driver.dcif_1)
 set_variable_ifdef(CONFIG_MIPI_DBI_NXP_DCNANO_LCDIF CONFIG_MCUX_COMPONENT_driver.lcdif)
+set_variable_ifdef(CONFIG_MIPI_DBI_NXP_DCIF         CONFIG_MCUX_COMPONENT_driver.dcif_1)
 set_variable_ifdef(CONFIG_MIPI_DBI_NXP_FLEXIO_LCDIF CONFIG_MCUX_COMPONENT_driver.flexio_mculcd)
 set_variable_ifdef(CONFIG_VIDEO_MCUX_MIPI_CSI2RX    CONFIG_MCUX_COMPONENT_driver.mipi_csi2rx)
 set_variable_ifdef(CONFIG_VIDEO_MCUX_JPEGDEC        CONFIG_MCUX_COMPONENT_driver.jpegdec)
@@ -225,7 +226,7 @@ if(CONFIG_ETH_NXP_IMX_NETC OR CONFIG_MDIO_NXP_IMX_NETC)
   set_variable_ifdef(CONFIG_SOC_MIMX9596   CONFIG_MCUX_COMPONENT_driver.netc_imx95)
   set_variable_ifdef(CONFIG_SOC_MIMX94398  CONFIG_MCUX_COMPONENT_driver.netc_imx943)
 
-  if(CONFIG_SOC_SERIES_IMXRT118X OR CONFIG_SOC_MIMX9596_M7 OR CONFIG_SOC_MIMX94398_M33)
+  if(CONFIG_SOC_SERIES_IMXRT118X OR CONFIG_SOC_MIMX9596_M7 OR CONFIG_SOC_MIMX94398_M33 OR CONFIG_SOC_MIMX94398_M7_0)
     set(CONFIG_MCUX_COMPONENT_driver.msgintr ON)
   endif()
 
@@ -266,7 +267,12 @@ endif()
 
 if(((${MCUX_DEVICE} MATCHES "MIMXRT1[0-9][0-9][0-9]") AND (NOT (CONFIG_SOC_MIMXRT1166_CM4 OR
     CONFIG_SOC_MIMXRT1175_CM4 OR CONFIG_SOC_MIMXRT1176_CM4 OR CONFIG_SOC_MIMXRT1189_CM33))) OR
-    ((${MCUX_DEVICE} MATCHES "MIMX9596") AND CONFIG_SOC_MIMX9596_M7))
+    (${MCUX_DEVICE} MATCHES "MIMXRT266") OR
+    ((${MCUX_DEVICE} MATCHES "MIMX9596") AND CONFIG_SOC_MIMX9596_M7) OR
+    ((${MCUX_DEVICE} MATCHES "MIMX94398") AND CONFIG_SOC_MIMX94398_M7_0))
+  # MIMXRT266x is Cortex-M85 (ARMv8.1-M), which this driver has no backend
+  # for; its L1 maintenance calls are the same CMSIS SCB_*DCache_by_Addr()
+  # the Cortex-M7 backend already uses, so it is reused rather than added.
   set_variable_ifdef(CONFIG_HAS_MCUX_CACHE		CONFIG_MCUX_COMPONENT_driver.cache_armv7_m7)
 elseif((${MCUX_DEVICE} MATCHES "MIMXRT(5|6)") OR (${MCUX_DEVICE} MATCHES "RW61") OR (${MCUX_DEVICE} MATCHES "MCXN.4."))
   set_variable_ifdef(CONFIG_HAS_MCUX_CACHE		CONFIG_MCUX_COMPONENT_driver.cache_cache64)

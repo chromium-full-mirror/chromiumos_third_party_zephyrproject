@@ -42,19 +42,30 @@
 #define EVENT_CTX_M1        0x64
 #define EVENT_CTX_USR       0x68
 #define EVENT_CTX_R28       0x6C
-#define EVENT_CTX_SCRATCH   0x70
+#define EVENT_CTX_GOSP      0x70
+#define EVENT_CTX_GBADVA    0x74
+/* EVENT_EXIT reuses the GOSP slot after the handler returns. */
+#define EVENT_CTX_SCRATCH   EVENT_CTX_GOSP
+#ifdef CONFIG_DEBUG_COREDUMP
+#define EVENT_CTX_R16_R17   0x78
+#define EVENT_CTX_R18_R19   0x80
+#define EVENT_CTX_R20_R21   0x88
+#define EVENT_CTX_R22_R23   0x90
+#define EVENT_CTX_R24_R25   0x98
+#define EVENT_CTX_R26_R27   0xA0
+#define EVENT_CTX_SIZE      0xA8  /* 8-byte aligned */
+#else
 #define EVENT_CTX_SIZE      0x78  /* 8-byte aligned */
+#endif
 
 GTEXT(z_hexagon_enhanced_machine_check)
 GTEXT(z_hexagon_enhanced_exception)
+GTEXT(z_hexagon_enhanced_debug)
 GTEXT(z_hexagon_enhanced_trap0)
 GTEXT(z_hexagon_enhanced_interrupt)
 GTEXT(z_hexagon_event_handler)
 GTEXT(z_get_next_switch_handle)
 GTEXT(z_hexagon_arch_switch)
-#ifdef CONFIG_HW_STACK_PROTECTION
-GTEXT(z_hexagon_event_exit_stack_protect)
-#endif
 #ifdef CONFIG_USERSPACE
 GTEXT(z_hexagon_event_exit_user_sync)
 #endif
@@ -63,10 +74,35 @@ GDATA(_kernel)
 /* offsets.h will be generated and included during build */
 #include <offsets_short.h>
 
+#if defined(CONFIG_HW_STACK_PROTECTION) && defined(CONFIG_USERSPACE)
+/*
+ * Load FRAMELIMIT (c16) from the given _current->arch field. Clobbers r0
+ * and p0; only for use once both are saved.
+ */
+.macro LOAD_CURRENT_FRAMELIMIT field
+	r0 = ##_kernel
+	r0 = memw(r0+#(___kernel_t_cpus_OFFSET + ___cpu_t_current_OFFSET))
+	r0 = add(r0, #___thread_t_arch_OFFSET)
+	r0 = memw(r0+#\field)
+	c16 = r0
+.endm
+#endif
+
 /* Common event entry macro */
 .macro EVENT_ENTRY event_num
-	/* Allocate space for event context on the interrupted code's stack */
-	allocframe(#EVENT_CTX_SIZE)
+	/*
+	 * Allocate space for event context on the interrupted code's stack.
+	 * This is allocframe(#EVENT_CTX_SIZE) without its FRAMELIMIT check:
+	 * on an event from user mode r29 is already the privileged stack
+	 * while FRAMELIMIT still holds the user stack's limit, and on a
+	 * stack-limit exception r29 is still at the limit. Not encoding LR
+	 * with FRAMEKEY is fine as EVENT_EXIT pops the frame by hand too.
+	 */
+	{
+		memd(r29+#-8) = r31:30
+		r30 = add(r29, #-8)
+		r29 = add(r29, #-(EVENT_CTX_SIZE + 8))
+	}
 
 	/* Save r0:r1 first -- we need r0 as scratch */
 	memd(r29+#EVENT_CTX_R0_R1) = r1:0
@@ -76,10 +112,26 @@ GDATA(_kernel)
 	memw(r29+#EVENT_CTX_GELR) = r0
 
 	/* Save GSR (g1 = guest status at time of event).
-	 * H2 has already disabled guest interrupts (GSR.IE=0).
+	 *
+	 * For an event from user mode:
+	 *
+	 *   interrupted context
+	 *          | event: save GSR, clear UM
+	 *          v
+	 *   privileged handler
+	 *          | EVENT_EXIT: restore selected context's GSR, vmrte
+	 *          v
+	 *   selected context resumes
+	 *
+	 * H2 has already disabled guest interrupts (GSR.IE=0), but leaves UM
+	 * as it was in the interrupted context. Clear UM so kernel data mapped
+	 * without U remains accessible. EVENT_EXIT restores the selected
+	 * context's saved GSR before vmrte.
 	 */
 	r0 = gsr
 	memw(r29+#EVENT_CTX_GSR) = r0
+	r0 = clrbit(r0, #31)
+	gsr = r0
 
 	/* Save remaining volatile registers */
 	{
@@ -108,6 +160,33 @@ GDATA(_kernel)
 	/* Save r28 (caller-saved, not part of r0-r15 register pairs) */
 	memw(r29+#EVENT_CTX_R28) = r28
 
+#ifdef CONFIG_DEBUG_COREDUMP
+.if \event_num <= 3
+	/*
+	 * The coredump wants r16-r27 too. C handlers preserve them, so
+	 * EVENT_EXIT has nothing to restore.
+	 */
+	{
+		memd(r29+#EVENT_CTX_R16_R17) = r17:16
+		memd(r29+#EVENT_CTX_R18_R19) = r19:18
+	}
+	{
+		memd(r29+#EVENT_CTX_R20_R21) = r21:20
+		memd(r29+#EVENT_CTX_R22_R23) = r23:22
+	}
+	{
+		memd(r29+#EVENT_CTX_R24_R25) = r25:24
+		memd(r29+#EVENT_CTX_R26_R27) = r27:26
+	}
+.endif
+#endif
+
+	/* Save GOSP (G2) and GBADVA (G3) as raw event-time values. */
+	r0 = g2
+	memw(r29+#EVENT_CTX_GOSP) = r0
+	r0 = g3
+	memw(r29+#EVENT_CTX_GBADVA) = r0
+
 	/* Save hardware loop, modifier, and USR registers.
 	 * These are caller-saved and will be clobbered by the C handler.
 	 */
@@ -126,6 +205,51 @@ GDATA(_kernel)
 	r0 = usr
 	memw(r29+#EVENT_CTX_USR) = r0
 
+#ifdef CONFIG_HW_STACK_PROTECTION
+#ifdef CONFIG_USERSPACE
+	/* From user mode: switch to the privileged stack's FRAMELIMIT. */
+	r0 = memw(r29+#EVENT_CTX_GSR)
+	{
+		p0 = tstbit(r0, #31)
+		if (!p0.new) jump:t 1f
+	}
+	LOAD_CURRENT_FRAMELIMIT ___thread_arch_t_framelimit_OFFSET
+1:
+#endif
+.if \event_num == 2
+	/*
+	 * A stack-limit exception leaves SP near the bottom of the stack,
+	 * with the frame above just fitting in the headroom the limit
+	 * keeps (see z_arch_stack_protection_setup()). The fatal error
+	 * handler cannot run there, so run it on the otherwise unused ISR
+	 * stack with no limit; the faulting thread is not resumed. The
+	 * event frame pointer is kept on that stack for EVENT_EXIT.
+	 */
+	r0 = memw(r29+#EVENT_CTX_GSR)
+	{
+		r0 = and(r0, #0xff)
+	}
+	{
+		p0 = cmp.eq(r0, #0x27)
+		if (!p0.new) jump:t 2f
+	}
+	{
+		r0 = #0
+		r1 = r29
+	}
+	c16 = r0
+	r29 = ##(z_interrupt_stacks + __z_interrupt_stack_SIZEOF - 8)
+	memw(r29+#0) = r1
+	{
+		r0 = #\event_num
+		call ##z_hexagon_event_handler
+	}
+	r29 = memw(r29+#0)
+	jump 4f
+2:
+.endif
+#endif
+
 	/* Call C handler with event number and saved context */
 	{
 		r0 = #\event_num
@@ -134,6 +258,7 @@ GDATA(_kernel)
 	{
 		call ##z_hexagon_event_handler
 	}
+4:
 .endm
 
 /* Common event exit macro */
@@ -144,9 +269,8 @@ GDATA(_kernel)
 	 *
 	 * Only volatile (caller-saved) registers r0-r15 are used here.
 	 * EVENT_ENTRY already saved r0-r15, so clobbering them is safe.
-	 * We must NOT touch callee-saved r16-r27 because EVENT_ENTRY
-	 * does not save them, and the interrupted code expects them
-	 * to be preserved.
+	 * We must NOT touch callee-saved r16-r27. The interrupted code
+	 * expects them preserved, and EVENT_EXIT never restores them.
 	 */
 
 	/* r4 = &_kernel.cpus[0] */
@@ -191,13 +315,6 @@ GDATA(_kernel)
 		call ##z_hexagon_arch_switch
 	}
 
-#ifdef CONFIG_HW_STACK_PROTECTION
-	/* Update FRAMELIMIT for the newly scheduled thread */
-	{
-		call ##z_hexagon_event_exit_stack_protect
-	}
-#endif
-
 _event_no_switch_\event_id:
 #endif /* CONFIG_MULTITHREADING */
 
@@ -209,6 +326,25 @@ _event_no_switch_\event_id:
 	{
 		call ##z_hexagon_event_exit_user_sync
 	}
+
+	/* Reinstall this thread's hardware memory-domain map, if needed. */
+	{
+		call ##z_hexagon_mem_domain_switch
+	}
+#endif
+
+#if defined(CONFIG_HW_STACK_PROTECTION) && defined(CONFIG_USERSPACE)
+	/*
+	 * Back to user mode: load the user stack's FRAMELIMIT. Nothing
+	 * opens a frame from here on.
+	 */
+	r0 = memw(r29+#EVENT_CTX_GSR)
+	{
+		p0 = tstbit(r0, #31)
+		if (!p0.new) jump:t 3f
+	}
+	LOAD_CURRENT_FRAMELIMIT ___thread_arch_t_user_framelimit_OFFSET
+3:
 #endif
 
 _event_restore_\event_id:
@@ -270,9 +406,10 @@ _event_restore_\event_id:
 		r1:0 = memd(r29+#EVENT_CTX_R0_R1)
 	}
 
-	/* Pop the event frame */
+	/* Pop the event frame (deallocframe, minus FRAMEKEY decoding) */
 	{
-		deallocframe
+		r31:30 = memd(r30+#0)
+		r29 = add(r30, #8)
 	}
 
 	/* Return to interrupted context via HVM vmrte */
@@ -291,6 +428,11 @@ SECTION_FUNC(TEXT, z_hexagon_enhanced_exception)
 	EVENT_ENTRY 2
 	EVENT_EXIT 2
 
+/* Enhanced debug handler */
+SECTION_FUNC(TEXT, z_hexagon_enhanced_debug)
+	EVENT_ENTRY 3
+	EVENT_EXIT 3
+
 /* Enhanced trap0 (syscall) handler */
 SECTION_FUNC(TEXT, z_hexagon_enhanced_trap0)
 	EVENT_ENTRY 5
@@ -300,3 +442,20 @@ SECTION_FUNC(TEXT, z_hexagon_enhanced_trap0)
 SECTION_FUNC(TEXT, z_hexagon_enhanced_interrupt)
 	EVENT_ENTRY 7
 	EVENT_EXIT 7
+
+#if defined(CONFIG_ARCH_STACKWALK) && defined(CONFIG_MULTITHREADING)
+/*
+ * Return addresses of the EVENT_EXIT context switch call, zero-terminated.
+ * A switch frame whose LR is one of these was saved by a thread preempted
+ * by an event; arch_stack_walk() unwinds it through the event frame.
+ */
+GDATA(z_hexagon_event_switch_ret)
+SECTION_VAR(RODATA, z_hexagon_event_switch_ret)
+	.balign 4
+	.word _event_no_switch_1
+	.word _event_no_switch_2
+	.word _event_no_switch_3
+	.word _event_no_switch_5
+	.word _event_no_switch_7
+	.word 0
+#endif

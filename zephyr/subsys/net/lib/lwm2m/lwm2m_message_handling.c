@@ -27,7 +27,7 @@ LOG_MODULE_REGISTER(LOG_MODULE_NAME);
 
 #include <zephyr/init.h>
 #include <zephyr/sys/ringq.h>
-#include <zephyr/net/http/parser_url.h>
+#include <zephyr/net/url.h>
 #include <zephyr/net/lwm2m.h>
 #include <zephyr/net/lwm2m_path.h>
 #include <zephyr/net/net_ip.h>
@@ -87,8 +87,27 @@ static struct lwm2m_message *ongoing_block2_tx;
  */
 #define ENCODE_BUFFER_POOL_SIZE (CONFIG_LWM2M_NUM_OUTPUT_BLOCK_CONTEXT + 1)
 /* buffers for serializing big message bodies */
+#if defined(CONFIG_LWM2M_COAP_ENCODE_BUFFER_CUSTOM_SECTION)
+#define ENCODE_BUFFER_BLOCK_SIZE WB_UP(CONFIG_LWM2M_COAP_ENCODE_BUFFER_SIZE)
+/* Only the buffer is in the section. The slab is initialized by the engine, as the
+ * section may not be usable yet when the kernel initializes static memory slabs.
+ * The Kconfig value is already a string literal, so it is not passed through
+ * Z_GENERIC_SECTION(), which would stringify it again.
+ */
+static char body_encode_buffer[ENCODE_BUFFER_POOL_SIZE * ENCODE_BUFFER_BLOCK_SIZE]
+	__aligned(WB_UP(4)) __attribute__((section(CONFIG_LWM2M_COAP_ENCODE_BUFFER_SECTION_NAME)));
+static struct k_mem_slab body_encode_buffer_slab;
+
+static int body_encode_buffer_slab_init(void)
+{
+	return k_mem_slab_init(&body_encode_buffer_slab, body_encode_buffer,
+			       ENCODE_BUFFER_BLOCK_SIZE, ENCODE_BUFFER_POOL_SIZE);
+}
+LWM2M_ENGINE_INIT(body_encode_buffer_slab_init);
+#else
 K_MEM_SLAB_DEFINE_STATIC(body_encode_buffer_slab, CONFIG_LWM2M_COAP_ENCODE_BUFFER_SIZE,
 			 ENCODE_BUFFER_POOL_SIZE, 4);
+#endif
 #endif
 
 /* External resources */
@@ -3580,7 +3599,7 @@ int lwm2m_perform_composite_read_op(struct lwm2m_message *msg, uint16_t content_
 
 int lwm2m_parse_peerinfo(char *url, struct lwm2m_ctx *client_ctx, bool is_firmware_uri)
 {
-	struct http_parser_url parser;
+	struct net_url u;
 #if defined(CONFIG_LWM2M_DNS_SUPPORT)
 	struct zsock_addrinfo *res, hints = {0};
 #endif
@@ -3590,24 +3609,20 @@ int lwm2m_parse_peerinfo(char *url, struct lwm2m_ctx *client_ctx, bool is_firmwa
 
 	LOG_DBG("Parse url: %s", url);
 
-	http_parser_url_init(&parser);
-	ret = http_parser_parse_url(url, strlen(url), 0, &parser);
+	ret = net_url_parse(url, &u);
 	if (ret < 0) {
 		LOG_ERR("Invalid url: %s", url);
 		return -ENOTSUP;
 	}
 
-	off = parser.field_data[UF_SCHEMA].off;
-	len = parser.field_data[UF_SCHEMA].len;
-
 	/* check for supported protocol */
-	if (strncmp(url + off, "coaps", len) != 0) {
+	if (!net_url_scheme_is(&u, "coap") && !net_url_scheme_is(&u, "coaps")) {
 		return -EPROTONOSUPPORT;
 	}
 
 	/* check for DTLS requirement */
 	client_ctx->use_dtls = false;
-	if (len == 5U && strncmp(url + off, "coaps", len) == 0) {
+	if (net_url_scheme_is(&u, "coaps")) {
 #if defined(CONFIG_LWM2M_DTLS_SUPPORT)
 		client_ctx->use_dtls = true;
 #else
@@ -3615,21 +3630,21 @@ int lwm2m_parse_peerinfo(char *url, struct lwm2m_ctx *client_ctx, bool is_firmwa
 #endif /* CONFIG_LWM2M_DTLS_SUPPORT */
 	}
 
-	if (!(parser.field_set & (1 << UF_PORT))) {
+	if (!net_url_has_port(&u)) {
 		if (is_firmware_uri && client_ctx->use_dtls) {
 			/* Set to default coaps firmware update port */
-			parser.port = CONFIG_LWM2M_FIRMWARE_PORT_SECURE;
+			u.port_value = CONFIG_LWM2M_FIRMWARE_PORT_SECURE;
 		} else if (is_firmware_uri) {
 			/* Set to default coap firmware update port */
-			parser.port = CONFIG_LWM2M_FIRMWARE_PORT_NONSECURE;
+			u.port_value = CONFIG_LWM2M_FIRMWARE_PORT_NONSECURE;
 		} else {
 			/* Set to default LwM2M server port */
-			parser.port = CONFIG_LWM2M_PEER_PORT;
+			u.port_value = CONFIG_LWM2M_PEER_PORT;
 		}
 	}
 
-	off = parser.field_data[UF_HOST].off;
-	len = parser.field_data[UF_HOST].len;
+	off = u.host.off;
+	len = u.host.len;
 
 	/* truncate host portion */
 	tmp = url[off + len];
@@ -3697,10 +3712,10 @@ int lwm2m_parse_peerinfo(char *url, struct lwm2m_ctx *client_ctx, bool is_firmwa
 	/* set port */
 	if (client_ctx->remote_addr_storage.ss_family == NET_AF_INET6) {
 		net_sin6(net_sad(&client_ctx->remote_addr_storage))->sin6_port =
-			net_htons(parser.port);
+			net_htons(u.port_value);
 	} else if (client_ctx->remote_addr_storage.ss_family == NET_AF_INET) {
 		net_sin(net_sad(&client_ctx->remote_addr_storage))->sin_port =
-			net_htons(parser.port);
+			net_htons(u.port_value);
 	} else {
 		ret = -EPROTONOSUPPORT;
 	}
