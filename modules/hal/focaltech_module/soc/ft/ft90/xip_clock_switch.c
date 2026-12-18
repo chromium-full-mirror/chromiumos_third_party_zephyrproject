@@ -39,9 +39,12 @@ void copy_ramfunc(void)
 
 void __attribute__((section(".ramfunc"))) xip_clock_switch(uint32_t clk_div)
 {
+    /* SCDIVR SYS_DIV is bits [7:0]: the LOWPOWER /20 (0x13) needs bit 4 cleared too */
     *(volatile unsigned int *)(0x40004008) =
-        ((*(volatile unsigned int *)(0x40004008)) & 0xFFFFFFF0) | (clk_div & 0x0F);           // set parameters
+        ((*(volatile unsigned int *)(0x40004008)) & 0xFFFFFF00) | (clk_div & 0xFF);           // set parameters
     *(volatile unsigned int *)(0x40004018) = *(volatile unsigned int *)(0x40004018) | (0x02); // update
+    barrier_dsync_fence_full();
+    barrier_isync_fence_full();
 
     // delay a while
     __asm("nop");

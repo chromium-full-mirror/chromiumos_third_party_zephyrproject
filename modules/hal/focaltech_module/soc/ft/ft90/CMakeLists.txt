@@ -9,6 +9,7 @@ zephyr_sources(ft_sys.c)
 
 zephyr_include_directories(.)
 zephyr_library_sources_ifdef(CONFIG_PM power.c)
+zephyr_library_sources_ifdef(CONFIG_SYSTEM_TIMER_LPM_COMPANION_HOOKS system_timer_lpm.c)
 
 if(CONFIG_HAS_FT9001LIB)
 

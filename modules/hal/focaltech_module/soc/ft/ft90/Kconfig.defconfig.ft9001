@@ -8,4 +8,12 @@ config SYS_CLOCK_HW_CYCLES_PER_SEC
 
 config NUM_IRQS
 	default 140
+
+# SysTick stops in PM_STATE_SUSPEND_TO_IDLE: hand timekeeping over to the
+# TC module (soc/ft/ft90/system_timer_lpm.c), which can wake the MCU.
+# Only RW deep sleeps (power.c), RO keeps SysTick alone.
+choice SYSTEM_TIMER_LPM_COMPANION
+	default SYSTEM_TIMER_LPM_COMPANION_HOOKS if CROS_EC_RW
+endchoice
+
 endif # SOC_FT9001
