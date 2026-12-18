@@ -12,6 +12,12 @@
 #include "uart_reg.h"
 #include "usb_reg.h"
 
+/*
+ * Endpoint interrupts are (un)masked in INTRTXE/INTRRXE. INTRTX/INTRRX are
+ * the read-to-clear status registers the ISR consumes: a read-modify-write
+ * there drops pending events, e.g. the EP0 SETUP that follows
+ * SET_CONFIGURATION while its endpoints get opened.
+ */
 int USBC_EpxOpen(FT_USBD_Type *USBCx, uint8_t ep_addr, uint16_t ep_mps, uint8_t ep_type, int speed_idx)
 {
     uint8_t ep_idx;
@@ -97,7 +103,7 @@ int USBC_EpxOpen(FT_USBD_Type *USBCx, uint8_t ep_addr, uint16_t ep_mps, uint8_t 
             USBCx->E0CSR_H = 0x1;
             // USBCx->RXTYPE = ep_idx | ((ep_type&0x03)<<4);
         }
-        USBCx->INTRTX_L |= (1 << ep_idx);
+        USBCx->INTRTXE_L |= (1 << ep_idx);
 
         USBCx->EINDEX = saved_idx;
         return 0;
@@ -128,7 +134,7 @@ int USBC_EpxOpen(FT_USBD_Type *USBCx, uint8_t ep_addr, uint16_t ep_mps, uint8_t 
         }
 #endif
         // USBCx->TXTYPE = ep_idx | ((ep_type&0x03)<<4);
-        USBCx->INTRTX_L |= (1 << ep_idx);
+        USBCx->INTRTXE_L |= (1 << ep_idx);
     }
     else
     {
@@ -154,7 +160,7 @@ int USBC_EpxOpen(FT_USBD_Type *USBCx, uint8_t ep_addr, uint16_t ep_mps, uint8_t 
         }
 #endif
         // USBCx->RXTYPE = ep_idx | ((ep_type&0x03)<<4);
-        USBCx->INTRRX_L |= (1 << ep_idx);
+        USBCx->INTRRXE_L |= (1 << ep_idx);
     }
     USBCx->EINDEX = saved_idx;
     return 0;
@@ -176,7 +182,7 @@ int USBC_EpxReset(FT_USBD_Type *USBCx, uint8_t ep_addr)
 
     if (!ep_idx) // ep0
     {
-        USBCx->INTRTX_L &= ~(1 << ep_idx);
+        USBCx->INTRTXE_L &= ~(1 << ep_idx);
         // set fifo offset address
         if (ep_dir_in)
         {
@@ -192,7 +198,7 @@ int USBC_EpxReset(FT_USBD_Type *USBCx, uint8_t ep_addr)
             USBCx->RXCSR_L = DEV_RXCSR_CLR_DATA_TOG;
             USBCx->E0CSR_H = 0x1;
         }
-        USBCx->INTRTX_L |= (1 << ep_idx);
+        USBCx->INTRTXE_L |= (1 << ep_idx);
 
         USBCx->EINDEX = saved_idx;
         return 0;
@@ -201,7 +207,7 @@ int USBC_EpxReset(FT_USBD_Type *USBCx, uint8_t ep_addr)
     // set fifo offset address
     if (ep_dir_in)
     {
-        USBCx->INTRTX_L &= ~(1 << ep_idx);
+        USBCx->INTRTXE_L &= ~(1 << ep_idx);
 
         USBCx->TXCSR_L = DEV_TXCSR_CLR_DATA_TOG;
         USBCx->TXCSR_H = 0;
@@ -212,11 +218,11 @@ int USBC_EpxReset(FT_USBD_Type *USBCx, uint8_t ep_addr)
         // Flush Tx Ep FIFO
         USBCx->TXCSR_L = DEV_TXCSR_FLUSH_FIFO;
         // USBCx->TXTYPE = ep_idx | ((ep_type&0x03)<<4);
-        USBCx->INTRTX_L |= (1 << ep_idx);
+        USBCx->INTRTXE_L |= (1 << ep_idx);
     }
     else
     {
-        USBCx->INTRRX_L &= ~(1 << ep_idx);
+        USBCx->INTRRXE_L &= ~(1 << ep_idx);
         // set fifo offset address(0~0x2000,only 8k SRAM can set to be FIFO)
         USBCx->RX_fifoadd_L = (uint8_t)((fifo_addr >> 3) & 0x00FF);
         USBCx->RX_fifoadd_H = (uint8_t)((fifo_addr >> 11) & 0x00FF);
@@ -230,7 +236,7 @@ int USBC_EpxReset(FT_USBD_Type *USBCx, uint8_t ep_addr)
         USBCx->RXCSR_L = DEV_RXCSR_FLUSH_FIFO;
 
         // USBCx->RXTYPE = ep_idx | ((ep_type&0x03)<<4);
-        USBCx->INTRRX_L |= (1 << ep_idx);
+        USBCx->INTRRXE_L |= (1 << ep_idx);
     }
     USBCx->EINDEX = saved_idx;
     return 0;
@@ -253,7 +259,7 @@ int USBC_EpxClose(FT_USBD_Type *USBCx, uint8_t ep_addr)
         if (ep_dir_in)
         {
             USBCx->E0CSR_H = 0x01;
-            USBCx->INTRTX_L &= ~(1 << ep_idx);
+            USBCx->INTRTXE_L &= ~(1 << ep_idx);
         }
         else
         {
@@ -263,7 +269,7 @@ int USBC_EpxClose(FT_USBD_Type *USBCx, uint8_t ep_addr)
 
             // Flush Rx Ep FIFO
             USBCx->E0CSR_H = 0x01; // DEV_CSR0_FLUSH_FIFO;
-            USBCx->INTRRX_L &= ~(1 << ep_idx);
+            USBCx->INTRRXE_L &= ~(1 << ep_idx);
         }
         USBCx->EINDEX = saved_idx;
         return 0;
@@ -276,7 +282,7 @@ int USBC_EpxClose(FT_USBD_Type *USBCx, uint8_t ep_addr)
         USBCx->TXCSR_H = 0x0;
         // Flush Tx Ep FIFO
         USBCx->TXCSR_L = DEV_TXCSR_FLUSH_FIFO;
-        USBCx->INTRTX_L &= ~(1 << ep_idx);
+        USBCx->INTRTXE_L &= ~(1 << ep_idx);
     }
     else
     {
@@ -285,7 +291,7 @@ int USBC_EpxClose(FT_USBD_Type *USBCx, uint8_t ep_addr)
         USBCx->RXCSR_H = 0x0;
         // Flush Rx Ep FIFO
         USBCx->RXCSR_L = DEV_RXCSR_FLUSH_FIFO;
-        USBCx->INTRRX_L &= ~(1 << ep_idx);
+        USBCx->INTRRXE_L &= ~(1 << ep_idx);
     }
     USBCx->EINDEX = saved_idx;
     return 0;

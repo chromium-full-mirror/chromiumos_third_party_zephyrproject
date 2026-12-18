@@ -1061,13 +1061,24 @@ static int ft_udc_msg_handle_ep0(const struct device *dev)
     }
 
     if (csr_l & DEV_CSR0_SETUPEND)
-    { // control transfer data process is done
+    { // the host aborted the control transfer
         USBx->E0CSR_L = DEV_CSR0_SERVICE_SETUPEND;
 
         LOG_ERR("EP0 SETUPEND :%x\n", csr_l);
-        USBx->EINDEX = saved_idx;
-        udc_ft_hal_unlock(dev);
-        return 0;
+
+        /*
+         * The SETUP of the next transfer is often already there
+         * (RxPktRdy): handle it now rather than waiting for another
+         * interrupt.
+         */
+        csr_l = USBx->E0CSR_L;
+        if (!(csr_l & DEV_CSR0_RXPKTRDY))
+        {
+            USBx->EINDEX = saved_idx;
+            udc_ft_hal_unlock(dev);
+            return 0;
+        }
+        csr_l_hex = csr_l;
     }
 
     if (csr_l & DEV_CSR0_RXPKTRDY)
@@ -1139,7 +1150,7 @@ static int ft_udc_msg_handle_reset(const struct device *dev, struct udc_ft_msg *
     const struct udc_ft_config *config = dev->config;
     unsigned int key;
 
-    k_msgq_purge(priv->msgq);
+    /* Stale events were purged by the ISR, keep the ones after the reset */
     key = irq_lock();
 
     priv->enum_done = false;
@@ -1149,7 +1160,6 @@ static int ft_udc_msg_handle_reset(const struct device *dev, struct udc_ft_msg *
 #ifdef CONFIG_PM
     udc_ft_pm_policy_lock_get(dev);
 #endif
-    udc_submit_event(dev, UDC_EVT_RESET, 0);
 
     for (int i = 0; i < config->num_of_eps; i++)
     {
@@ -1178,6 +1188,7 @@ static int ft_udc_msg_handle_reset(const struct device *dev, struct udc_ft_msg *
     /* UDC stack would handle bottom-half processing,
      * including reset device address (udc_set_address),
      * un-configure device (udc_ep_disable), etc.
+     * Reported once, after the controller is re-initialized.
      */
 
     udc_submit_event(dev, UDC_EVT_RESET, 0);
@@ -1356,6 +1367,18 @@ static void ft_udbd_isr(const struct device *dev)
     usbd_intrx = USBx->INTRRX;
 
     // LOG_DBG("isr:%x tx:%x rx:%x, rxe:%x, txe:%x", usbd_intrusb,usbd_inttx,usbd_intrx, USBx->INTRRXE, USBx->INTRTXE);
+
+    /*
+     * Events queued before a bus reset are stale: drop them here, where the
+     * queue order is known. Purging from the reset handler also dropped the
+     * SETUP the host sends 10 ms after the reset whenever the thread ran
+     * late, failing the enumeration attempt (more resets).
+     */
+    if (usbd_intrusb & USB_INTERRUPT_RESET)
+    {
+        k_msgq_purge(priv->msgq);
+    }
+
     if (usbd_intrusb & USB_INTERRUPT_CONNECT)
     {
         msg.type = FT_UDC_MSG_TYPE_CONN;
