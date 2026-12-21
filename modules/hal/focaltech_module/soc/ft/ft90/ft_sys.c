@@ -818,6 +818,18 @@ void ft_sys_wake_up(void)
     /*   */
     g_trim_clk = clk_init.SysClkTrim;
 
+    /*
+     * LP_LowpowerIn() left the system clock at /20 and LP_LowpowerOut() only
+     * restores /2 afterwards, so the clock re-init below (OTP trim reads on
+     * OSC8M, ROM XIP clock switch) would run 10x to 400x slower. Restore /2
+     * first, from RAM as the XIP flash clock follows it, and the core
+     * voltage before that, as ft_Sys_SysClkConfig() does.
+     */
+#if defined(CONFIG_HAS_FT9001LIB)
+    DRV_CPM_SystemClkVrefTrim(CPM_VREF_TRIM_121);
+    xip_clock_switch(1);
+#endif
+
     /* Initialize clock */
     ft_Sys_SysClkConfig(&clk_init);
 }

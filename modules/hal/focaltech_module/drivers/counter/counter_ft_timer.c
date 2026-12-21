@@ -137,13 +137,12 @@ static int counter_ft_timer_set_alarm(const struct device *dev, uint8_t chan, co
     }
 
     Timer_IntDisable(cfg->base);
-#ifdef CONFIG_CORTEX_M_SYSTICK_LPM_TIMER_COUNTER
-    /* Set timer to Doze mode for low-power operation */
-    Timer_SetMode(cfg->base, 3);
-#else
-    /* Set timer to Normal mode for standard operation */
+    /*
+     * Normal mode: WAIT/DOZE/STOP/DBG cleared so the timer keeps counting in
+     * low-power modes. The SysTick low-power companion for FT9001 drives the
+     * TC directly (soc/ft/ft90/system_timer_lpm.c), not through this driver.
+     */
     Timer_SetMode(cfg->base, 0);
-#endif
 
     if (alarm_cfg->ticks > (cfg->counter_info).max_top_value)
     {
