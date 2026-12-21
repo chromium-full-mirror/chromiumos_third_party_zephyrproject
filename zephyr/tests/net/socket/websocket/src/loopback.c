@@ -61,6 +61,7 @@ enum srv_mode {
 	SRV_CLOSE,		/* send an empty CLOSE frame */
 	SRV_CLOSE_FRAGMENTED,	/* send a CLOSE frame with the FIN bit clear */
 	SRV_STALL,		/* stop reading until released, then drain */
+	SRV_FRAMES,		/* check that client frames are not interleaved */
 };
 
 /* FIN + CLOSE, no payload, unmasked */
@@ -84,8 +85,28 @@ static int client_sock = -1;
 /* How many CLOSE frames the server read back from the client */
 static int srv_close_frames;
 
+/* How many of those CLOSE frames had the FIN bit set */
+static int srv_final_close_frames;
+
 /* How many bytes the server read back from the client in all */
 static size_t srv_drained;
+
+/* What the frame checker in SRV_FRAMES mode saw */
+static int srv_frames;
+static int srv_corrupt;
+static K_SEM_DEFINE(srv_frames_done, 0, 1);
+
+/* Payload length of the frames the concurrent senders produce. The server
+ * reads slowly, so the receive window fills up and a frame takes more than
+ * one TCP write; two unsynchronized senders would then interleave their bytes
+ * inside a frame.
+ */
+#define TX_PAYLOAD_LEN 512
+
+/* How many frames each of the two senders sends */
+#define TX_FRAMES 16
+
+#define TX_FRAME_COUNT (2 * TX_FRAMES)
 
 /* Each test uses its own port so a lingering connection from the previous one
  * cannot make bind() fail.
@@ -131,10 +152,11 @@ static int compute_accept(const char *request, char *out, size_t out_len)
 	return 0;
 }
 
-/* Count the CLOSE frames in a byte run of client frames. Client frames are
- * masked, so each carries four mask bytes after the length.
+/* Count the CLOSE frames in a byte run of client frames, or with final_only
+ * only those with the FIN bit set. Client frames are masked, so each carries
+ * four mask bytes after the length.
  */
-static int count_close_frames(const uint8_t *buf, size_t len)
+static int count_close_frames(const uint8_t *buf, size_t len, bool final_only)
 {
 	size_t pos = 0;
 	int count = 0;
@@ -149,7 +171,7 @@ static int count_close_frames(const uint8_t *buf, size_t len)
 			break;
 		}
 
-		if (opcode == WEBSOCKET_OPCODE_CLOSE) {
+		if (opcode == WEBSOCKET_OPCODE_CLOSE && (!final_only || (buf[pos] & 0x80) != 0)) {
 			count++;
 		}
 
@@ -194,8 +216,170 @@ static void srv_read_reply(int sock)
 		received = MIN(received + ret, sizeof(buf));
 	}
 
-	srv_close_frames = count_close_frames(buf, received);
+	srv_close_frames = count_close_frames(buf, received, false);
+	srv_final_close_frames = count_close_frames(buf, received, true);
 }
+
+/* Read client frames until all of them arrived and check that every text
+ * frame carries one sender's payload untouched. Bytes from both senders in
+ * one frame, or a frame of the wrong length, mean the frames were
+ * interleaved.
+ */
+static void srv_check_frames(int sock)
+{
+	static uint8_t buf[8192];
+	struct zsock_timeval tv = {
+		.tv_sec = 2,
+		.tv_usec = 0,
+	};
+	size_t have = 0;
+	int frames = 0;
+	int corrupt = 0;
+
+	(void)zsock_setsockopt(sock, ZSOCK_SOL_SOCKET, ZSOCK_SO_RCVTIMEO, &tv,
+			       sizeof(tv));
+
+	while (frames < TX_FRAME_COUNT) {
+		size_t plen;
+		size_t hdr;
+		uint8_t opcode;
+		uint8_t mask[4];
+		uint8_t *payload;
+		int ret;
+
+		if (have < 2) {
+			goto read_more;
+		}
+
+		opcode = buf[0] & 0x0f;
+		plen = buf[1] & 0x7f;
+		hdr = 2;
+
+		/* Client frames are masked */
+		if ((buf[1] & 0x80) == 0) {
+			corrupt++;
+			break;
+		}
+
+		if (plen == 126) {
+			if (have < 4) {
+				goto read_more;
+			}
+
+			plen = ((size_t)buf[2] << 8) | buf[3];
+			hdr = 4;
+		} else if (plen == 127) {
+			if (have < 10) {
+				goto read_more;
+			}
+
+			plen = ((size_t)buf[6] << 24) |
+			       ((size_t)buf[7] << 16) |
+			       ((size_t)buf[8] << 8) | buf[9];
+			hdr = 10;
+		}
+
+		if (opcode == WEBSOCKET_OPCODE_CLOSE) {
+			break;
+		}
+
+		if (have < hdr + 4 + plen) {
+			goto read_more;
+		}
+
+		if (opcode != WEBSOCKET_OPCODE_DATA_TEXT ||
+		    plen != TX_PAYLOAD_LEN) {
+			corrupt++;
+			break;
+		}
+
+		memcpy(mask, buf + hdr, sizeof(mask));
+		payload = buf + hdr + 4;
+
+		for (size_t i = 0; i < plen; i++) {
+			payload[i] ^= mask[i % 4];
+		}
+
+		for (size_t i = 1; i < plen; i++) {
+			if (payload[i] != payload[0]) {
+				corrupt++;
+				goto out;
+			}
+		}
+
+		if (payload[0] != 'A' && payload[0] != 'B') {
+			corrupt++;
+			goto out;
+		}
+
+		frames++;
+		have -= hdr + 4 + plen;
+		memmove(buf, buf + hdr + 4 + plen, have);
+		continue;
+
+read_more:
+		if (have == sizeof(buf)) {
+			corrupt++;
+			break;
+		}
+
+		ret = zsock_recv(sock, buf + have,
+				 MIN(sizeof(buf) - have, 128), 0);
+		if (ret <= 0) {
+			break;
+		}
+
+		have += ret;
+
+		/* Read slowly so the receive window fills and the senders
+		 * have to wait in the middle of a frame.
+		 */
+		k_msleep(1);
+	}
+
+out:
+	srv_frames = frames;
+	srv_corrupt = corrupt;
+	k_sem_give(&srv_frames_done);
+}
+
+struct tx_sender {
+	int ws;
+	char fill;
+	int frame;
+	int ret;
+};
+
+static void tx_thread_fn(void *p1, void *p2, void *p3)
+{
+	struct tx_sender *sender = p1;
+	uint8_t payload[TX_PAYLOAD_LEN];
+
+	ARG_UNUSED(p2);
+	ARG_UNUSED(p3);
+
+	memset(payload, sender->fill, sizeof(payload));
+	sender->frame = 0;
+	sender->ret = 0;
+
+	for (int i = 0; i < TX_FRAMES; i++) {
+		sender->ret = websocket_send_msg(sender->ws, payload,
+						 sizeof(payload),
+						 WEBSOCKET_OPCODE_DATA_TEXT, true,
+						 true, SEND_TIMEOUT_MS);
+		if (sender->ret != sizeof(payload)) {
+			sender->frame = i;
+			return;
+		}
+	}
+
+	sender->ret = 0;
+}
+
+static K_THREAD_STACK_DEFINE(tx_stack_a, 4096);
+static K_THREAD_STACK_DEFINE(tx_stack_b, 4096);
+static struct k_thread tx_thread_a;
+static struct k_thread tx_thread_b;
 
 static void srv_thread_fn(void *p1, void *p2, void *p3)
 {
@@ -250,6 +434,9 @@ static void srv_thread_fn(void *p1, void *p2, void *p3)
 		/* Leave everything the client sends in the receive window */
 		(void)k_sem_take(&srv_release, STALL_RELEASE_TIMEOUT);
 		break;
+	case SRV_FRAMES:
+		srv_check_frames(sock);
+		break;
 	default:
 		break;
 	}
@@ -286,8 +473,12 @@ static void srv_start(struct net_sockaddr_in6 *addr)
 
 	k_sem_reset(&srv_done);
 	k_sem_reset(&srv_release);
+	k_sem_reset(&srv_frames_done);
 	srv_close_frames = 0;
+	srv_final_close_frames = 0;
 	srv_drained = 0;
+	srv_frames = 0;
+	srv_corrupt = 0;
 
 	(void)k_thread_create(&srv_thread, srv_stack,
 			      K_THREAD_STACK_SIZEOF(srv_stack),
@@ -406,6 +597,99 @@ ZTEST(net_websocket_loopback, test_peer_fragmented_close_releases_context)
 	}
 }
 
+/* Send a CLOSE frame from the application, hang up, and check the CLOSE
+ * frames the peer got. One of them, and only one, must be final. After a final
+ * CLOSE frame the disconnect sends no second one. A CLOSE frame with the FIN
+ * bit clear does not count, as RFC 6455 5.5 forbids fragmented control frames:
+ * the disconnect still sends its own final one, so the peer gets two.
+ */
+static void app_close_round(bool final)
+{
+	int expected = final ? 1 : 2;
+	int ws;
+	int ret;
+
+	ws = ws_connect(SRV_SILENT);
+	zassert_true(ws >= 0, "websocket_connect() failed (%d)", ws);
+
+	ret = websocket_send_msg(ws, NULL, 0, WEBSOCKET_OPCODE_CLOSE, true, final, SEND_TIMEOUT_MS);
+	zassert_equal(ret, 0, "CLOSE send failed (%d)", ret);
+
+	ret = websocket_disconnect(ws);
+	zassert_equal(ret, 0, "websocket_disconnect() failed (%d)", ret);
+
+	client_close();
+	srv_stop();
+
+	zassert_equal(srv_final_close_frames, 1, "client sent %d final CLOSE frames, expected 1",
+		      srv_final_close_frames);
+	zassert_equal(srv_close_frames, expected, "client sent %d CLOSE frames, expected %d",
+		      srv_close_frames, expected);
+}
+
+/* The peer_close_round() after each application close takes a context that
+ * sent a CLOSE frame before: its disconnect must still send one.
+ */
+ZTEST(net_websocket_loopback, test_app_close_sent_once)
+{
+	for (int i = 0; i < ROUNDS; i++) {
+		app_close_round(true);
+		peer_close_round(SRV_CLOSE);
+	}
+}
+
+ZTEST(net_websocket_loopback, test_app_fragmented_close_disconnect_sends_close)
+{
+	app_close_round(false);
+}
+
+/* The CLOSE frame of the application fills the receive window of a peer that
+ * does not read. websocket_disconnect() must not wait for the window to open.
+ */
+ZTEST(net_websocket_loopback, test_app_close_full_window)
+{
+	static uint8_t payload[125];
+	int64_t start;
+	int64_t elapsed;
+	int ws;
+	int ret;
+
+	/* Seven 131 byte frames, one 101 byte frame and the 6 byte CLOSE frame,
+	 * each with 2 header and 4 mask bytes.
+	 */
+	BUILD_ASSERT(CONFIG_NET_TCP_MAX_RECV_WINDOW_SIZE == 7 * 131 + 101 + 6);
+
+	ws = ws_connect(SRV_STALL);
+	zassert_true(ws >= 0, "websocket_connect() failed (%d)", ws);
+
+	for (int i = 0; i < 8; i++) {
+		size_t len = (i < 7) ? sizeof(payload) : 95;
+
+		ret = websocket_send_msg(ws, payload, len, WEBSOCKET_OPCODE_DATA_BINARY, true, true,
+					 SEND_TIMEOUT_MS);
+		zassert_equal(ret, (int)len, "send %d failed (%d)", i, ret);
+		k_msleep(20);
+	}
+
+	ret = websocket_send_msg(ws, NULL, 0, WEBSOCKET_OPCODE_CLOSE, true, true, SEND_TIMEOUT_MS);
+	zassert_equal(ret, 0, "CLOSE send failed (%d)", ret);
+	k_msleep(100);
+
+	start = k_uptime_get();
+	ret = websocket_disconnect(ws);
+	elapsed = k_uptime_delta(&start);
+
+	k_sem_give(&srv_release);
+	client_close();
+	srv_stop();
+
+	zexpect_equal(ret, 0, "websocket_disconnect() failed (%d)", ret);
+	zexpect_true(elapsed < SEND_TIMEOUT_MS, "websocket_disconnect() waited %lld ms", elapsed);
+	zexpect_equal(srv_drained, CONFIG_NET_TCP_MAX_RECV_WINDOW_SIZE,
+		      "server drained %zu bytes, expected %d", srv_drained,
+		      CONFIG_NET_TCP_MAX_RECV_WINDOW_SIZE);
+}
+
 /* A masked frame carrying SEND_CHUNK_LEN bytes: 2 byte header, 4 byte mask */
 #define SEND_FRAME_LEN (2 + 4 + SEND_CHUNK_LEN)
 
@@ -474,6 +758,54 @@ ZTEST(net_websocket_loopback, test_send_timeout_wins_over_socket)
 	zassert_equal(srv_drained, CONFIG_NET_TCP_MAX_RECV_WINDOW_SIZE,
 		      "server drained %zu bytes, expected %d", srv_drained,
 		      CONFIG_NET_TCP_MAX_RECV_WINDOW_SIZE);
+}
+
+/* Two threads send whole messages on the same websocket. While one of them
+ * waits for the socket to accept the rest of a frame, the other one must not
+ * get its bytes into that frame, so every frame the peer parses carries one
+ * sender's payload untouched.
+ */
+ZTEST(net_websocket_loopback, test_concurrent_sends_keep_frames_intact)
+{
+	struct tx_sender a = { .fill = 'A' };
+	struct tx_sender b = { .fill = 'B' };
+	int ws;
+
+	ws = ws_connect(SRV_FRAMES);
+	zassert_true(ws >= 0, "websocket_connect() failed (%d)", ws);
+
+	a.ws = ws;
+	b.ws = ws;
+
+	k_thread_create(&tx_thread_a, tx_stack_a,
+			K_THREAD_STACK_SIZEOF(tx_stack_a), tx_thread_fn, &a,
+			NULL, NULL, K_PRIO_PREEMPT(1), 0, K_NO_WAIT);
+	k_thread_create(&tx_thread_b, tx_stack_b,
+			K_THREAD_STACK_SIZEOF(tx_stack_b), tx_thread_fn, &b,
+			NULL, NULL, K_PRIO_PREEMPT(1), 0, K_NO_WAIT);
+
+	int joined;
+
+	joined = k_thread_join(&tx_thread_a, K_SECONDS(20));
+	zassert_equal(joined, 0, "sender A did not finish (%d)", joined);
+	joined = k_thread_join(&tx_thread_b, K_SECONDS(20));
+	zassert_equal(joined, 0, "sender B did not finish (%d)", joined);
+
+	zassert_equal(k_sem_take(&srv_frames_done, K_SECONDS(5)), 0,
+		      "the server did not receive all frames");
+	zassert_equal(srv_corrupt, 0, "%d frames were interleaved",
+		      srv_corrupt);
+	zassert_equal(a.ret, 0, "sender A failed at frame %d (%d)", a.frame,
+		      a.ret);
+	zassert_equal(b.ret, 0, "sender B failed at frame %d (%d)", b.frame,
+		      b.ret);
+	zassert_equal(srv_frames, TX_FRAME_COUNT,
+		      "the server got %d frames, expected %d", srv_frames,
+		      TX_FRAME_COUNT);
+
+	(void)websocket_disconnect(ws);
+	client_close();
+	srv_stop();
 }
 
 static void lb_before(void *arg)

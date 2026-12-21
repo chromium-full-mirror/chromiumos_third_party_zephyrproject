@@ -21,11 +21,13 @@ tests:
       - sama7d65_curiosity
       - sama7g54_ek
       - nucleo_c562re
+      - nucleo_g564re
       - nucleo_h753zi
       - sf32lb52_devkit_lcd
       - stm32h573i_dk
       - stm32mp135f_dk
       - kit_psc3m5_evk
+      - kit_psc3m8_evk/psc3m8gfs3pahq1/main
       - cyw920829m2evk_02/cyw20829b1340
       - cyw920829m2evk_02/cyw20829b1010
       - cyw920829m2evk_02/cyw20829b0lkml

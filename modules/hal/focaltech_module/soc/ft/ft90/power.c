@@ -21,17 +21,50 @@ LOG_MODULE_REGISTER(soc_power, CONFIG_SOC_LOG_LEVEL);
 
 static void ft_enter_sleep_prepare();
 
-static void ft_pm_enter_deep_sleep_inner(bool enable)
+/*
+ * Deep sleep (SLEEPDEEP + LP_LowpowerIn) stops SysTick.
+ *
+ * With a low-power companion (system_timer_lpm.c), the TC wakes the CPU for
+ * the next kernel timeout and the elapsed time is compensated on exit, so
+ * deep sleep is always allowed.
+ *
+ * Without one, the SysTick driver keeps SysTick enabled whenever a finite
+ * kernel timeout is pending and only disables it for an idle-forever wait,
+ * so SysTick being enabled means deep sleep must be avoided.
+ */
+static bool ft_systick_timeout_pending(void)
 {
+#ifdef CONFIG_SYSTEM_TIMER_LPM_COMPANION_NONE
+    return (SysTick->CTRL & SysTick_CTRL_ENABLE_Msk) != 0;
+#else
+    return false;
+#endif
+}
 
-#ifdef CONFIG_CROS_EC_RW   
-    if(enable){
-        SCB->SCR |= (SCB_SCR_SLEEPDEEP_Msk);
-        ft_enter_sleep_prepare();
+/*
+ * Called with interrupts locked (FT9001 does not select
+ * CONFIG_PM_STATE_SET_IRQ_UNLOCKED) and returns with them still locked: the
+ * kernel idle path unlocks them once PM resume, including the system clock
+ * idle-exit accounting, is done. Otherwise wake ISRs would run on the stale
+ * pre-sleep kernel time.
+ */
+static void ft_pm_enter_deep_sleep_inner(void)
+{
+#ifdef CONFIG_CROS_EC_RW
+    unsigned int key;
 
-    }else{
-        LP_LowpowerOut();
+    if (ft_systick_timeout_pending())
+    {
+        /* Plain WFI sleep: SysTick keeps running and wakes the CPU */
+        SCB->SCR &= ~(SCB_SCR_SLEEPDEEP_Msk);
+        key = arch_pm_state_set_prepare();
+        __WFI();
+        arch_pm_state_set_finish(key);
+        return;
     }
+
+    SCB->SCR |= (SCB_SCR_SLEEPDEEP_Msk);
+    ft_enter_sleep_prepare();
 #endif
 }
 
@@ -59,20 +92,26 @@ static void ft_enter_sleep_prepare()
 {
 
 #ifdef CONFIG_CROS_EC_RW
+        void ft_sys_wake_up(void);
+        unsigned int key;
+
         random_deinit();
-        
+
         HAL_Enable_Four_Line_Mode(1);
         LP_LowpowerIn();
-        __enable_irq();
-       
 
-        k_cpu_idle();
-
-        void ft_sys_wake_up(void);
+        /*
+         * Any interrupt wakes the WFI, but stays pending until the clocks are
+         * restored: no ISR runs on the deep sleep clock or interrupts
+         * ft_sys_wake_up() while it switches the oscillator and the XIP flash
+         * clock.
+         */
+        key = arch_pm_state_set_prepare();
+        __WFI();
         ft_sys_wake_up();
-        //printk("exit low power\n");
         LP_LowpowerOut();
         random_init();
+        arch_pm_state_set_finish(key);
 #endif
 }
 
@@ -86,7 +125,7 @@ void pm_state_set(enum pm_state state, uint8_t substate_id)
     {
 
     case PM_STATE_SUSPEND_TO_IDLE:
-        ft_pm_enter_deep_sleep_inner(true);
+        ft_pm_enter_deep_sleep_inner();
         break;
     case PM_STATE_STANDBY:
 
@@ -100,20 +139,12 @@ void pm_state_set(enum pm_state state, uint8_t substate_id)
     }
 }
 
-/* Exit low-power mode */
+/*
+ * Exit low-power mode: the clocks are already restored in pm_state_set(), and
+ * interrupts must stay locked here (see ft_pm_enter_deep_sleep_inner()).
+ */
 void pm_state_exit_post_ops(enum pm_state state, uint8_t substate_id)
 {
     ARG_UNUSED(state);
     ARG_UNUSED(substate_id);
-
-    switch (state)
-    {
-    case PM_STATE_SUSPEND_TO_IDLE:
-        ft_pm_enter_deep_sleep_inner(false);
-
-        break;
-    default:
-        break;
-    }
-    irq_unlock(0);
 }

@@ -229,6 +229,7 @@ ADI Platforms:
     - boards/shields/mikroe_accel_click/
     - boards/shields/mikroe_accel22_click/
     - boards/shields/mikroe_adac_click/
+    - boards/shields/mikroe_iso_adc_2_click/
     - boards/shields/mikroe_surface_temp_2_click/
     - boards/shields/pmod_acl/
     - drivers/*/*max*
@@ -555,7 +556,7 @@ Base OS:
     - include/zephyr/sys/
     - include/zephyr/zvfs/eventfd.h
     - lib/os/
-    - tests/misc/print_format/
+    - tests/lib/printk/
     - tests/lib/p4workq/
     - tests/lib/fdtable/
   files-exclude:
@@ -571,7 +572,7 @@ Base OS:
   labels:
     - "area: Base OS"
   tests:
-    - printk
+    - libraries.printk
     - libraries.fdtable.fdtable
     - libraries.p4wq
     - utilities
@@ -790,6 +791,7 @@ Bluetooth Host:
     - subsys/bluetooth/crypto/
     - subsys/bluetooth/host/
     - subsys/bluetooth/lib/
+    - subsys/bluetooth/profiles/
     - subsys/bluetooth/services/
     - subsys/bluetooth/CMakeLists.txt
     - subsys/bluetooth/Kconfig*
@@ -1262,6 +1264,7 @@ Continuous Integration:
     - scripts/gitlint/
     - scripts/ci/set_assignees.py
     - scripts/footprint/
+    - scripts/tests/ci/
   labels:
     - "area: Continuous Integration"
 
@@ -1473,7 +1476,9 @@ Disk:
   file-groups:
     - name: eMMC
       files-regex:
-        - ^(?!.*sdmmc).*mmc
+        - mmc
+      files-regex-exclude:
+        - sdmmc
   labels:
     - "area: Disk Access"
   tests:
@@ -1566,7 +1571,6 @@ Documentation Infrastructure:
   maintainers:
     - kartben
   collaborators:
-    - gmarull
     - carlescufi
     - nashif
   files:
@@ -2121,9 +2125,7 @@ Documentation Infrastructure:
     - sample.drivers.fpga_controller
 
 "Drivers: Firmware":
-  status: maintained
-  maintainers:
-    - LaurentiuM1234
+  status: odd fixes
   collaborators:
     - yongxu-wang15
   files:
@@ -2783,7 +2785,6 @@ Documentation Infrastructure:
 "Drivers: Pin Control":
   status: odd fixes
   collaborators:
-    - gmarull
     - lucien-nxp
   files:
     - doc/hardware/pinctrl/
@@ -3159,6 +3160,7 @@ Documentation Infrastructure:
   collaborators:
     - loicpoulain
     - avolmat-st
+    - zacck
   files:
     - drivers/video/
     - include/zephyr/drivers/video.h
@@ -3394,6 +3396,7 @@ Espressif Platforms:
     - drivers/*/*esp32*
     - drivers/*/*/*esp32*
     - boards/espressif/
+    - boards/shields/shuttle_bmi270_bmm350/
     - cmake/emu/espressif_qemu.cmake
     - cmake/emu/espressif_qemu/
     - soc/espressif/
@@ -3617,11 +3620,20 @@ Hexagon arch:
     - cmake/compiler/clang/target_hexagon.cmake
     - cmake/toolchain/hexagon/
     - doc/develop/toolchains/hexagon_llvm.rst
+    - doc/hardware/arch/hexagon.rst
     - drivers/*/hexagon_*.c
     - drivers/*/hexagon_*.h
     - soc/qemu/hexagon/
     - include/zephyr/arch/hexagon/
     - boards/qemu/hexagon/
+
+ID8 Platforms:
+  status: maintained
+  maintainers:
+    - mirzak
+    - Dexter9532
+  files:
+    - boards/id8/
 
 IPC:
   status: maintained
@@ -3706,6 +3718,9 @@ Infineon Platforms:
     - ifx-rmcs
     - parthitce
     - amartsan
+    - Alex9360
+    - SanjayyyV
+    - karthi012
   files:
     - boards/cypress/
     - boards/infineon/
@@ -4021,10 +4036,10 @@ Linker Scripts:
 Linters and Static Analyzers:
   status: maintained
   maintainers:
-    - keith-zephyr
-  collaborators:
     - nashif
+  collaborators:
     - kartben
+    - keith-zephyr
     - pdgendt
     - kylebonnici
   files:
@@ -4068,10 +4083,13 @@ LiteX Platforms:
   files:
     - boards/enjoydigital/litex_vexriscv/
     - drivers/*/*litex*
+    - drivers/*/*/*litex*
+    - drivers/**/litex/
     - drivers/*/Kconfig.litex
     - dts/bindings/*/litex*
     - dts/riscv/riscv32-litex-vexriscv.dtsi
     - include/zephyr/drivers/*/*litex*
+    - include/zephyr/drivers/misc/litex/*
     - samples/boards/enjoydigital/litex/
     - samples/drivers/*litex/
     - soc/litex/
@@ -4216,6 +4234,29 @@ MCU Manager:
     - sample.mcumgr
     - os.mgmt.mpstat
     - settings.mgmt
+
+MIDI:
+  status: maintained
+  maintainers:
+    - titouanc
+  files:
+    - boards/shields/olimex_shield_midi/
+    - doc/services/connectivity/usb/device_next/api/usbd_midi2.rst
+    - dts/bindings/usb/zephyr,midi2-device.yaml
+    - include/zephyr/audio/midi.h
+    - include/zephyr/net/midi2.h
+    - include/zephyr/usb/class/usbd_midi2.h
+    - lib/midi2/
+    - samples/net/midi2/
+    - samples/subsys/usb/midi/
+    - subsys/net/lib/midi2/
+    - subsys/usb/device_next/class/Kconfig.midi2
+    - subsys/usb/device_next/class/usbd_midi2.c
+  labels:
+    - "area: MIDI"
+  tests:
+    - sample.net.midi2
+    - sample.usb.usb_device_next.midi
 
 MIPS arch:
   status: odd fixes
@@ -4928,7 +4969,9 @@ Networking:
     - doc/services/connectivity/networking/api/ethernet*.rst
     - doc/services/connectivity/networking/api/lldp.rst
     - doc/services/connectivity/networking/api/vlan.rst
+    - doc/services/connectivity/networking/api/snmp.rst
     - doc/services/connectivity/networking/api/stun.rst
+    - doc/services/connectivity/networking/api/turn.rst
     - doc/services/connectivity/networking/dsa*
     - doc/services/connectivity/networking/eth_*.rst
     - include/zephyr/net/gptp.h
@@ -4941,7 +4984,9 @@ Networking:
     - include/zephyr/net/ethernet*.h
     - include/zephyr/net/dsa*.h
     - include/zephyr/net/lldp.h
+    - include/zephyr/net/snmp.h
     - include/zephyr/net/stun*.h
+    - include/zephyr/net/turn.h
     - samples/net/ethernet/
     - samples/net/sockets/coap_*/
     - samples/net/sockets/*http*/
@@ -4950,6 +4995,7 @@ Networking:
     - samples/net/ocpp/
     - samples/net/wifi/
     - samples/net/dhcpv4_client/
+    - samples/net/snmp_agent/
     - samples/net/stun/
     - subsys/net/l2/ethernet/
     - subsys/net/l2/ieee802154/
@@ -4964,7 +5010,9 @@ Networking:
     - subsys/net/lib/tls_credentials/
     - subsys/net/lib/dhcpv4/
     - subsys/net/lib/shell/stun_shell.c
+    - subsys/net/lib/snmp/
     - subsys/net/lib/stun/
+    - subsys/net/lib/turn/
     - tests/net/dhcpv4/
     - tests/net/ieee802154/
     - tests/net/lib/mcp/
@@ -4977,7 +5025,9 @@ Networking:
     - tests/net/ethernet_mgmt/
     - tests/net/vlan/
     - tests/net/lib/stun/
+    - tests/net/lib/snmp/
     - tests/net/lib/stun_client/
+    - tests/net/lib/turn/
   labels:
     - "area: Networking"
   tests:
@@ -5287,6 +5337,25 @@ Networking:
     - sample.net.ptp
     - net.ptp
 
+"Networking: SNMP":
+  status: maintained
+  maintainers:
+    - tpambor
+  collaborators:
+    - rlubos
+    - jukkar
+  files:
+    - doc/services/connectivity/networking/api/snmp.rst
+    - include/zephyr/net/snmp.h
+    - samples/net/snmp_agent/
+    - subsys/net/lib/snmp/
+    - tests/net/lib/snmp/
+  labels:
+    - "area: Networking"
+  tests:
+    - net.lib.snmp
+    - sample.net.snmp_agent
+
 "Networking: STUN":
   status: maintained
   maintainers:
@@ -5296,16 +5365,21 @@ Networking:
     - jukkar
   files:
     - doc/services/connectivity/networking/api/stun.rst
+    - doc/services/connectivity/networking/api/turn.rst
     - include/zephyr/net/stun*.h
+    - include/zephyr/net/turn.h
     - samples/net/stun/
     - subsys/net/lib/shell/stun_shell.c
     - subsys/net/lib/stun/
+    - subsys/net/lib/turn/
     - tests/net/lib/stun/
     - tests/net/lib/stun_client/
+    - tests/net/lib/turn/
   labels:
     - "area: Networking"
   tests:
     - net.stun
+    - net.turn
     - sample.net.stun
 
 "Networking: Wi-Fi":
@@ -5352,6 +5426,8 @@ Nuvoton NPCM Platforms:
   status: maintained
   maintainers:
     - maxdog988
+  collaborators:
+    - kevinwang821020
   files:
     - soc/nuvoton/npcm/
     - boards/nuvoton/npcm*/
@@ -5581,6 +5657,23 @@ Peregrine Platforms:
   labels:
     - "platform: Peregrine"
 
+Pixel formats:
+  status: maintained
+  maintainers:
+    - avolmat-st
+  collaborators:
+    - JarmouniA
+    - josuah
+    - ngphibang
+  files:
+    - include/zephyr/pixel/
+    - tests/pixel/
+  labels:
+    - "area: Display"
+    - "area: Video"
+  tests:
+    - pixel.formats
+
 Power management:
   status: maintained
   maintainers:
@@ -5689,7 +5782,7 @@ RISCV Platforms:
     - boards/enjoydigital/litex_vexriscv/
     - boards/lowrisc/opentitan_earlgrey/
     - boards/qemu/riscv*/
-    - boards/sifive/
+    - boards/sipeed/tang_mega_138k_pro_dock/
     - boards/sparkfun/red_v_things_plus/
     - boards/starfive/
     - dts/bindings/riscv/
@@ -5812,6 +5905,7 @@ Raspberry Pi Pico Platforms:
     - boards/adafruit/kb2040/
     - boards/adafruit/macropad_rp2040/
     - boards/adafruit/qt_py_rp2040/
+    - boards/pimoroni/pico_lipo2xl_w/
     - boards/pimoroni/pico_plus2/
     - boards/seeed/xiao_rp2040/
     - boards/seeed/xiao_rp2350/
@@ -6311,7 +6405,10 @@ Sensry Platforms:
   maintainers:
     - tswaehn
   files:
+    - boards/racyics/
     - boards/sensry/
+    - dts/arm/racyics/
+    - soc/racyics/
   files-regex:
     - .*sy1xx.*
   labels:
@@ -6394,10 +6491,24 @@ Shields:
   tests:
     - sample.shields
 
+SiFive Platforms:
+  status: maintained
+  maintainers:
+    - fkokosinski
+  collaborators:
+    - tgorochowik
+  files:
+    - boards/sifive/
+    - drivers/*/*sifive*
+    - dts/riscv/sifive/
+    - scripts/west_commands/runners/hifive1.py
+    - soc/sifive/
+  labels:
+    - "platform: SiFive"
+
 SiFli SF32LB Platforms:
   status: maintained
   maintainers:
-    - gmarull
     - HalfSweet
   collaborators:
     - cameled
@@ -7546,6 +7657,10 @@ West:
     - carlescufi
     - hakonfam
   collaborators:
+    - mparpala
+    - kujalanville
+    - paliimat
+    - ayla-nordicsemi
     - kl-cruz
     - magp-nordic
     - jaz1-nordic
@@ -7662,7 +7777,6 @@ West:
 "West project: hal_sifli":
   status: maintained
   maintainers:
-    - gmarull
     - HalfSweet
   collaborators:
     - cameled
